@@ -1,120 +1,122 @@
-"""H165 — in-app documentation, served read-only from an allowlist.
+"""The documentation inside the app, served read-only from the list of public pages (H165, H575, H653).
 
-Hermes ships its user documentation inside the app. Nerva's user guide, flag table and
-privacy notes lived only in the repository, so the HUD had no way to show what a flag
-costs or what the hub keeps. These two routes serve a hard-coded slug → file table.
+``agents/core/help_index.py`` has the list and everything that is looked up for a page. What holds here:
 
-- The slug is only ever a key into ``DOCS``, never joined into a path, so ``../``,
-  encoded traversal and unknown slugs are all 404.
-- A file is read from the install root, must be a regular file (a symlink is refused)
-  and is capped at ``MAX_DOC_CHARS``.
-- The body is Markdown text for the HUD's React-only renderer (frontend/src/markdown.tsx),
-  which never turns it into HTML.
+- The slug of a request is only ever a key of that list, never joined into a path, so ``../``, encoded traversal
+  and unknown slugs are all 404.
+- A file is read from the install root, must be a regular file (a symlink is refused) and is capped at
+  ``MAX_DOC_CHARS``.
+- The body is Markdown text for the HUD's React-only renderer (frontend/src/markdown.tsx), which never turns it
+  into HTML.
 """
 from __future__ import annotations
 
-import logging
-import re
-from pathlib import Path
+import asyncio
+import functools
+import threading
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import PlainTextResponse
 
+from agents import __version__
+from agents.core import help_index
+from agents.core.help_index import heading_anchor, sections  # noqa: F401 - the anchors a link is made of
 from agents.core.routers._deps import user_guard
 from agents.core.web_helpers import nocache_json
 
-logger = logging.getLogger("jarvis.help_docs")
-
 router = APIRouter(tags=["help"], dependencies=[Depends(user_guard)])
 
-_ROOT = Path(__file__).resolve().parents[3]
-# slug → (title, path under the install root). Order is the order the HUD lists them.
-DOCS: dict[str, tuple[str, str]] = {
-    "user-guide": ("User guide", "docs/USER_GUIDE.md"),
-    "flags": ("Feature flags — what each switch costs", "docs/FLAGS.md"),
-    "privacy": ("Privacy", "docs/PRIVACY.md"),
-}
-MAX_DOC_CHARS = 256_000
-
-_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
-_FENCE = re.compile(r"^\s*(```|~~~)")
-_CODE_SPAN = re.compile(r"`([^`\n]+)`")
+_ROOT = help_index.ROOT
+MAX_DOC_CHARS = help_index.MAX_DOC_CHARS
+#: Empty where the documentation was left out: the hub starts without it.
+_CATALOG = help_index.catalog(_ROOT) if (_ROOT / help_index.LIST).is_file() else help_index.Catalog((), {})
+#: slug → the page. Order is the order the HUD lists them.
+DOCS: dict[str, help_index.Page] = dict(_CATALOG.pages)
+_lock = threading.Lock()
+_read_before: dict[str, tuple[tuple, help_index.Reading]] = {}
 
 
-def heading_anchor(text: str) -> str:
-    """frontend/src/markdown.tsx headingAnchor, character for character."""
-    return re.sub(r"[^a-z0-9_.]+", "-", text.replace("`", "").lower()).strip("-")
+def page_href(slug: str, place: str = "") -> str:
+    return f"/v2/console/docs?doc={quote(slug)}" + (f"#{quote(place)}" if place else "")
 
 
-def sections(markdown: str) -> list[dict]:
-    """Each heading's anchor, title and the names its code spans document.
-
-    The HUD links a setting straight to the section that names it (a FLAGS.md
-    heading such as `llm.execute_code_sessions` (+ `llm.execute_code_image`, …)
-    documents four keys). Headings inside code fences are not headings.
-    """
-    out: list[dict] = []
-    seen: dict[str, int] = {}
-    fence = None
-    for line in markdown.replace("\r\n", "\n").split("\n"):
-        opened = _FENCE.match(line)
-        if fence is not None:
-            if line.strip().startswith(fence):
-                fence = None
-            continue
-        if opened:
-            fence = opened.group(1)
-            continue
-        match = _HEADING.match(line)
-        if not match:
-            continue
-        base = heading_anchor(match.group(2))
-        count = seen.get(base, 0)
-        seen[base] = count + 1
-        out.append({"anchor": f"{base}-{count + 1}" if count else base, "title": match.group(2).replace("`", ""),
-                    "names": _CODE_SPAN.findall(match.group(2))})
-    return out
+@functools.lru_cache(maxsize=1)
+def _places() -> dict[str, dict[str, str]]:
+    return help_index.all_places(_CATALOG, _ROOT)
 
 
-def _doc_path(slug: str) -> Path | None:
-    entry = DOCS.get(slug)
-    if entry is None:
-        return None
-    path = _ROOT / entry[1]
+def _read(slug: str) -> help_index.Reading | None:
+    """The page as the app shows it. Made again when the file changed."""
+    page = DOCS[slug]
+    path = _ROOT / page.path
     try:
-        if path.is_symlink() or not path.is_file():
-            return None
+        stat = path.stat()
+        key = (str(path), page, stat.st_mtime_ns, stat.st_size)
     except OSError:
         return None
-    return path
+    with _lock:
+        kept = _read_before.get(slug)
+    if kept and kept[0] == key and not path.is_symlink():
+        return kept[1]
+    text = help_index.text_of(page, version=__version__, root=_ROOT)
+    if text is None:
+        return None
+    made = help_index.reading(page, help_index.relink(text, page, _CATALOG, _places(), page_href))
+    with _lock:
+        _read_before[slug] = (key, made)
+    return made
 
 
-def _read(slug: str) -> str | None:
-    path = _doc_path(slug)
-    if path is None:
-        return None
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        logger.warning("help doc %s unreadable: %s", slug, exc)
-        return None
+def _book() -> list[help_index.Reading]:
+    return [read for slug in DOCS if (read := _read(slug)) is not None]
 
 
 @router.get("/api/help/docs")
 async def help_docs_list():
-    docs = []
-    for slug, (title, _rel) in DOCS.items():
-        text = _read(slug)
-        docs.append({"slug": slug, "title": title, "available": text is not None,
-                     "sections": sections(text[:MAX_DOC_CHARS]) if text is not None else []})
-    return nocache_json({"docs": docs})
+    def rows() -> list[dict]:
+        read = {slug: _read(slug) for slug in DOCS}
+        return [{"slug": slug, "title": page.title, "group": page.group, "available": read[slug] is not None,
+                 "summary": read[slug].summary if read[slug] else "",
+                 "sections": [{key: row[key] for key in ("anchor", "title", "names")}
+                              for row in sections(read[slug].text[:MAX_DOC_CHARS])] if read[slug] else []}
+                for slug, page in DOCS.items()]
+
+    return nocache_json({"version": __version__, "groups": list(_CATALOG.groups), "docs": await asyncio.to_thread(rows)})
+
+
+@router.get("/api/help/search")
+async def help_docs_search(q: str = Query("", max_length=200), limit: int = Query(20, ge=1, le=50)):
+    """The parts of the pages that hold the words of *q*, best first."""
+    def find() -> list[dict]:
+        return help_index.search([part for read in _book() for part in read.parts], q, limit)
+
+    return nocache_json({"query": q, "results": await asyncio.to_thread(find)})
+
+
+@router.get("/api/help/index.json")
+async def help_docs_index():
+    """Every page with its address, its parts and a digest of its text, for a program that reads them."""
+    book = await asyncio.to_thread(_book)
+    return nocache_json(help_index.index(book, version=__version__, href=page_href))
+
+
+@router.get("/api/help/llms.txt", response_class=PlainTextResponse)
+async def help_docs_llms(full: bool = False):
+    """The pages as a list for a language model; with ``full`` their whole text."""
+    book = await asyncio.to_thread(_book)
+    text = help_index.llms(book, _CATALOG.groups, version=__version__, href=lambda slug, _place: f"/api/help/docs/{slug}")
+    if full:
+        text += "\n\n" + "\n\n".join(read.text for read in book)
+    return PlainTextResponse(text, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/help/docs/{slug}")
 async def help_docs_read(slug: str):
     if slug not in DOCS:
         return nocache_json({"error": "no such document"}, status_code=404)
-    text = _read(slug)
-    if text is None:
+    read = await asyncio.to_thread(_read, slug)
+    if read is None:
         return nocache_json({"error": "that document is not available in this install"}, status_code=404)
-    return nocache_json({"slug": slug, "title": DOCS[slug][0], "markdown": text[:MAX_DOC_CHARS],
-                         "truncated": len(text) > MAX_DOC_CHARS})
+    return nocache_json({"slug": slug, "title": DOCS[slug].title, "markdown": read.text[:MAX_DOC_CHARS],
+                         "truncated": len(read.text) > MAX_DOC_CHARS})

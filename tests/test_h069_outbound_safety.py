@@ -155,8 +155,8 @@ async def test_a_direct_adapter_send_is_sanitized_and_silence_is_not_sent():
             return True
 
     probe = _Probe("probe")
-    assert await probe.send(f"k={ANTHROPIC}") is True
-    assert await probe.send("[SILENT]") is True
+    assert bool(await probe.send(f"k={ANTHROPIC}")) is True
+    assert bool(await probe.send("[SILENT]")) is True
     assert sent == ["k=[REDACTED:anthropic_key]"]
 
 
@@ -272,7 +272,7 @@ async def test_the_manager_sends_nothing_for_silence():
 
     manager = ChannelManager()
     manager.channels["telegram"] = _Fake()
-    assert await manager.send("telegram", "[SILENT]", chat_id=1) is True
+    assert bool(await manager.send("telegram", "[SILENT]", chat_id=1)) is True
     assert sent == []
 
 
@@ -487,8 +487,21 @@ def test_stream_safe_prefix_shows_whole_words_only(monkeypatch):
     assert outbound_safety.stream_safe_prefix("Hello wor") == "Hello"
     assert outbound_safety.stream_safe_prefix("Hello world ") == "Hello world"
     assert outbound_safety.stream_safe_prefix("Hel") == ""
-    monkeypatch.setenv("ACME_API_KEY", "x" * 20)          # hold back the last 20 characters
-    assert outbound_safety.stream_safe_prefix("one two three four five six ") == "one two"
+    monkeypatch.setenv("ACME_API_KEY", "x" * 20)          # a key that has not begun holds nothing back
+    assert outbound_safety.stream_safe_prefix("one two three four five six ") == "one two three four five six"
+    assert outbound_safety.stream_safe_prefix("it is key=xxxx ") == "it is key=xxxx"
+    monkeypatch.setenv("ACME_API_KEY", "five six seven eight nine")
+    assert outbound_safety.stream_safe_prefix("one two three four five six ") == "one two three four"
+    assert outbound_safety.stream_safe_prefix("one two three-five six ") == "one two"
+    assert outbound_safety.stream_safe_prefix("one two three four five sixty ") == "one two three four five sixty"
+
+
+def test_stream_safe_prefix_shows_nothing_when_the_credentials_cannot_be_read(monkeypatch):
+    def unreadable():
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(outbound_safety, "_env_credentials", unreadable)
+    assert outbound_safety.stream_safe_prefix("one two three ") == ""
 
 
 @pytest.mark.asyncio

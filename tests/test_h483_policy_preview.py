@@ -210,13 +210,73 @@ async def test_an_ordinary_command_previews_one_verdict_in_every_spelling(previe
 
 async def test_a_spelling_the_floor_does_not_read_previews_no_refusal(preview_root, no_spawn):
     """The preview never claims a refusal the floor does not make: these are the floor's
-    disclosed gaps (a quote at a word boundary, a wrapper it does not read through), and
-    the runner lets them through to approval too."""
-    for command in ("'mkfs.ext4' /dev/sda", "timeout 5 shutdown -h now"):
+    disclosed gaps (code for another language, text another program transforms, a name only
+    a run can tell), and the runner lets them through to approval too. The risk line says
+    what could not be read."""
+    for command in ("python -c 'import os; os.system(\"mkfs.ext4 /dev/sda\")'",
+                    "echo '/ fr- mr' | rev | sh", "$TOOL /dev/sda"):
         assert hardline_match(command) is None
         preview = explain_action("terminal.exec", payload={"command": command})
         assert preview["floor_refusal"] is None and preview["verdict"].startswith("QUEUE")
+        assert preview["command_risk"]["level"] in ("caution", "high")
         assert await _runner_floor(command) is None
+    assert no_spawn == []
+
+
+# ── every spelling, as the runner takes it and as a chat asks for it ──────────
+
+_KINDS = ("terminal.exec", "toolrpc.terminal_run")
+#: The same command in the ways a shell reads as one: bare, quoted, escaped, built from a
+#: literal, in full-width letters, behind wrappers with options, inside another shell.
+_AS_SPELLED = ("{0} {1}", "'{0}' {1}", '"{0}" {1}', "\\{0} {1}", "$(printf {0}) {1}", "`echo {0}` {1}",
+               "timeout -k 1 5 {0} {1}", "setsid {0} {1}", "p={0}; $p {1}", "2>/dev/null {0} {1}",
+               "sh -c '{0} {1}'", "sh -c \"sh -c '{0} {1}'\"")
+_COMMANDS = [("mkfs.ext4", "/dev/sda", "ｍｋｆｓ.ext4"), ("rm", "-rf /", "ｒｍ"), ("reboot", "now", "ｒｅｂｏｏｔ"),
+             ("rm", "-rf ~/projects", "ｒｍ"), ("ls", "-la", "ｌｓ")]
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+@pytest.mark.parametrize(("program", "words", "wide"), _COMMANDS)
+async def test_every_normalized_spelling_previews_the_plain_commands_decision(
+        kind, program, words, wide, preview_root, no_spawn):
+    seen = {}
+    for command in [f"{program} {words}", f"{wide} {words}",
+                    *(form.format(program, words) for form in _AS_SPELLED)]:
+        code, out, err = _run(["kernel", "explain", kind, "--command", command, "--json"])
+        assert code == EXIT_OK, err
+        shown = json.loads(out)
+        seen[command] = (shown["verdict"], shown["floor_refusal"], shown["command_risk"]["level"],
+                         shown["command_risk"]["findings"][:1], shown["command_risk"]["reversible"])
+        assert await _runner_floor(command) == shown["floor_refusal"], command
+    assert len(set(map(str, seen.values()))) == 1, seen
+    assert no_spawn == []
+
+
+def test_the_preview_says_what_the_approval_card_would_say(preview_root, no_spawn):
+    from agents.core.autonomy.dry_run import preview_task
+
+    command = "nice -n 5 rm -rf ~/projects"
+    card = preview_task({"kind": "toolrpc.terminal_run", "payload": {"args": {"command": command}}})
+    for kind in _KINDS:
+        code, out, _err = _run(["kernel", "explain", kind, "--command", command])
+        assert code == EXIT_OK
+        assert "command risk   " + card["command_risk"]["summary"] in out
+        assert "recursive delete. Cannot be undone." in out and "→ QUEUE" in out
+        assert command in out                       # and the exact command it is about
+    assert no_spawn == []
+
+
+def test_a_chat_request_is_previewed_from_its_own_payload(preview_root, no_spawn):
+    payload = json.dumps({"tool": "terminal_run", "args": {"command": "'mkfs.ext4' /dev/sda", "target": "x"}})
+    code, out, _err = _run(["kernel", "explain", "toolrpc.terminal_run", "--payload", payload, "--json"])
+    assert code == EXIT_OK and json.loads(out)["floor_refusal"] == "hardline_denied:mkfs"
+    for broken in ('{"args": null}', '{"args": ["rm -rf /"]}'):
+        code, out, _err = _run(["kernel", "explain", "toolrpc.terminal_run", "--payload", broken, "--json"])
+        shown = json.loads(out)
+        assert code == EXIT_OK and shown["floor_refusal"] is None and shown["command_risk"] is None
+        assert "not screened" in _floor_row(shown)
+    code, _out, err = _run(["kernel", "explain", "toolrpc.terminal_run", "--command", "ls", "--payload", payload])
+    assert code == EXIT_USAGE and "--command" in err
     assert no_spawn == []
 
 

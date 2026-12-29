@@ -119,6 +119,7 @@ def _format_inbox_row(row) -> dict[str, object]:
         "summary": summary,
         "recorded_at": str(row["recorded_at"]),
         "bounded": bool(row["bounded"]),
+        "tainted": bool(row["tainted"]),
         "read_at": str(read_at) if read_at else None,
         "unread": read_at is None,
         "continued_session_id": (
@@ -136,7 +137,8 @@ class JobOutputs:
                 """CREATE TABLE IF NOT EXISTS job_latest_outputs (
                 job_id TEXT PRIMARY KEY, run_id INTEGER NOT NULL,
                 source_created_at TEXT NOT NULL, content TEXT NOT NULL,
-                recorded_at TEXT NOT NULL, bounded INTEGER NOT NULL)"""
+                recorded_at TEXT NOT NULL, bounded INTEGER NOT NULL,
+                tainted INTEGER NOT NULL DEFAULT 1)"""
             )
             store._conn.execute(
                 """CREATE TABLE IF NOT EXISTS job_run_inbox (
@@ -148,8 +150,14 @@ class JobOutputs:
                 recorded_at TEXT NOT NULL,
                 bounded INTEGER NOT NULL,
                 read_at TEXT,
-                continued_session_id TEXT)"""
+                continued_session_id TEXT,
+                tainted INTEGER NOT NULL DEFAULT 1)"""
             )
+            # H457: whether the run that wrote the text had read anything untrusted. A row from
+            # before the column says nothing about it, so it counts as tainted.
+            for table in ("job_latest_outputs", "job_run_inbox"):
+                if "tainted" not in {row[1] for row in store._conn.execute(f"PRAGMA table_info({table})")}:
+                    store._conn.execute(f"ALTER TABLE {table} ADD COLUMN tainted INTEGER NOT NULL DEFAULT 1")
             store._conn.execute(
                 "CREATE INDEX IF NOT EXISTS job_run_inbox_job ON job_run_inbox(job_id, run_id DESC)"
             )
@@ -163,6 +171,8 @@ class JobOutputs:
         content: str,
         recorded_at: str,
         expected_created_at: str,
+        *,
+        tainted: bool = True,
     ) -> bool:
         clipped, bounded = bounded_content(content)
         if not clipped.strip():
@@ -180,25 +190,28 @@ class JobOutputs:
         if run is None or run["status"] != "ok":
             return False
         conn.execute(
-            """INSERT INTO job_latest_outputs VALUES (?,?,?,?,?,?)
+            """INSERT INTO job_latest_outputs
+            (job_id, run_id, source_created_at, content, recorded_at, bounded, tainted) VALUES (?,?,?,?,?,?,?)
             ON CONFLICT(job_id) DO UPDATE SET run_id=excluded.run_id,
             source_created_at=excluded.source_created_at,content=excluded.content,
-            recorded_at=excluded.recorded_at,bounded=excluded.bounded""",
-            (job_id, run_id, source["created_at"], clipped, recorded_at, int(bounded)),
+            recorded_at=excluded.recorded_at,bounded=excluded.bounded,tainted=excluded.tainted""",
+            (job_id, run_id, source["created_at"], clipped, recorded_at, int(bounded), int(tainted)),
         )
         job_kind = classify_job_kind(source["action"], source["options"])
         conn.execute(
             """INSERT INTO job_run_inbox (
-                run_id, job_id, source_created_at, job_kind, content, recorded_at, bounded, read_at, continued_session_id
-            ) VALUES (?,?,?,?,?,?,?,NULL,NULL)
+                run_id, job_id, source_created_at, job_kind, content, recorded_at, bounded, tainted, read_at,
+                continued_session_id
+            ) VALUES (?,?,?,?,?,?,?,?,NULL,NULL)
             ON CONFLICT(run_id) DO UPDATE SET
                 job_id=excluded.job_id,
                 source_created_at=excluded.source_created_at,
                 job_kind=excluded.job_kind,
                 content=excluded.content,
                 recorded_at=excluded.recorded_at,
-                bounded=excluded.bounded""",
-            (run_id, job_id, source["created_at"], job_kind, clipped, recorded_at, int(bounded)),
+                bounded=excluded.bounded,
+                tainted=excluded.tainted""",
+            (run_id, job_id, source["created_at"], job_kind, clipped, recorded_at, int(bounded), int(tainted)),
         )
         conn.execute(
             """DELETE FROM job_run_inbox WHERE run_id NOT IN (

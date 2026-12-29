@@ -4,6 +4,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { showStamp } from '../clock';
 import { SessionsPanel, pinPath, unpinPath } from '../panels/sessions';
 
 let calls;
@@ -45,7 +46,7 @@ describe('SessionsPanel — H262 pin', () => {
     const badges = screen.getAllByTestId('pinned-badge');
     expect(badges).toHaveLength(1);
     expect(badges[0].textContent).toContain('pinned');
-    expect(badges[0].getAttribute('title')).toContain('2026-09-02');
+    expect(badges[0].getAttribute('title')).toBe(`pinned ${showStamp('2026-09-02T08:00:00')}`);
     expect(screen.getByRole('button', { name: 'pin s-live' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'unpin s-pin' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'unpin s-live' })).toBeNull();

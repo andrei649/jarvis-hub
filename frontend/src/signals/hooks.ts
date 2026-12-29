@@ -28,11 +28,11 @@ import { attentionFrom } from './attention';
 import { verdict as deriveVerdict } from './verdict';
 import { readLastSeen, writeLastSeen } from './away';
 import {
-  noTasks, parseApprovalMode, parseAuditVerify, parseComponents, parseEgress, parseHeartbeats, parseInterrupts,
-  parseKillSwitch, parseObserver, parsePaymentsWaiting, parseSlots, parseSubagents, parseTasks, parseTodayFeed,
+  noTasks, parseApprovalMode, parseAuditVerify, parseChatEdits, parseComponents, parseEgress, parseHeartbeats, parseInterrupts,
+  parseKillSwitch, parseObserver, parsePaymentsWaiting, parseReviewNotices, parseSlots, parseSubagents, parseTasks, parseTodayFeed,
   interruptsKnown,
-  type ApprovalModeReading, type AuditVerify, type ComponentsHealth, type EgressLedger, type HeartbeatStatus,
-  type InterruptBudget, type ObserverStatus, type SlotsView, type SubagentsView, type TaskLite, type TodayFeed,
+  type ApprovalModeReading, type AuditVerify, type ChatEditsState, type ComponentsHealth, type EgressLedger, type HeartbeatStatus,
+  type InterruptBudget, type ObserverStatus, type ReviewNoticeRow, type SlotsView, type SubagentsView, type TaskLite, type TodayFeed,
 } from './wire';
 
 /** What every hook takes. */
@@ -43,6 +43,7 @@ export interface HookOptions {
   readonly enabled?: boolean;
 }
 
+const S15 = 15_000;
 const S30 = 30_000;
 const S60 = 60_000;
 const M5 = 300_000;
@@ -58,6 +59,19 @@ function notReportedUnless<T>(r: Polled<T>, usable: (value: T) => boolean): Poll
 /** GET /autonomy/mode (admin), 60 s: auto · ask · off. Refused when the browser has no owner credential. */
 export function useApprovalMode(opts: HookOptions = {}): Polled<ApprovalModeReading> {
   return usePolled('/autonomy/mode', { admin: true, intervalMs: S60, parse: parseApprovalMode, demo: opts.demo, enabled: opts.enabled });
+}
+
+/** GET /api/permissions/chat-edits (user), 15 s: file edits without asking, running and waiting, and
+ *  whether the open chat may ask for it (H066, H192). */
+export function useChatEdits(sessionId: string, opts: HookOptions = {}): Polled<ChatEditsState> {
+  return usePolled(`/api/permissions/chat-edits?session_id=${encodeURIComponent(sessionId)}`,
+    { intervalMs: S15, parse: parseChatEdits, demo: opts.demo, enabled: opts.enabled });
+}
+
+/** GET /api/learning/review-notices (admin), 60 s: the background reviews that finished, unread (H403). */
+export function useReviewNotices(opts: HookOptions = {}): Polled<readonly ReviewNoticeRow[]> {
+  return usePolled('/api/learning/review-notices',
+    { admin: true, intervalMs: S60, parse: parseReviewNotices, demo: opts.demo, enabled: opts.enabled });
 }
 
 /** GET /autonomy/interrupts (admin), 60 s: "1 of 4 used today", or unknown when the hub has no budget wired. */

@@ -14,9 +14,10 @@ a spy kernel; no network, no orchestrator.
 import json
 import os
 import sys
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -30,7 +31,7 @@ from agents.core.security.anchor import IntentLog  # noqa: E402
 
 SECRET = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef"
 EMAIL = "victim@example.com"
-NOW = datetime(2026, 9, 6, 15, 30).astimezone()
+NOW = datetime(2026, 9, 6, 15, 30, tzinfo=ZoneInfo("Europe/Bucharest"))      # the owner's zone, as shipped (H284)
 NOW_TS = NOW.timestamp()
 
 
@@ -44,7 +45,7 @@ def _task(i, status="done", *, title="renamed the invoices folder", when=None, p
     return SimpleNamespace(
         id=i, agent="ops", kind="fs.rename", title=title, payload=payload or {"secret": SECRET},
         risk_tier=1, status=status, autonomy_level="ask", origin="generated", attempts=1,
-        result=result or {"stdout": "raw model output " + SECRET}, decided_by="owner",
+        result=result or {"status": "ok", "stdout": "raw model output " + SECRET}, decided_by="owner",
         decision="approve" if status == "done" else None, pushed=pushed,
         created_at=_iso(when - timedelta(minutes=5)), updated_at=_iso(when),
     )
@@ -101,9 +102,20 @@ def test_report_and_action_rows_carry_only_allow_listed_keys():
     assert rep["north_star"]["reject_rate"] == 0.25
     assert rep["model"] == {"name": "qwen3", "backend": "lmstudio"}
     assert rep["counts"] == {"accepted": 2, "rejected": 1, "failed": 0, "pending": 1,
-                             "night_shift": 0, "interrupts": 1}
+                             "night_shift": 0, "interrupts": 1, "guardian_denied": 0}
     assert rep["empty"] is False and rep["reason"] is None
     assert rep["schema"] == dr.REPORT_SCHEMA and rep["date"] == "2026-09-06"
+
+
+def test_a_guardian_models_refusal_is_not_one_of_the_owners_rejections():
+    refused = _task(2, "rejected")
+    refused.decided_by = "smart_approval"
+    rep = dr.build_day_report(None, _Queue([refused]), now=NOW_TS)
+    assert (rep["counts"]["rejected"], rep["counts"]["guardian_denied"], rep["empty"]) == (0, 1, False)
+    assert "DENIED BY GUARDIAN" in dr.render_report_html(rep)
+    owners = dr.build_day_report(None, _Queue([_task(3, "rejected")]), now=NOW_TS)
+    assert (owners["counts"]["rejected"], owners["counts"]["guardian_denied"]) == (1, 0)
+    assert "GUARDIAN" not in dr.render_report_html(owners)
 
 
 def test_north_star_extra_blocks_are_dropped_not_forwarded():
@@ -113,12 +125,80 @@ def test_north_star_extra_blocks_are_dropped_not_forwarded():
     assert SECRET not in dr.canonical_json(rep)
 
 
+# ── only what did something is counted ────────────────────────────────────────
+
+async def _receipt_of(tmp_path, *answers, notices=False):
+    """The receipt of what the hub's own queue, policy and worker ran in the night."""
+    from agents.core.autonomy.executor import TaskExecutor
+    from agents.core.autonomy.observer import ProactiveObserver, Severity, Signal
+    from agents.core.autonomy.policy import AutonomyPolicy
+    from agents.core.autonomy.queue import TaskQueue
+    from agents.core.autonomy.worker import AutonomyWorker
+    from agents.core.autonomy_coordinator import NOTICE_KINDS, record_notice
+    from agents.core.observability.north_star import compute_north_star
+
+    queue, said = TaskQueue(str(tmp_path / "q.db")).initialize(), {}
+    executor = TaskExecutor()
+    for kind in NOTICE_KINDS:
+        executor.register(kind, record_notice)
+
+    async def handler(task):
+        return said[task.id]
+
+    executor.register("files.delete", handler)
+    worker = AutonomyWorker(queue, policy=AutonomyPolicy(), executor=executor.execute)
+    try:
+        for answer in answers:
+            tid = queue.enqueue("owner", "files.delete", "Delete a file", {"risk_tier": 3}, risk_tier=3)
+            said[tid] = answer
+            queue.transition(tid, "blocked")
+            await worker.apply_decision(tid, "accept", decided_by="admin")
+        if notices:
+            up = [False]
+            observer = ProactiveObserver(worker, probes=[lambda: [Signal(
+                key="service.ollama", healthy=up[0], severity=Severity.WARN, detail="ollama is down")]])
+            await observer.observe()
+            up[0] = True
+            await observer.observe()
+            await worker.submit("steve", "monitor.log_spike", "Log spike detected",
+                                payload={"risk_tier": 0, "total_errors": 9}, origin="log_scanner")
+        await worker.tick(limit=20)
+        assert {t.status for t in queue.list()} == {"done"}
+        # As if it had run at two in the night of the day the other tests use.
+        queue._conn.execute("UPDATE tasks SET updated_at=?", (NOW.replace(hour=2, minute=0).astimezone(UTC).isoformat(),))
+        queue._conn.commit()
+        return dr.build_day_report(compute_north_star(queue, activation_state={}, now=NOW_TS), queue, now=NOW_TS)
+    finally:
+        queue.close()
+
+
+async def test_a_night_with_the_hubs_own_notices_alone_counts_no_work(tmp_path):
+    rep = await _receipt_of(tmp_path, notices=True)
+    assert (rep["counts"]["accepted"], rep["counts"]["night_shift"], rep["counts"]["failed"]) == (0, 0, 0)
+    assert (rep["north_star"]["total_accepted"], rep["north_star"]["night_shift_done"]) == (0, 0)
+    assert rep["north_star"]["reject_rate"] is None
+    # They are still on the receipt, and do not read as done.
+    assert [row["status"] for row in rep["actions"]] == ["not_counted"] * 3
+    english, romanian = dr.render_report_html(rep), dr.render_report_html(rep, "ro")
+    assert "not counted" in english and ">done" not in english
+    assert "nu s-a numărat" in romanian and "not_counted" not in english + romanian
+    assert "<div class='n'>0</div><div class='k'>WHILE YOU SLEPT</div>" in english
+
+
+async def test_the_receipt_counts_what_worked_and_not_what_refused_or_failed(tmp_path):
+    rep = await _receipt_of(tmp_path, {"status": "ok"}, {"status": "refused", "reason": "not_allowed"},
+                            {"status": "failed", "reason": "client_error"}, notices=True)
+    assert (rep["counts"]["accepted"], rep["counts"]["night_shift"], rep["counts"]["failed"]) == (1, 1, 1)
+    assert (rep["north_star"]["total_accepted"], rep["north_star"]["night_shift_done"]) == (1, 1)
+    assert sorted(row["status"] for row in rep["actions"]) == ["done", "failed"] + ["not_counted"] * 4
+
+
 # ── no payload leakage ───────────────────────────────────────────────────────
 
 def test_payload_result_and_secret_bearing_title_never_reach_the_report_bytes():
     q = _Queue([
         _task(1, title=f"mail {EMAIL} the key {SECRET}", payload={"body": "CNP 1960101123456 " + SECRET},
-              result={"echo": SECRET}),
+              result={"status": "ok", "echo": SECRET}),
     ])
     rep = dr.build_day_report(_north_star(), q, now=NOW_TS)
     blob = dr.canonical_json(rep)
@@ -177,7 +257,7 @@ def test_missing_queue_and_meter_are_named_not_faked():
     assert rep["model"] == {"name": None, "backend": None}
 
 
-def test_window_is_the_local_calendar_day_and_explicit_day_is_honoured():
+def test_window_is_the_owners_calendar_day_and_explicit_day_is_honoured():
     start, end, date = dr.day_window(NOW_TS)
     assert date == "2026-09-06" and end - start == 86_400
     assert start <= NOW_TS < end

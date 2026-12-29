@@ -7,6 +7,7 @@ const LOCALES = {
     'app.loading':           'SE INIȚIALIZEAZĂ JARVIS HUB…',
     'app.apidown':           '⚠ Backend indisponibil — se afișează ultimele date cunoscute. Reîncerc automat.',
     'app.connection_error':  'Eroare de conexiune. Încearcă din nou.',
+    'app.reply_files':       'Atașate: {names}. Deschide conversația în consola Nerva ca să le vezi sau să le salvezi.',
     'app.voice.idle':        'STANDBY · se așteaptă wake word',
     'app.voice.listening':   'ASCULTARE · wake word detectat',
     'app.voice.processing':  'PROCESARE · rutare către specialiști',
@@ -85,7 +86,13 @@ const LOCALES = {
     'mcp.no_servers': 'Niciun server MCP configurat. Adaugă unul mai jos.',
     'mcp.add_title':  'Server nou',
     'mcp.method':     'Metodă',
-    'mcp.add_submit': 'Adaugă',
+    'mcp.add_submit': 'Pornește-l și arată tool-urile',
+    'mcp.choose_tools': 'alege tool-urile (nimic nu e salvat încă)',
+    'mcp.read_only': 'serverul îl declară doar pentru citire',
+    'mcp.may_change': 'poate face modificări',
+    'mcp.refused': 'refuzat de scanare: ',
+    'mcp.install': 'Instalează',
+    'mcp.cancel': 'Anulează',
     'mcp.add_success':'Server MCP adăugat',
     'mcp.remove_confirm': 'Elimini serverul MCP ',
     'mcp.remove_success':'Server MCP eliminat',
@@ -201,6 +208,7 @@ const LOCALES = {
     'app.loading':           'INITIALIZING JARVIS HUB…',
     'app.apidown':           '⚠ Backend unavailable — showing last known data. Retrying automatically.',
     'app.connection_error':  'Connection error. Please try again.',
+    'app.reply_files':       "Attached: {names}. Open this conversation in Nerva's console to see or save it.",
     'app.voice.idle':        'STANDBY · awaiting wake word',
     'app.voice.listening':   'LISTENING · wake word detected',
     'app.voice.processing':  'PROCESSING · routing to specialists',
@@ -279,7 +287,13 @@ const LOCALES = {
     'mcp.no_servers': 'No MCP servers configured. Add one below.',
     'mcp.add_title':  'New server',
     'mcp.method':     'Method',
-    'mcp.add_submit': 'Add',
+    'mcp.add_submit': 'Start it and list its tools',
+    'mcp.choose_tools': 'choose its tools (nothing is saved yet)',
+    'mcp.read_only': 'the server says it only reads',
+    'mcp.may_change': 'may make changes',
+    'mcp.refused': 'refused by the scan: ',
+    'mcp.install': 'Install',
+    'mcp.cancel': 'Cancel',
     'mcp.add_success':'MCP server added',
     'mcp.remove_confirm': 'Remove MCP server ',
     'mcp.remove_success':'MCP server removed',
@@ -425,8 +439,9 @@ document.documentElement.setAttribute('lang', window.currentLocale);
 
 // 4. Translate function helper
 function _t(key) {
-  const translations = LOCALES[window.currentLocale] || LOCALES['ro'];
-  return translations[key] || key;
+  // A text that a language lacks, or has blank, is the English one (H136).
+  const own = (LOCALES[window.currentLocale] || LOCALES['en'])[key];
+  return (/\S/.test(own || '') && own) || LOCALES['en'][key] || key;
 }
 
 window._t = _t;

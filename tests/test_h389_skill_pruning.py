@@ -51,6 +51,7 @@ from agents.core import agent_runtime
 from agents.core.agent import Agent
 from agents.core.agent_runtime import AgentToolRuntime
 from agents.core.config import JarvisConfig
+from agents.core.job_toolsets import CATALOG
 from agents.core.llm.tool_protocol import ToolCall, ToolTurn
 from agents.core.operating_guidance import SKILL_SAFETY_RULE, build_operating_guidance
 from agents.core.operating_prompt import OperatingPrompt
@@ -1161,8 +1162,7 @@ def _tool_server():
     async def noop(args):
         return {}
 
-    for name in ("file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete",
-                 "terminal_run", "canvas_point", "speak"):
+    for name in (*CATALOG["files"], *CATALOG["terminal"], "canvas_point", "speak"):
         server.register_tool(name, noop, description=name, input_schema={"type": "object", "properties": {}})
     _register(server, _index_loader())
     return server

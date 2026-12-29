@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import sqlite3
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.websockets import WebSocketDisconnect
@@ -20,10 +22,15 @@ from agents.core.kanban.cli_upstream.board_selection import selected_board
 from agents.core.kanban.context import KanbanContext, kanban_scope
 from agents.core.kanban.projects_cli import execute_command as execute_project_command
 from agents.core.paths import data_path
+from agents.core.security import socket_tickets
+from agents.core.security.auth_audit import AUDIT_SURFACE_KEY
 
-from ._deps import admin_guard, owner_web_principal
+from ..web_helpers import MaskedRoute
+from ._deps import admin_guard, issue_owner_ticket, owner_web_principal, refuse_upgrade
 
 router = APIRouter(tags=["kanban"])
+SOCKET, PROTOCOL = "kanban", "nerva-kanban"
+logger = logging.getLogger("jarvis.kanban")
 
 
 def _enabled():
@@ -48,7 +55,8 @@ def reviewed_chat_sources(references):
         return dashboard_api.verify_chat_sources(references)
 
 
-http_router = APIRouter(prefix="/api/kanban", dependencies=[Depends(admin_guard), Depends(owner_scope)])
+http_router = APIRouter(prefix="/api/kanban", dependencies=[Depends(admin_guard), Depends(owner_scope)],
+                        route_class=MaskedRoute)      # H495
 http_router.include_router(dashboard_api.router)
 
 
@@ -73,6 +81,26 @@ async def command(body: CommandBody):
 @http_router.post("/projects/command")
 async def project_command(body: CommandBody):
     return await execute_project_command(get_orch(), body.argv, Principal(channel="web", admin=True))
+
+
+@http_router.post("/swarm")
+def create_swarm(payload: dashboard_api.SwarmBody, board: str | None = None):
+    return dashboard_api.create_swarm(payload, board)
+
+
+@http_router.get("/swarm/{root}")
+def get_swarm(root: str, board: str | None = None):
+    return dashboard_api.get_swarm(root, board)
+
+
+@http_router.get("/events")
+def events_page(
+    since: int | None = Query(None, ge=0, le=2**63 - 1), task_id: str | None = Query(None, max_length=200),
+    assignee: str | None = Query(None, max_length=200), tenant: str | None = Query(None, max_length=200),
+    kinds: str | None = Query(None, max_length=1000), board: str | None = Query(None, max_length=200),
+):
+    """The board's events after *since*, one page at a time, for the terminal; the socket below streams them."""
+    return dashboard_api.events_page(since, task_id, assignee, tenant, kinds, board)
 
 
 router.include_router(http_router)
@@ -121,18 +149,27 @@ def _upgrade_request(ws: WebSocket) -> tuple[Request, str | None]:
             ) or actual.username is not None or actual.password is not None or actual.path not in {"", "/"} or actual.query or actual.fragment:
                 raise ValueError
         except ValueError as exc:
-            raise HTTPException(403, "origin not allowed") from exc
-    protocols = ws.scope.get("subprotocols", [])
-    credentials = [p[len("nerva-admin."):] for p in protocols if p.startswith("nerva-admin.")]
-    if len(credentials) > 1 or (credentials and "nerva-kanban" not in protocols):
-        raise HTTPException(403, "invalid event authentication")
-    headers = list(ws.scope.get("headers", []))
-    if credentials:
-        if ws.headers.get("x-admin-token") or not credentials[0] or len(credentials[0]) > 4096:
-            raise HTTPException(403, "invalid event authentication")
-        headers.append((b"x-admin-token", credentials[0].encode("ascii")))
-    scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers}
-    return Request(scope), "nerva-kanban" if "nerva-kanban" in protocols else None
+            raise refuse_upgrade(ws, "origin", "origin not allowed") from exc
+    try:
+        headers = socket_tickets.owner_headers(ws, SOCKET, PROTOCOL)
+    except socket_tickets.Refused as exc:
+        raise refuse_upgrade(ws, exc.reason, "invalid event authentication") from exc
+    scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers,
+             AUDIT_SURFACE_KEY: "websocket"}
+    return Request(scope), PROTOCOL if PROTOCOL in ws.scope.get("subprotocols", []) else None
+
+
+# Apart from http_router: a ticket needs the owner, not an open board, and is not masked.
+ticket_router = APIRouter(prefix="/api/kanban", dependencies=[Depends(admin_guard)])
+
+
+@ticket_router.post("/events/ticket")
+async def events_ticket(request: Request):
+    """A ticket that opens ``/api/kanban/events`` once, within 30 seconds (H159)."""
+    return issue_owner_ticket(request, SOCKET, PROTOCOL)
+
+
+router.include_router(ticket_router)
 
 
 @router.websocket("/api/kanban/events")
@@ -148,7 +185,11 @@ async def events(ws: WebSocket):
                                        or len(raw_cursor) > 19 or int(raw_cursor) > 2**63 - 1):
             raise HTTPException(400, "invalid event cursor")
         home = data_path("kanban")
-        with kanban_scope(KanbanContext(home, "owner", board=selected_board(home), can_mutate=False)):
+        board = selected_board(home)
+        with kanban_scope(KanbanContext(home, "owner", board=board, can_mutate=False)):
+            if not dashboard_api.has_database(ws.query_params.get("board")):       # nothing was put on it yet
+                with kanban_scope(KanbanContext(home, "owner", board=board, can_mutate=True)):
+                    await asyncio.to_thread(dashboard_api.make_database, ws.query_params.get("board"))
             # Pass the raw board to the strict validator, not the donor's lenient helper.
             tail = dashboard_api._EventTail(ws.query_params.get("board"))
             cursor = int(raw_cursor) if raw_cursor is not None else await tail.latest()
@@ -169,6 +210,10 @@ async def events(ws: WebSocket):
     except (HTTPException, ValueError, PermissionError, UnicodeError):
         await ws.close(code=1008)
         return   # leave explicitly: nothing past a refused guard runs (H511)
+    except sqlite3.Error as exc:
+        logger.warning("the board's events cannot be read: %s", type(exc).__name__)
+        await ws.close(code=1011)
+        return
     except WebSocketDisconnect:
         pass
     finally:

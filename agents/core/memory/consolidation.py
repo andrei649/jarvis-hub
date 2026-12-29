@@ -182,7 +182,8 @@ def existing_from_hits(hits) -> list[dict]:
     text under ``payload.metadata``, graph hits under ``payload.properties``
     (or just a ``name``). ``persistable`` says whether an apply can write the row
     back to the vector store (graph-only rows can be planned against but not
-    rewritten by ``/consolidate/apply``). A hit with no id or text is dropped —
+    rewritten by ``/consolidate/apply``). ``origin``, ``created_at`` and ``corrected_at`` are
+    there when the record keeps them (H605). A hit with no id or text is dropped —
     it cannot be targeted, so it must not appear as an ``existing`` memory.
     """
     rows: list[dict] = []
@@ -205,7 +206,9 @@ def existing_from_hits(hits) -> list[dict]:
                 "key": str(key) if key else None,
                 "text": str(text),
                 "source": sources[0] if sources else "memory",
-                "persistable": "vector" in sources,
+                "persistable": "vector" in sources or "words" in sources,
+                **({"origin": md["source"][:200]} if isinstance(md.get("source"), str) and md["source"] else {}),
+                **{when: md[when] for when in ("created_at", "corrected_at") if type(md.get(when)) in (int, float)},
             })
         except Exception:  # nosec B112 - one malformed recall hit is skipped, never fatal: recall must not hard-fail
             continue

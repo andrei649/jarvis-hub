@@ -163,10 +163,12 @@ def api(monkeypatch):
 
 def test_add_defaults_to_read_only_and_accepts_full(api):
     client, orch = api
-    resp = client.post("/api/admin/mcp", json={"name": "fs", "command": "fs-mcp"}, headers=_HDR)
+    resp = client.post("/api/admin/mcp", json={"name": "fs", "command": "fs-mcp", "unchecked": True},
+                       headers=_HDR)
     assert resp.status_code == 200 and orch.mcp.servers["fs"].trust == TRUST_READ_ONLY
     resp = client.post(
-        "/api/admin/mcp", json={"name": "git", "command": "git-mcp", "trust": "full"}, headers=_HDR,
+        "/api/admin/mcp", json={"name": "git", "command": "git-mcp", "trust": "full", "unchecked": True},
+        headers=_HDR,
     )
     assert resp.status_code == 200 and orch.mcp.servers["git"].trust == TRUST_FULL
 

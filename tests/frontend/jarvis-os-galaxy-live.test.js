@@ -46,6 +46,12 @@ it('explains only known filter counts and clears them when the index becomes una
   expect(note.textContent).toContain('Privacy setting · 2');
   expect(note.textContent).toContain('Unreadable format · 1');
   expect(note.textContent).not.toContain('private-name.md');
+  status.filterReasons = { privacy: 1, format: 3 };
+  status.unreadNotes = [{ path: 'Recipes/Soup.md', reason: 'format' }, { path: '<img src=x>.md', reason: 'format' },
+    { path: 'Diary.md', reason: 'privacy-is-never-sent' }];
+  await app.refreshAIStatus();
+  expect([...note.querySelectorAll('li')].map((li) => li.textContent)).toEqual(['Recipes/Soup.md', '<img src=x>.md', 'and 1 more']);
+  expect(note.querySelector('img')).toBe(null);
   status = { ...status, filteredNotes: 0, filterReasons: {} };
   await app.refreshAIStatus();
   expect(note.textContent).not.toContain('Privacy setting');

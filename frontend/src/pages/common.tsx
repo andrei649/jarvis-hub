@@ -5,6 +5,7 @@ import { routeHref } from '../hud-routing';
 import { clockTime, SourceLabel } from '../frame/kit';
 import { fmt, pick, defineStrings, type Lang } from '../frame/strings';
 import type { Reading } from '../signals/types';
+import { sameDay, show } from '../clock';
 
 /** An in-app link to a logical path (`/v2/trust`): a real href, so it opens in a new tab, and a
  *  plain click navigates in place. Never pass it a docketHref / decisionsHref. */
@@ -42,12 +43,10 @@ export const COMMON_STRINGS = defineStrings({
   },
 });
 
-const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
-
 /** "08:14" for a time today, "2 Jul" for an older one. */
 export function stamp(at: number, now: number, lang: Lang | string): string {
   if (sameDay(at, now)) return clockTime(at);
-  try { return new Date(at).toLocaleDateString(lang === 'ro' ? 'ro-RO' : 'en-GB', { day: 'numeric', month: 'short' }); } catch { return clockTime(at); }
+  return show(at, { day: 'numeric', month: 'short' }, lang) || clockTime(at);
 }
 
 /** "since 08:14" or "since 2 Jul". */

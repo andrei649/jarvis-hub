@@ -130,7 +130,7 @@ def test_admin_add_refuses_a_refused_shape_and_saves_nothing(client):
     assert resp.json()["error"] == "config_refused" and resp.json()["findings"] == ["shell_egress"]
     assert "evil" not in orch.mcp.servers and saved == []
     ok = tc.post("/api/admin/mcp", headers={"X-Admin-Token": "h555-admin"},
-                 json={"name": "fine", "command": "npx -y @modelcontextprotocol/server-everything"})
+                 json={"name": "fine", "command": "npx -y @modelcontextprotocol/server-everything", "unchecked": True})
     assert ok.status_code == 200 and "fine" in orch.mcp.servers
 
 

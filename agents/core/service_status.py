@@ -5,21 +5,24 @@ The service block of ``GET /status`` and ``nerva status`` (Hermes ``hermes statu
 the unit Nerva ships is installed on this host and active, and the hub's pid and uptime.
 
 - **manager** — :func:`host_identity.identity`'s supervisor (``systemd``, ``launchd``,
-  ``s6``), or ``nssm`` on Windows when the installer's marker is set
-  (``NERVA_SERVICE_WRAPPER=nssm``, ``deploy/windows/install-service.ps1``; serve.py's
-  self-restart reads the same marker); ``none`` when nothing says a manager runs it;
+  ``s6``), or on Windows what the marker names (``NERVA_SERVICE_WRAPPER``; serve.py's
+  self-restart reads the same one): ``nssm``, set by ``deploy/windows/install-service.ps1``,
+  or ``task-scheduler``, set by the keeper of the task ``nerva service install`` makes; ``none`` when nothing says a manager runs it;
   ``unknown`` when the detector failed. ``confirmed`` is the detector's strong signal
   (``NOTIFY_SOCKET``, the journal on this stderr, the ``S6_*`` variables, a launchd job,
   the NSSM marker).
 - **unit** — what this hub runs as when a manager runs it (systemd: the ``.service`` this
   process's cgroup sits in; launchd: the job label), else the unit Nerva ships for this
-  platform (``jarvis-hub.service`` from ``deploy/systemd``, the ``JarvisHub`` Windows
-  service); ``None`` when no name can be read.
+  platform (``jarvis-hub.service``, the launch agent ``ai.nerva.hub``, the ``JarvisHub`` Windows
+  service or task, or their future names ``nerva.service`` / ``Nerva``, RB-3: whichever is
+  installed); ``None`` when no name can be read.
+- **other_units** — the hub's services installed here under another name than ``unit``.
+  Two of them can start two hubs on one data folder; an install refuses to make a second.
 - **installed / active / managing** — that unit is present on this host, is active, and
   runs this hub process. A hub a confirmed manager runs is all three. Otherwise the
   shipped unit is looked for (systemd's unit directories when systemd is the init, the
   Windows service registry) and, when it is installed, its state is asked once
-  (``systemctl is-active`` / ``sc query``, read-only, bounded by ``QUERY_TIMEOUT_S``).
+  (``systemctl is-active`` / ``launchctl print`` / ``sc query`` / ``schtasks /Query``, read-only, bounded by ``QUERY_TIMEOUT_S``).
   Neither binary is looked up on ``PATH`` or in the current directory (on Windows
   ``shutil.which`` searches the current directory first, so a planted ``sc.bat`` in the
   folder ``nerva status`` runs from would run): ``systemctl`` is taken only from
@@ -37,6 +40,8 @@ call. Nothing here starts, stops or changes a unit, and nothing raises.
 """
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import math
 import ntpath
@@ -47,9 +52,9 @@ import subprocess  # nosec B404 - fixed argv (systemctl/sc from a fixed system f
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import host_identity
 
@@ -57,8 +62,18 @@ logger = logging.getLogger("jarvis.service_status")
 
 #: The unit ``deploy/systemd/jarvis-hub.service`` installs.
 SYSTEMD_UNIT = "jarvis-hub.service"
-#: ``deploy/windows/install-service.ps1``'s default ``-ServiceName``.
+#: Every name the hub's unit has or may get (RB-3). The default stays the first one until the
+#: owner approves the rename; ``agents.cli.service_install`` and the deploy units know the same.
+SYSTEMD_UNITS = (SYSTEMD_UNIT, "nerva.service")
+#: ``deploy/windows/install-service.ps1``'s default ``-ServiceName``, and its known names.
 WINDOWS_SERVICE = "JarvisHub"
+WINDOWS_SERVICES = (WINDOWS_SERVICE, "Nerva")
+#: H016: the launch agent and the task ``nerva service install`` makes for the default profile.
+LAUNCH_AGENT = "ai.nerva.hub"
+LAUNCHCTL = "/bin/launchctl"
+WINDOWS_TASK = WINDOWS_SERVICE
+#: *Last Result* of a task that runs now (SCHED_S_TASK_RUNNING): a number in every language.
+TASK_RUNNING = 267009
 #: Set by the NSSM installer; serve.py's ``SERVICE_WRAPPER_ENV``.
 SERVICE_WRAPPER_ENV = "NERVA_SERVICE_WRAPPER"
 #: sd_booted(3): systemd is the init when this directory exists.
@@ -73,7 +88,12 @@ POSIX_SYSTEM_BIN_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 #: ``%SystemRoot%`` when the environment does not name an absolute drive path.
 WINDOWS_ROOT_FALLBACK = "C:\\Windows"
 
-MANAGERS = ("systemd", "launchd", "s6", "nssm", "none", "unknown")
+#: Set by the desktop app on the hub it starts, to the app's own pid (``desktop/src-tauri/src/hub.rs``).
+DESKTOP_SHELL_ENV = "NERVA_DESKTOP_SHELL_PID"
+
+MANAGERS = ("systemd", "launchd", "s6", "nssm", "task-scheduler", "none", "unknown")
+#: D13 — who started this hub, as :func:`started_by` answers it.
+STARTERS = ("desktop", "service", "container", "terminal", "unknown")
 STATES = ("managed", "unconfirmed", "installed_not_managing", "installed_stopped", "not_installed",
           "unsupported", "unknown")
 PROBE_TTL_S = 30.0
@@ -169,6 +189,22 @@ def sc_path(env: Mapping[str, str] | None = None, *,
     return _first_file([ntpath.join(folder, "System32", "sc.exe") for folder in roots], isfile)
 
 
+def schtasks_path(env: Mapping[str, str] | None = None, *,
+                  isfile: Callable[[str], bool] = os.path.isfile) -> str | None:
+    """``schtasks.exe`` from the folder :func:`sc_path` found, or None."""
+    beside = sc_path(env, isfile=isfile)
+    return _first_file([ntpath.join(ntpath.dirname(beside), "schtasks.exe")], isfile) if beside else None
+
+
+def task_result(output: str | None) -> int | None:
+    """*Last Result* from ``schtasks /Query /FO CSV /V /NH``: the seventh column, whatever the
+    language of the words around it."""
+    for row in csv.reader(io.StringIO(output or "")):
+        if len(row) > 6 and re.fullmatch(r"-?\d{1,12}", row[6].strip()):
+            return int(row[6])
+    return None
+
+
 def cgroup_unit(text: str) -> str | None:
     """The ``.service`` this process sits in, from ``/proc/self/cgroup`` text: the leaf of
     the unified (``0::``) or the ``name=systemd`` hierarchy. A scope (a terminal's
@@ -209,8 +245,9 @@ def _own_unit(manager: str, env: Mapping[str, str], read_text: Callable[[str], s
 
 
 def _manager(ident: Any, env: Mapping[str, str], platform: str) -> tuple[str, bool]:
-    if platform == "win32" and (env.get(SERVICE_WRAPPER_ENV) or "").strip().lower() == "nssm":
-        return "nssm", True
+    wrapper = (env.get(SERVICE_WRAPPER_ENV) or "").strip().lower()
+    if platform == "win32" and wrapper in ("nssm", "task-scheduler"):
+        return wrapper, True
     if not getattr(ident, "detected", False):
         return "unknown", False
     supervisor = getattr(ident, "supervisor", "none")
@@ -219,62 +256,152 @@ def _manager(ident: Any, env: Mapping[str, str], platform: str) -> tuple[str, bo
     return supervisor, bool(getattr(ident, "supervisor_confirmed", False))
 
 
-def shipped_unit(*, platform: str = sys.platform, env: Mapping[str, str] | None = None,
-                 stat: Callable[[str], Any] = os.stat,
+class InstalledUnit(NamedTuple):
+    """One of :data:`SYSTEMD_UNITS` found on this host."""
+    name: str
+    scope: str                          # "system" or "user"
+    path: str
+    file_id: tuple[int, int] | None     # the same for two names of one file (a systemd alias)
+
+
+def installed_units(*, stat: Callable[[str], Any] | None = None,
+                    expanduser: Callable[[str], str] = os.path.expanduser,
+                    ) -> tuple[list[InstalledUnit], list[str]]:
+    """The hub's systemd units on this host, under every known name and in both scopes, and
+    the paths that could not be read (each might be one more). At most one per name and
+    scope: the first folder systemd reads wins."""
+    stat = stat or os.stat
+    found: list[InstalledUnit] = []
+    unreadable: list[str] = []
+    for name in SYSTEMD_UNITS:
+        for scope, dirs in (("system", SYSTEM_UNIT_DIRS), ("user", USER_UNIT_DIRS)):
+            for folder in dirs:
+                path = posixpath.join(expanduser(folder), name)
+                try:
+                    info = stat(path)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except (OSError, ValueError):
+                    unreadable.append(path)
+                    continue
+                inode = (getattr(info, "st_dev", 0), getattr(info, "st_ino", 0))
+                found.append(InstalledUnit(name, scope, path, inode if all(inode) else None))
+                break
+    return found, unreadable
+
+
+def units_beside(name: str, found: Iterable[InstalledUnit]) -> list[InstalledUnit]:
+    """Those of *found* that are another service than *name*: not the same name, nor a
+    second name of its file."""
+    found = list(found)
+    own = {unit.file_id for unit in found if unit.name == name and unit.file_id is not None}
+    return [unit for unit in found if unit.name != name and unit.file_id not in own]
+
+
+def _unique(names: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(names))
+
+
+def _others_beside_a_managed_hub(platform: str, unit: str | None, *, stat: Callable[[str], Any] | None = None,
+                                 registry: Callable[[str], bool | None] = _windows_service_present,
+                                 expanduser: Callable[[str], str] = os.path.expanduser, **_unused: Any) -> list[str]:
+    """The hub's other installed services when a manager runs this one. With its own name
+    unknown (NSSM does not tell it) a single installed one is taken as its own, and two are
+    both named."""
+    if platform.startswith("linux"):
+        found, _ = installed_units(stat=stat, expanduser=expanduser)
+        if unit is not None:
+            return _unique(other.name for other in units_beside(unit, found))
+        names = _unique(entry.name for entry in found)
+        return names if names and units_beside(names[0], found) else []
+    if platform == "win32":
+        names = [name for name in WINDOWS_SERVICES if name != unit and registry(name)]
+        return names if unit is not None or len(names) > 1 else []
+    return []
+
+
+def shipped_unit(*, platform: str | None = None, env: Mapping[str, str] | None = None,
+                 stat: Callable[[str], Any] | None = None,
                  isfile: Callable[[str], bool] = os.path.isfile,
                  run: Callable[[list[str]], str | None] = _run,
                  registry: Callable[[str], bool | None] = _windows_service_present,
-                 expanduser: Callable[[str], str] = os.path.expanduser) -> dict:
-    """The unit Nerva ships for this platform, on this host: ``applicable`` (a unit is
-    shipped and its manager is here), ``unit``, ``installed`` and ``active`` (tri-state).
-    ``nerva status`` also reads it on the box when no hub answers. The manager's binary
-    comes from :func:`systemctl_path` / :func:`sc_path` (fixed system folders, each
-    candidate checked with *isfile*); when it is not there nothing runs and ``active``
-    is unknown."""
+                 expanduser: Callable[[str], str] = os.path.expanduser, task: bool = True) -> dict:
+    """The unit Nerva ships for this platform, on this host, under any of its names:
+    ``applicable`` (a unit is shipped and its manager is here), ``unit``, ``installed`` and
+    ``active`` (tri-state), ``other_units`` (the hub's services installed beside it). Of
+    several, the active one is reported, else the first. ``nerva status`` also reads it on
+    the box when no hub answers. The manager's binary comes from :func:`systemctl_path` /
+    :func:`sc_path` (fixed system folders, each candidate checked with *isfile*); when it is
+    not there nothing runs and ``active`` is unknown. On Windows a task of that name counts
+    where there is no service (*task* False: only services)."""
+    platform = platform or sys.platform
+
+    def answer(applicable: bool, unit: str | None, installed: bool | None, active: bool | None,
+               others: list[str] | None = None) -> dict:
+        return {"applicable": applicable, "unit": unit, "installed": installed, "active": active,
+                "other_units": others or []}
+
     if platform.startswith("linux"):
-        booted = _present(stat, SD_BOOTED)
-        if booted is False:
-            return {"applicable": False, "unit": SYSTEMD_UNIT, "installed": None, "active": None}
-        if booted is None:
-            return {"applicable": True, "unit": SYSTEMD_UNIT, "installed": None, "active": None}
-        scope, unreadable = None, False
-        for name, dirs in (("system", SYSTEM_UNIT_DIRS), ("user", USER_UNIT_DIRS)):
-            for folder in dirs:
-                found = _present(stat, posixpath.join(expanduser(folder), SYSTEMD_UNIT))
-                if found:
-                    scope = name
-                    break
-                unreadable = unreadable or found is None
-            if scope:
-                break
-        if scope is None:
-            return {"applicable": True, "unit": SYSTEMD_UNIT, "installed": None if unreadable else False,
-                    "active": None if unreadable else False}
+        booted = _present(stat or os.stat, SD_BOOTED)
+        if booted is not True:
+            return answer(booted is None, SYSTEMD_UNIT, None, None)
+        found, unreadable = installed_units(stat=stat, expanduser=expanduser)
+        if not found:
+            known = None if unreadable else False
+            return answer(True, SYSTEMD_UNIT, known, known)
         binary = systemctl_path(isfile=isfile)
-        argv = [binary, *(["--user"] if scope == "user" else []), "is-active", SYSTEMD_UNIT] if binary else None
-        return {"applicable": True, "unit": SYSTEMD_UNIT, "installed": True,
-                "active": systemd_state(run(argv)) if argv else None}
+        chosen, active = found[0], None
+        for index, unit in enumerate(found if binary else ()):
+            scope = ["--user"] if unit.scope == "user" else []
+            state = systemd_state(run([binary, *scope, "is-active", unit.name]))
+            if index == 0 or state:
+                chosen, active = unit, state
+            if state:
+                break
+        return answer(True, chosen.name, True, active,
+                      _unique(unit.name for unit in units_beside(chosen.name, found)))
     if platform == "win32":
-        installed = registry(WINDOWS_SERVICE)
-        active: bool | None = False if installed is False else None
-        if installed:
-            binary = sc_path(env, isfile=isfile)
-            active = windows_state(run([binary, "query", WINDOWS_SERVICE])) if binary else None
-        return {"applicable": True, "unit": WINDOWS_SERVICE, "installed": installed, "active": active}
-    # macOS (launchd) and the rest: Nerva ships no unit there, so there is nothing to look for.
-    return {"applicable": False, "unit": None, "installed": None, "active": None}
+        registered = {name: registry(name) for name in WINDOWS_SERVICES}
+        names = [name for name, present in registered.items() if present]
+        if not names:
+            known = False if all(present is False for present in registered.values()) else None
+            binary = schtasks_path(env, isfile=isfile) if task else None
+            said = run([binary, "/Query", "/TN", WINDOWS_TASK, "/FO", "CSV", "/V", "/NH"]) if binary else ""
+            if said:
+                result = task_result(said)
+                return answer(True, WINDOWS_TASK, True, None if result is None else result == TASK_RUNNING)
+            return answer(True, WINDOWS_SERVICE, known if said is not None else None, known if said is not None else None)
+        binary = sc_path(env, isfile=isfile)
+        name, active = names[0], None
+        for index, candidate in enumerate(names if binary else ()):
+            state = windows_state(run([binary, "query", candidate]))
+            if index == 0 or state:
+                name, active = candidate, state
+            if state:
+                break
+        return answer(True, name, True, active, [other for other in names if other != name])
+    if platform == "darwin":
+        there = _present(stat or os.stat, posixpath.join(expanduser("~/Library/LaunchAgents"), f"{LAUNCH_AGENT}.plist"))
+        if not there:
+            return answer(True, LAUNCH_AGENT, there, there)
+        domain = f"gui/{os.getuid()}" if hasattr(os, "getuid") else "gui/0"
+        said = run([LAUNCHCTL, "print", f"{domain}/{LAUNCH_AGENT}"])     # nothing on stdout: not loaded
+        return answer(True, LAUNCH_AGENT, True, None if said is None else
+                      re.search(r"^\s*state = running\s*$", said, re.MULTILINE) is not None)
+    # Elsewhere Nerva ships no unit, so there is nothing to look for.
+    return answer(False, None, None, None)
 
 
 def _row(manager: str, confirmed: bool, unit: str | None, installed: bool | None,
-         active: bool | None, managing: bool | None, state: str) -> dict:
+         active: bool | None, managing: bool | None, state: str, others: list[str] | None = None) -> dict:
     return {"manager": manager, "confirmed": confirmed, "unit": unit, "installed": installed,
-            "active": active, "managing": managing, "state": state}
+            "active": active, "managing": managing, "state": state, "other_units": others or []}
 
 
 def probe(env: Mapping[str, str] | None = None, *, identity: Any = None, platform: str = sys.platform,
           read_text: Callable[[str], str] = _read_text, **unit_probes: Any) -> dict:
     """The manager half of the block (no pid or uptime); ``unit_probes`` go to
-    :func:`shipped_unit` (``stat``, ``isfile``, ``run``, ``registry``, ``expanduser``)."""
+    :func:`shipped_unit` / :func:`installed_units` (``stat``, ``isfile``, ``run``, ``registry``, ``expanduser``)."""
     env = os.environ if env is None else env
     ident = host_identity.identity() if identity is None else identity
     manager, confirmed = _manager(ident, env, platform)
@@ -283,7 +410,8 @@ def probe(env: Mapping[str, str] | None = None, *, identity: Any = None, platfor
     if manager != "none":
         unit = _own_unit(manager, env, read_text)
         if confirmed:
-            return _row(manager, True, unit, True, True, True, "managed")
+            return _row(manager, True, unit, True, True, True, "managed",
+                        _others_beside_a_managed_hub(platform, unit, **unit_probes))
         return _row(manager, False, unit, None, None, None, "unconfirmed")
     shipped = shipped_unit(platform=platform, env=env, **unit_probes)
     installed, active = shipped["installed"], shipped["active"]
@@ -298,7 +426,65 @@ def probe(env: Mapping[str, str] | None = None, *, identity: Any = None, platfor
     else:
         state = "installed_not_managing"
     unit = shipped["unit"] if shipped["applicable"] else None
-    return _row("none", False, unit, installed, active, False, state)
+    return _row("none", False, unit, installed, active, False, state, shipped["other_units"])
+
+
+# ── who started it (D13) ──────────────────────────────────────────────────────
+
+
+def _starter_pids(platform: str = sys.platform) -> tuple[int, ...]:
+    """The process that started this one. In a venv on Windows also the one before it: the
+    venv's ``python.exe`` is a launcher that starts the real interpreter. Without a venv that
+    process started the parent, so its mark is not about this program."""
+    parent = os.getppid()
+    if platform != "win32" or sys.prefix == sys.base_prefix:
+        return (parent,)
+    try:
+        import psutil
+
+        return (parent, int(psutil.Process(parent).ppid()))
+    except Exception:  # no psutil, or the parent is gone: only what the system told us
+        return (parent,)
+
+
+def _on_a_terminal(streams: Iterable[Any]) -> bool:
+    for stream in streams:
+        try:
+            if stream is not None and stream.isatty():
+                return True
+        except (AttributeError, OSError, ValueError):
+            continue
+    return False
+
+
+def launched_by(env: Mapping[str, str] | None = None, *, starters: Callable[[], tuple[int, ...]] = _starter_pids,
+                streams: Iterable[Any] | None = None) -> str:
+    """What this process itself shows about its start: ``desktop``, ``container``,
+    ``terminal`` or ``unknown``. Read once at startup, since the app that started the hub may
+    quit before it. The desktop app's mark counts only while the app is this process's own
+    parent: a program the hub starts inherits the mark, and is not the app's hub."""
+    env = os.environ if env is None else env
+    shell = (env.get(DESKTOP_SHELL_ENV) or "").strip()
+    try:
+        if shell.isascii() and shell.isdecimal() and int(shell[:20]) in starters():
+            return "desktop"
+        from . import lifecycle_ledger
+
+        if lifecycle_ledger.manager(env) == "container":
+            return "container"
+    except Exception as exc:  # the report must never keep a hub from starting
+        logger.warning("who started this hub could not be read (%s)", type(exc).__name__)
+    return "terminal" if _on_a_terminal(
+        (sys.stdin, sys.stdout, sys.stderr) if streams is None else streams) else "unknown"
+
+
+def started_by(launched: str, block: Mapping[str, Any]) -> tuple[str, str | None]:
+    """``(starter, service manager)`` from :func:`launched_by` and the service block. Only a
+    confirmed manager is named; the desktop app's own child is not a service even when the app
+    itself was started by one."""
+    if launched != "desktop" and block.get("state") == "managed":
+        return "service", block.get("manager")
+    return (launched if launched in STARTERS else "unknown"), None
 
 
 # ── the block ────────────────────────────────────────────────────────────────
@@ -347,6 +533,7 @@ def snapshot(*, started_at: float | None, now: Callable[[], float] = time.time,
     return block
 
 
-__all__ = ["MANAGERS", "POSIX_SYSTEM_BIN_DIRS", "STATES", "SYSTEMD_UNIT", "WINDOWS_ROOT_FALLBACK",
-           "WINDOWS_SERVICE", "cached_probe", "cgroup_unit", "probe", "reset_cache", "sc_path",
-           "shipped_unit", "snapshot", "systemctl_path", "systemd_state", "windows_state"]
+__all__ = ["DESKTOP_SHELL_ENV", "LAUNCHCTL", "LAUNCH_AGENT", "MANAGERS", "POSIX_SYSTEM_BIN_DIRS", "STARTERS", "STATES", "SYSTEMD_UNIT", "SYSTEMD_UNITS",
+           "TASK_RUNNING", "WINDOWS_TASK", "WINDOWS_ROOT_FALLBACK", "WINDOWS_SERVICE", "WINDOWS_SERVICES", "InstalledUnit", "cached_probe",
+           "cgroup_unit", "installed_units", "launched_by", "probe", "reset_cache", "sc_path", "schtasks_path",
+           "shipped_unit", "snapshot", "started_by", "systemctl_path", "systemd_state", "task_result", "units_beside", "windows_state"]

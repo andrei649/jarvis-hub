@@ -3,11 +3,12 @@ under a broad root, and ``JARVIS_FILE_WRITE_ROOTS`` confines every write.
 
 Written from the owner's side. An owner who names a broad root — a home folder that also
 holds Nerva's data root — must still not have the model read or change a credential
-store, a system file or the hub's own state through any of the six tools. An owner who
-names a narrower place for writes must get it in every kind of turn (the main chat, a
-turn bound to a worktree — a ``/worktree`` session or a delegated child's tree — and a
-board card's workspace), and the confinement must fail closed. Temporary folders only: no network, no model, no git, and
-nothing that depends on the platform.
+store, a system file or the hub's own state — whether or not anyone listed the store —
+through any of the six tools. An owner who names a narrower place for
+writes must get it in every kind of turn (the main chat, a turn bound to a worktree — a ``/worktree``
+session or a delegated child's tree — and a board card's workspace), and the confinement
+must fail closed. Temporary folders only: no network, no model, no git, and nothing that
+depends on the platform.
 """
 import logging
 import os
@@ -37,6 +38,7 @@ from agents.core.kanban.workspace_context import (  # noqa: E402
 )
 from agents.core.tool_rpc import ToolRPCServer  # noqa: E402
 from agents.core.workspace import config as workspace_config  # noqa: E402
+from tests.platform_marks import make_reparse_link  # noqa: E402
 
 #: Planted in every file below. Synthetic: it is not, and does not look like, a credential.
 CANARY = "H505-CANARY-synthetic"
@@ -53,6 +55,7 @@ CREDENTIAL_PATHS = (
     ".config/gcloud/application_default_credentials.json",
     ".netrc", ".pgpass", ".npmrc", ".pypirc", ".git-credentials", "project/.env",
     "etc/passwd", "etc/shadow", "etc/sudoers", "etc/sudoers.d/wheel",
+    "_netrc", "etc/passwd-", "etc/gshadow", "etc/opasswd",
 )
 #: Nerva's own state, as paths below the data root. First where the hub really keeps
 #: its credentials (the secret store and its key, the token and sign-in databases, the
@@ -82,6 +85,33 @@ HUB_STATE_PATHS = (
 #: like a state folder included). Every one stays readable, listed and searchable.
 OPEN_PATHS = ("notes.txt", "project/readme.md", "etc/hostname")
 OPEN_DATA_PATHS = ("workspace/ok.txt", "workspace/sessions/plan.md")
+
+#: Stores no list in the file tools names, as paths below the data root: what an extension
+#: may do, scripts and hooks the hub runs, skills, a rooms file, transcripts, logs, the
+#: research store beside its own cipher key, and one that does not exist in any version.
+UNLISTED_STATE_PATHS = (
+    "extensions/consent.json", "payments.json", "hooks/hooks.json", "logs/jarvis.log",
+    "run_history.json", "notes.json", "skills/mail/SKILL.md", "plugins/x/plugin.yaml",
+    "provider-plugins/x/plugin.py", "scripts/nightly.py",
+    "cognition/core_memory.json", "autonomy/jobs.db", "missions.db", "agent_roster.json",
+    "channel_routes.sqlite", "trajectories/t1.jsonl", "backups/full.zip",
+    "business/workspace.db", "research_reports/research-cipher.json",
+    "media/devices.json", "media/image_approvals/1-a.png", "worktrees/sessions.json",
+    "kanban/kanban.db", "kanban/kanban/logs/t1.log", "kanban/kanban/boards/b/kanban.db",
+    # Which card folders the hub made and may delete, beside those folders on each board.
+    "kanban/kanban/workspaces/.ownership/task-a.json",
+    "kanban/kanban/boards/b/workspaces/.ownership/task-b.json",
+    "future-store.json", "future/store.db",
+)
+#: The folders of the data root that hold content: each stays usable under the same root.
+CONTENT_PATHS = (
+    "workspace/spill/result.txt", "outputs/chart.txt", "reports/2026-12-24.md",
+    "plans/2026-12-24_plan.md", "media/generated/caption.txt", "drive_ai/notes.md",
+    "souls/jarvis/SOUL.local.md",
+    "kanban/kanban/workspaces/task-a/notes.txt", "kanban/kanban/attachments/task-a/brief.txt",
+    "kanban/kanban/boards/b/workspaces/task-b/notes.txt",
+    "kanban/kanban/boards/b/attachments/task-b/brief.txt",
+)
 
 #: The three mutating tools, with the arguments each needs beside ``path``.
 MUTATIONS = (
@@ -185,7 +215,7 @@ async def test_file_list_under_a_broad_root_leaves_out_what_cannot_be_read(broad
     assert listed["hidden"] == len({rel.split("/")[0] for rel in HUB_STATE_PATHS})
     listed = await broad.tools.list_dir({"path": str(broad.root / "etc")})
     assert [entry["name"] for entry in listed["entries"]] == ["hostname"]
-    assert listed["hidden"] == 4
+    assert listed["hidden"] == 7
     # A refused directory is not listed at all.
     for path in (broad.data / "sessions", broad.data / "oauth", broad.data / "pairing",
                  broad.data / "checkpoints", broad.root / ".ssh", broad.root / ".aws",
@@ -258,7 +288,7 @@ def test_the_stores_the_hub_itself_protects_are_refused_where_it_keeps_them(broa
     for store in (pairing.DEFAULT_PATH, capability.DEFAULT_KILL_PATH):
         assert refused(broad.data / Path(store).name), store
     # Who may command it from another machine: the A2A peers and the shared secrets they
-    # sign with (in clear), the remote room members, and the OpenAI-compatible API's keys
+    # sign with, the remote room members, and the OpenAI-compatible API's keys
     # — a store that names its file only when it is built, here in a data root of its own.
     with monkeypatch.context() as elsewhere:
         elsewhere.setenv("JARVIS_HOME", str(tmp_path / "elsewhere"))
@@ -269,7 +299,7 @@ def test_the_stores_the_hub_itself_protects_are_refused_where_it_keeps_them(broa
 
 
 async def test_the_a2a_peers_shared_secrets_stay_out_of_every_file_tool(tmp_path, monkeypatch):
-    """The real A2A store holds each peer's shared HMAC secret in clear, beside the
+    """The real A2A store holds each peer's shared HMAC secret, encrypted since H495, beside the
     allowlist of agents that may command the hub. ``file_read`` needs no approval, so
     under a root that covers the data root no tool may open, find, show or change it."""
     from agents.core import a2a
@@ -281,12 +311,12 @@ async def test_the_a2a_peers_shared_secrets_stay_out_of_every_file_tool(tmp_path
     store = data / Path(a2a.DEFAULT_PATH).name
     a2a.A2ARegistry(path=store).add_peer("peer-1", secret=PEER_SECRET)
     kept = store.read_bytes()
-    assert PEER_SECRET.encode() in kept
+    assert b'"secret": "[sealed:' in kept and PEER_SECRET.encode() not in kept
     tools = FileTools(FileScope([home]), snapshots=SnapshotStore(tmp_path / "snapshots"))
     for extra in ({}, {"raw": True}):
         out = await tools.read_file({"path": str(store), **extra})
         assert out == {"ok": False, "reason": "secret_path"}, extra
-    found = await tools.search_files({"pattern": PEER_SECRET, "path": str(home)})
+    found = await tools.search_files({"pattern": "sealed:", "path": str(home)})
     assert found["ok"] is True and found["matches"] == [] and found["hidden"] >= 1
     listed = await tools.list_dir({"path": str(data)})
     assert listed["ok"] is True and listed["hidden"] >= 1
@@ -295,6 +325,296 @@ async def test_the_a2a_peers_shared_secrets_stay_out_of_every_file_tool(tmp_path
         out = await _mutate(tools, tool, store, args)
         assert out == {"ok": False, "reason": "secret_path"}, tool
     assert store.read_bytes() == kept
+
+
+# ── the data root is closed by default: a store nobody listed is refused ─────
+
+def _plant(folder: Path, relatives) -> list[Path]:
+    paths = [_below(folder, relative) for relative in relatives]
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f"{CANARY} {path.name}\n".encode())
+    return paths
+
+
+async def _assert_refused_everywhere(server, queue, root: Path, refused: list[Path]) -> None:
+    """No registered tool opens, changes, lists or finds one of *refused*, and none asks."""
+    before = {path: path.read_bytes() for path in refused}
+    cards = len(queue.calls)
+    for path in refused:
+        for tool, args in (*MUTATIONS, ("file_read", {})):
+            out = await server.handle({"tool": tool, "args": {"path": str(path), **args}})
+            assert out == {"ok": False, "reason": "secret_path", "tool": tool}, (tool, path)
+        out = await server.handle({"tool": "file_list", "args": {"path": str(path.parent)}})
+        if out["ok"]:
+            assert path.name not in {row["name"] for row in out["result"]["entries"]}, path
+            assert out["result"]["hidden"] > 0, path
+        else:
+            assert out["reason"] == "secret_path", path
+    assert len(queue.calls) == cards
+    for query in ({"pattern": CANARY}, {"glob": "*"}):
+        out = await server.handle({"tool": "file_search",
+                                   "args": {**query, "path": str(root), "max_matches": 500}})
+        assert out["ok"] is True and out["result"]["truncated"] is False
+        rows = out["result"].get("matches") or out["result"].get("files") or []
+        assert not {Path(row["path"]) for row in rows} & {path.resolve() for path in refused}
+        assert out["result"]["hidden"] > 0
+    assert {path: path.read_bytes() for path in refused} == before
+
+
+async def test_a_store_nobody_listed_is_refused_under_a_broad_root(tmp_path, monkeypatch):
+    """The rule names the data root's content folders, not its stores: whatever else the
+    hub keeps there now or later is refused by all six tools, and no card is made. The
+    content folders stay readable, listed, searchable and — with the owner's yes — writable."""
+    home, data = tmp_path / "home", tmp_path / "home" / "nerva"
+    monkeypatch.setenv("JARVIS_HOME", str(data))
+    refused, opened = _plant(data, UNLISTED_STATE_PATHS), _plant(data, CONTENT_PATHS)
+    server, queue = _server(FileTools(FileScope([home]),
+                                      snapshots=SnapshotStore(tmp_path / "snapshots")))
+    await _assert_refused_everywhere(server, queue, home, refused)
+    found = await server.handle({"tool": "file_search",
+                                 "args": {"pattern": CANARY, "path": str(home)}})
+    assert {Path(row["path"]) for row in found["result"]["matches"]} == {
+        path.resolve() for path in opened}
+    for number, path in enumerate(opened, start=1):
+        out = await server.handle({"tool": "file_read", "args": {"path": str(path)}})
+        assert out["ok"] is True and CANARY in out["result"]["content"], path
+        listed = await server.handle({"tool": "file_list", "args": {"path": str(path.parent)}})
+        assert [row["name"] for row in listed["result"]["entries"]] == [path.name], path
+        out = await server.handle({"tool": "file_write",
+                                   "args": {"path": str(path), "content": "x"}})
+        assert out["reason"] == "approval_required" and len(queue.calls) == number, path
+    # A new store, and a file where a folder on the way to content would go, are not created.
+    for relative in ("brand-new.json", "brand-new/store.json", "media/new.json",
+                     "kanban/kanban/new.json", "kanban/kanban/boards/new"):
+        out = await server.handle({"tool": "file_write", "args": {
+            "path": str(_below(data, relative)), "content": "x"}})
+        assert out == {"ok": False, "reason": "secret_path", "tool": "file_write"}, relative
+
+
+async def test_a_card_approved_for_a_store_never_lands(tmp_path, monkeypatch):
+    """A card queued while an older version still allowed the path is refused when it runs."""
+    data = tmp_path / "nerva"
+    monkeypatch.setenv("JARVIS_HOME", str(data))
+    store, = _plant(data, ["extensions/consent.json"])
+    kept = store.read_bytes()
+    server, _ = _server(FileTools(FileScope([tmp_path]),
+                                  snapshots=SnapshotStore(tmp_path / "snapshots")))
+    payload = {"tool": "file_write", "target": "file_write",
+               "args": {"path": str(store), "content": "{}\n"}}
+    out = await server.execute(SimpleNamespace(id=3, agent="jarvis", payload=payload),
+                               execution_context=object())
+    assert out["status"] == "failed" and out["reason"] == "secret_path"
+    assert store.read_bytes() == kept
+
+
+@pytest.mark.parametrize("active", [None, "work"])
+async def test_every_profile_of_the_installation_is_closed_the_same_way(tmp_path, monkeypatch,
+                                                                        active):
+    """The other profiles' data roots, the unprofiled one and what the hub keeps beside them
+    (copies made before a forget, bot claims, the record of a removed profile) are refused
+    whichever profile runs; each data root's own workspace stays open."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("JARVIS_HOME", str(home / "nerva"))
+    monkeypatch.setenv("JARVIS_PROFILE", active or "")
+    refused = _plant(home, (
+        "nerva/future-store.json", "nerva/a2a.json", "nerva/sessions/s1.json",
+        "nerva-profiles/work/future-store.json", "nerva-profiles/work/security/secrets.enc",
+        "nerva-profiles/home-2/a2a.json", "nerva-profiles/home-2/logs/jarvis.log",
+        "nerva-profiles/.retired.old.json", "nerva-profiles/.trash.old.0a1b/a2a.json",
+        "nerva-profiles/work-forget-archives/before.zip",
+        "nerva-forget-archives/before.zip", ".nerva-channel-claims/telegram-1.lock",
+        ".nerva-artifacts.lock"))
+    opened = _plant(home, ("nerva/workspace/a.txt", "nerva-profiles/work/workspace/a.txt",
+                           "nerva-profiles/home-2/outputs/a.txt", "nerva-notes/a.txt"))
+    server, queue = _server(FileTools(FileScope([home]),
+                                      snapshots=SnapshotStore(tmp_path / "snapshots")))
+    await _assert_refused_everywhere(server, queue, home, refused)
+    for path in opened:
+        out = await server.handle({"tool": "file_read", "args": {"path": str(path)}})
+        assert out["ok"] is True, path
+    # A new name among the profiles is not a place to write a file either.
+    out = await server.handle({"tool": "file_write", "args": {
+        "path": str(home / "nerva-profiles" / "fresh"), "content": "x"}})
+    assert out["reason"] == "secret_path" and queue.calls == []
+
+
+async def test_a_packaged_installs_skills_are_changed_by_their_own_tools_only(tmp_path, monkeypatch):
+    """A packaged install keeps its skills beside the data root, not in it."""
+    home = tmp_path / "Nerva"
+    for name in ("JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_PROFILE"):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("JARVIS_USER_HOME", str(home))
+    refused = _plant(home, ("memory/future-store.json", "skills/mail/SKILL.md"))
+    note, = _plant(home, ["notes.txt"])
+    server, queue = _server(FileTools(FileScope([tmp_path]),
+                                      snapshots=SnapshotStore(tmp_path / "snapshots")))
+    await _assert_refused_everywhere(server, queue, tmp_path, refused)
+    out = await server.handle({"tool": "file_read", "args": {"path": str(note)}})
+    assert out["ok"] is True
+
+
+async def test_a_data_root_that_cannot_be_located_refuses_everything(tmp_path, monkeypatch):
+    """A profile removed while its hub runs has no data root any more. The tools must then
+    refuse, not lose the rule."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("JARVIS_HOME", str(home / "nerva"))
+    monkeypatch.setenv("JARVIS_PROFILE", "work")
+    store, note = _plant(home, ["nerva-profiles/work/a2a.json", "notes.txt"])
+    server, queue = _server(FileTools(FileScope([home]),
+                                      snapshots=SnapshotStore(tmp_path / "snapshots")))
+    out = await server.handle({"tool": "file_read", "args": {"path": str(note)}})
+    assert out["ok"] is True
+    _plant(home, ["nerva-profiles/.retired.work.json"])
+    for path in (store, note):
+        out = await server.handle({"tool": "file_read", "args": {"path": str(path)}})
+        assert out == {"ok": False, "reason": "secret_path", "tool": "file_read"}, path
+    assert queue.calls == []
+
+
+async def test_a_data_root_behind_a_link_is_closed_with_its_neighbours(tmp_path, monkeypatch):
+    """The setting names a link: the state lies where it points, the profiles beside the link."""
+    home, disk = tmp_path / "home", tmp_path / "disk"
+    refused = [*_plant(disk, ("real/future-store.json",)),
+               *_plant(home, ("nerva-profiles/work/a2a.json", "nerva-forget-archives/b.zip"))]
+    opened, = _plant(disk, ["real/workspace/a.txt"])
+    make_reparse_link(home / "nerva", disk / "real", target_is_directory=True)
+    monkeypatch.setenv("JARVIS_HOME", str(home / "nerva"))
+    server, queue = _server(FileTools(FileScope([tmp_path]),
+                                      snapshots=SnapshotStore(tmp_path / "snapshots")))
+    await _assert_refused_everywhere(server, queue, tmp_path, refused)
+    for path in (opened, home / "nerva" / "workspace" / "a.txt"):
+        out = await server.handle({"tool": "file_read", "args": {"path": str(path)}})
+        assert out["ok"] is True, path
+    out = await server.handle({"tool": "file_read", "args": {
+        "path": str(home / "nerva" / "future-store.json")}})
+    assert out["reason"] == "secret_path"
+
+
+async def test_another_spelling_of_the_data_root_opens_nothing(tmp_path, monkeypatch):
+    """On a case-insensitive disk ``NERVA/a2a.json`` is ``nerva/a2a.json``. The disk's answer
+    is faked, so this holds on every platform; without it the folder is another one."""
+    data = tmp_path / "nerva"
+    monkeypatch.setenv("JARVIS_HOME", str(data))
+    data.mkdir()
+    tools = FileTools(FileScope([tmp_path]), snapshots=SnapshotStore(tmp_path / "snapshots"))
+    monkeypatch.setattr(file_tools.os.path, "samefile",
+                        lambda a, b: str(a).casefold() == str(b).casefold())
+    for relative in ("NERVA/a2a.json", "Nerva/future-store.json"):
+        out = await tools.read_file({"path": str(_below(tmp_path, relative))})
+        assert out == {"ok": False, "reason": "secret_path"}, relative
+    out = await tools.read_file({"path": str(tmp_path / "NERVA" / "workspace" / "a.txt")})
+    assert out["reason"] != "secret_path"
+
+
+async def test_a_root_on_a_state_folder_is_refused_and_named_once(tmp_path, monkeypatch, caplog):
+    """The owner names a store's folder itself, for reading and for writing: it stays
+    closed, and the log names the setting, the folder and what may be named instead."""
+    data, projects = tmp_path / "nerva", tmp_path / "projects"
+    monkeypatch.setenv("JARVIS_HOME", str(data))
+    store, plan, note = (*_plant(data, ["extensions/consent.json", "plans/p.md"]),
+                         *_plant(projects, ["a.txt"]))
+    monkeypatch.setenv("JARVIS_FILE_ROOTS",
+                       f"{projects},{data / 'extensions'},{data / 'plans'}")
+    monkeypatch.setenv("JARVIS_FILE_WRITE_ROOTS", str(data / "extensions"))
+    monkeypatch.setattr(file_tools, "_warned_state_roots", set())
+    with caplog.at_level(logging.WARNING, logger="jarvis.file_tools"):
+        FileTools.from_env()
+        server, queue = _server(FileTools.from_env())
+    said = [row.getMessage() for row in caplog.records if row.name == "jarvis.file_tools"]
+    assert [line.split(" lists ")[0] for line in said] == ["JARVIS_FILE_ROOTS",
+                                                          "JARVIS_FILE_WRITE_ROOTS"]
+    for line in said:
+        assert str((data / "extensions").resolve()) in line and "outside the data root" in line
+    for tool, args in (*MUTATIONS, ("file_read", {}), ("file_list", {})):
+        target = store.parent if tool == "file_list" else store
+        out = await server.handle({"tool": tool, "args": {"path": str(target), **args}})
+        assert out == {"ok": False, "reason": "secret_path", "tool": tool}, tool
+    for path in (note, plan):
+        out = await server.handle({"tool": "file_read", "args": {"path": str(path)}})
+        assert out["ok"] is True, path
+        out = await server.handle({"tool": "file_write",
+                                   "args": {"path": str(path), "content": "x"}})
+        assert out["reason"] == "outside_scope", path
+    assert queue.calls == []
+
+
+async def test_a_sign_in_folder_under_config_is_refused_from_any_root(tmp_path, monkeypatch):
+    """``.config/gh`` takes two names to recognise, so a root on ``.config`` — or on the
+    folder itself — must not lose the first one."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("JARVIS_HOME", str(home / "nerva"))
+    refused = _plant(home, (".config/gh/hosts.yml", ".config/gcloud/configurations/config_default",
+                            ".config/jarvis/backup.cipher.salt"))
+    editor, = _plant(home, [".config/editor/settings.ini"])
+    for root in (home, home / ".config"):
+        server, queue = _server(FileTools(FileScope([root]),
+                                          snapshots=SnapshotStore(tmp_path / "snapshots")))
+        await _assert_refused_everywhere(server, queue, root, refused)
+        out = await server.handle({"tool": "file_read", "args": {"path": str(editor)}})
+        assert out["ok"] is True
+        listed = await server.handle({"tool": "file_list",
+                                      "args": {"path": str(home / ".config")}})
+        assert [row["name"] for row in listed["result"]["entries"]] == ["editor"]
+    tools = FileTools(FileScope([refused[0].parent]), snapshots=SnapshotStore(tmp_path / "s"))
+    out = await tools.read_file({"path": str(refused[0])})
+    assert out == {"ok": False, "reason": "secret_path"}
+
+
+@pytest.mark.parametrize("folder", [".ssh", ".aws", ".kube", ".Docker", ".git", "Library/Keychains"])
+async def test_a_root_on_a_credential_folder_opens_nothing_in_it(tmp_path, monkeypatch, folder):
+    """Below such a root no name says ``.ssh`` any more; the folder is still what it is."""
+    from agents.core import context_refs
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "nerva"))
+    root = _below(tmp_path, folder)
+    config, = _plant(root, ["config"])
+    server, queue = _server(FileTools(FileScope([root]),
+                                      snapshots=SnapshotStore(tmp_path / "snapshots")))
+    for tool, args in (*MUTATIONS, ("file_read", {})):
+        out = await server.handle({"tool": tool, "args": {"path": str(config), **args}})
+        assert out == {"ok": False, "reason": "secret_path", "tool": tool}, tool
+    for tool, args in (("file_list", {}), ("file_search", {"pattern": CANARY})):
+        out = await server.handle({"tool": tool, "args": {"path": str(root), **args}})
+        assert out["ok"] is False and out["reason"] == "secret_path", tool
+    assert queue.calls == [] and context_refs.complete("", scope=FileScope([root])) == []
+
+
+def test_the_file_completion_offers_no_refused_place(tmp_path, monkeypatch):
+    """The composer completes ``@file:`` from the same roots; it names what can be attached."""
+    from agents.core import context_refs
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("JARVIS_HOME", str(home / "nerva"))
+    monkeypatch.setenv("JARVIS_FILE_ROOTS", str(home))
+    _plant(home, ("nerva/future-store.json", "nerva/logs/jarvis.log", "nerva/plans/p.md",
+                  "notes.txt"))
+    assert [row["ref"] for row in context_refs.complete("nerva/")] == ["@file:nerva/plans/"]
+    assert [row["ref"] for row in context_refs.complete("")] == ["@file:nerva/", "@file:notes.txt"]
+
+
+async def test_a_board_card_keeps_its_folder_inside_the_data_root(tmp_path, monkeypatch):
+    """The dispatcher keeps a card's folder in the data root, where the default is closed:
+    its worker still reads and writes there, and nowhere else in the data root."""
+    data = tmp_path / "nerva"
+    monkeypatch.setenv("JARVIS_HOME", str(data))
+    monkeypatch.delenv("JARVIS_FILE_ROOTS", raising=False)
+    home = (data / "kanban").resolve()
+    base = FileTools.from_env()
+    for board, relative in (("default", "kanban/workspaces/task-a"),
+                            ("ops", "kanban/boards/ops/workspaces/task-a")):
+        cwd = _below(home, relative)
+        note, = _plant(cwd, ["notes.txt"])
+        context = KanbanContext(home, "jarvis", board=board, task_id="task-a", run_id=1,
+                                can_mutate=True)
+        with kanban_scope(context), workspace_scope(cwd, still_current=lambda: True):
+            worker = file_tools_for_workspace(base)
+            read = await worker.read_file({"path": "notes.txt"})
+            assert read["ok"] is True and CANARY in read["content"], board
+            out = await _mutate(worker, "file_write", note, {"content": "done\n"})
+            assert out["ok"] is True and note.read_bytes() == b"done\n", board
+            out = await worker.read_file({"path": str(home / "kanban.db")})
+            assert out["ok"] is False, board
 
 
 def test_the_service_tree_is_refused_by_the_walk_exactly_as_by_the_scope():

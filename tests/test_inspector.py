@@ -142,6 +142,7 @@ def _expected(o, principal, origin="generated"):
         principal=lambda: principal,
         origin=lambda: origin,
         shared_session=lambda: True,
+        check_fns=o.tool_rpc.availability_checks,        # H294: no search service and no container here
     )
     registry = [t for t in o.tool_rpc.tools() if allows(str(t.get("name") or ""))]
     offered, _decision = resolver("jarvis", registry)
@@ -175,6 +176,7 @@ async def test_a_guests_tools_are_the_profile_resolvers_set_not_the_raw_registry
     ("owner", Principal(channel="web", admin=True), "generated", "operator/owner"),
     ("guest", Principal(channel="web", admin=False), "generated", "operator/guest"),
     ("inbound-owner", Principal(channel="telegram", admin=True), "inbound", "inbound/owner"),
+    ("group-owner", Principal(channel="telegram", admin=True, scope="group"), "inbound", "inbound/owner"),
     ("inbound", Principal(channel="telegram", admin=False), "inbound", "inbound/guest"),
     ("internal", None, "generated", "internal/system"),
 ])
@@ -188,9 +190,11 @@ async def test_every_view_is_the_posture_it_names(tmp_path, view, principal, ori
 async def test_the_owner_on_the_hud_is_offered_the_enabled_registry(tmp_path):
     o = _orch(tmp_path)
     payload = await ins.build_inspector(o, "jarvis", view="owner", sections=["tools"])
+    # H294: what this hub lacks for now, a container for one, is withheld and named.
+    lacks = {name for name, check in o.tool_rpc.availability_checks().items() if allows(name) and not check()}
     assert _names(payload) == [t["name"] for t in o.tool_rpc.tools()
-                               if allows(t["name"]) and not t["name"].startswith("kanban_")]
-    assert set(payload["tools"]["withheld"]) == {
+                               if allows(t["name"]) and not t["name"].startswith("kanban_") and t["name"] not in lacks]
+    assert set(payload["tools"]["withheld"]) == lacks | {
         t["name"] for t in o.tool_rpc.tools() if t["name"].startswith("kanban_")}
 
 
@@ -201,14 +205,19 @@ async def test_the_agents_own_list_narrows_the_offer(tmp_path):
     assert "file_write" not in _names(payload)           # gated: the guest posture dropped it first
 
 
-async def test_rows_say_gated_and_untrusted_output(tmp_path):
+async def test_rows_say_gated_untrusted_output_and_what_the_definition_costs(tmp_path):
+    from agents.core.tool_search import estimate_rows_tokens
+
     o = _orch(tmp_path)
-    rows = {r["name"]: r for r in (await ins.build_inspector(o, "jarvis", sections=["tools"]))["tools"]["offered"]}
+    tools = (await ins.build_inspector(o, "jarvis", sections=["tools"]))["tools"]
+    rows = {r["name"]: r for r in tools["offered"]}
+    assert tools["offer_tokens"] == sum(row["tokens"] for row in rows.values()) > 0
     registry = {t["name"]: t for t in o.tool_rpc.tools()}
     for name, row in rows.items():
         assert row["gated"] is bool(registry[name].get("gated"))
         assert row["untrusted_output"] is (registry[name].get("untrusted_output") is True)
-        assert set(row) == {"name", "gated", "untrusted_output", "description"}
+        assert row["tokens"] == estimate_rows_tokens([registry[name]])
+        assert set(row) == {"name", "gated", "untrusted_output", "description", "tokens"}
         assert len(row["description"]) <= ins.DESCRIPTION_CHARS
     assert rows["file_write"]["gated"] is True and rows["time"]["gated"] is False
     assert any(r["untrusted_output"] for r in rows.values())
@@ -262,6 +271,7 @@ async def test_the_skills_are_the_prompt_catalogs_rows(tmp_path):
     ("owner", ("web", True, "generated")),
     ("guest", ("web", False, "generated")),
     ("inbound-owner", ("telegram", True, "inbound")),
+    ("group-owner", ("telegram", True, "inbound")),
     ("inbound", ("telegram", False, "inbound")),
     ("internal", ("unknown", False, "generated")),
 ])
@@ -375,7 +385,9 @@ async def test_mcp_rows_use_the_transport_aware_liveness(tmp_path):
     mcp = (await ins.build_inspector(o, "jarvis", sections=["mcp"]))["mcp"]
     rows = {r["name"]: r for r in mcp["servers"]}
     assert rows["notes"] == {"name": "notes", "transport": "streamable-http", "trust": "read-only",
-                             "connected": True, "tools": 2, "tool_names": ["search", "read"]}
+                             "connected": True, "tools": 2, "tool_names": ["search", "read"],
+                             # its trust lets only a tool marked read-only through, and none is
+                             "offered": 0, "offered_names": []}
     assert rows["fs"]["connected"] is False and rows["fs"]["trust"] == "full" and rows["fs"]["tools"] == 0
     assert mcp["connected"] == 1
     assert "https://notes.example" not in json.dumps(mcp)     # no endpoints, no commands
@@ -597,7 +609,8 @@ async def test_nerva_inspect_section_prints_only_that_section(tmp_path):
     code, out, _err, _calls = _cli(["inspect", "--section", "skills"], payload)
     assert code == 0 and "skills   2 in the prompt" in out
     assert [line.split() for line in out.splitlines() if line.startswith("  ")] == [
-        ["pomodoro", "run", "pomodoro"], ["weather", "run", "weather"]]
+        ["general"], ["pomodoro:", "pomodoro", "does", "things", "(commands:", "pomodoro)"],
+        ["weather:", "weather", "does", "things", "(commands:", "weather)"]]
     code, out, _err, calls = _cli(["inspect", "jarvis", "--section", "mcp"], payload)
     assert code == 0 and "notes" in out and "Available skills:" not in out
     assert calls == ["/api/admin/inspector?agent=jarvis&view=owner&section=mcp"]
@@ -619,7 +632,7 @@ def test_nerva_inspect_is_in_the_command_tree():
     tree = command_tree(build_parser())
     assert "inspect" in tree
     ns = build_parser().parse_args(["inspect"])
-    assert (ns.agent, ns.view, ns.section, ns.json) == ("jarvis", "owner", None, False)
+    assert (ns.agent, ns.view, ns.section, ns.session, ns.json) == ("jarvis", None, None, None, False)
     with pytest.raises(SystemExit):
         build_parser().parse_args(["inspect", "--as", "root"])
     with pytest.raises(SystemExit):

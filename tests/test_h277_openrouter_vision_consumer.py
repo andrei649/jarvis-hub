@@ -192,10 +192,11 @@ def test_provider_wire_controls_preserve_unique_keys_and_types(route, mutation):
 def test_unreadable_settings_refuse_without_private_diagnostics(route, monkeypatch):
     body = approved_body(route)
 
-    def unavailable(*args):
+    def unavailable(*args, **kwargs):
         raise settings_db.SettingsUnreadable("private database diagnostics")
 
     monkeypatch.setattr(settings_db, "read_setting", unavailable)
+    monkeypatch.setattr(settings_db, "read_settings", unavailable)     # the routing rows, read in one query
     response = route.client.post(DESCRIBE, json=body)
     assert response.status_code == 503
     assert "private database diagnostics" not in response.text

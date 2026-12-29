@@ -22,6 +22,8 @@ Pure/offline: fake memory + fake router, no orchestrator init.
 import sys
 from pathlib import Path
 
+import pytest
+
 repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
@@ -235,6 +237,31 @@ async def test_keep_first_setting_renders_leading_turns_before_summary():
                "memory.compression_keep_first": 1})
     out = await o._history_for_prompt(11)
     assert out.index("ORIGINAL GOAL") < out.index("[summary of earlier conversation]")
+
+
+@pytest.mark.parametrize("summarizer", [False, True])
+async def test_the_first_turns_stay_when_the_window_has_moved_past_them(summarizer):
+    """The window is the latest 10 messages. What is protected is the conversation's beginning, not the window's."""
+    backend = _LocalBackend()
+    goal = _turn("user", "ORIGINAL GOAL: build a rocket. " + "z" * 1200)
+    settings = {"memory.context_compression": True, "memory.compression_keep_first": 1, "memory.compression_summarizer": summarizer}
+    o = _orch([goal, *_over_budget_turns()], settings, router=_FakeRouter(local=backend))
+    for round_ in range(4):
+        out = await o._history_for_prompt(10)
+        assert out.count("ORIGINAL GOAL") == 1 and out.startswith("[user]: ORIGINAL GOAL"), round_
+        assert "[summary of earlier conversation]" in out or "local summary" in out
+        o.memory.turns += [_turn("user", f"Later question {round_} " + "q" * 1200), _turn("assistant", f"Later answer {round_} " + "a" * 1200)]
+    if summarizer:
+        asked = [call["prompt"] for call in backend.calls]
+        assert len(asked) == 4 and not any("ORIGINAL GOAL" in prompt for prompt in asked)
+        read = "".join(asked)
+        # Each message that left the latest ones was read once, by one summary.
+        assert [read.count(f"Old topic {n}. ") for n in range(6)] == [1] * 6
+        # The owner protects nothing any more: the summary is made again, and reads the beginning too.
+        settings["memory.compression_keep_first"] = 0
+        out = await o._history_for_prompt(10)
+        assert "ORIGINAL GOAL" in backend.calls[-1]["prompt"] and "ORIGINAL GOAL" not in out
+        assert "Later question 0" in backend.calls[-1]["prompt"]
 
 
 async def test_iterative_cache_second_turn_reuses_prior_summary():

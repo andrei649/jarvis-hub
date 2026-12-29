@@ -21,8 +21,9 @@ Safe mode only takes things away. It leaves out, at boot and at every later relo
 - the owner's scheduled jobs: none is put on the scheduler;
 - (H490) the plugins: none is built, so no integration is reached and no plugin data
   enters a prompt, and the plugin toggle refuses;
-- (H490) the outbound webhooks: the proactive sends to the owner's channels refuse, and
-  the inbound webhook receiver answers 503;
+- (H490) the outbound webhooks: the proactive sends to the owner's channels refuse, the
+  inbound webhook receiver answers 503, and no lifecycle event goes to a registered
+  webhook (H409; what waits is sent after a normal start);
 - (H490) the memory a turn is given: the pre-turn recall, the core block and the
   ``memory`` tool, which reads as memory switched off (the conversation's own history
   stays);
@@ -105,12 +106,16 @@ _UNCAPPED_AT_0 = "more-loosens, 0 uncapped"
 FORCED_SETTINGS: dict[str, object] = {
     "llm.inbound_actuation": _ON_LOOSENS,
     "llm.internal_actuation": _ON_LOOSENS,
+    "llm.chat_cloud_models": _ON_LOOSENS,
     "llm.tool_loop_enabled": _ON_LOOSENS,
     "llm.kanban": _ON_LOOSENS,
     "llm.kanban_dispatch": _ON_LOOSENS,
     "llm.kanban_network_attachments": _ON_LOOSENS,
     "llm.kanban_max_workers": _MORE_LOOSENS,
     "llm.kanban_max_workers_per_agent": _MORE_LOOSENS,
+    "llm.kanban_failure_limit": _MORE_LOOSENS,
+    "llm.kanban_planning_daily": _MORE_LOOSENS,
+    "llm.kanban_auto_decompose_per_tick": _MORE_LOOSENS,
     "autonomy.earned_autonomy_enabled": _ON_LOOSENS,
     "ambient.enabled": _ON_LOOSENS,
     "acquisition.enabled": _ON_LOOSENS,
@@ -129,7 +134,16 @@ FORCED_SETTINGS: dict[str, object] = {
     "autonomy.worktree_auto_reclaim": _ON_LOOSENS,          # G18: removes worktrees on the tick
     "channels.rate_limit": _MORE_LOOSENS,
     "channels.max_inbound_media_bytes": _MORE_LOOSENS,
+    "channels.max_inbound_voice_seconds": _MORE_LOOSENS,
     "learning.review_daily_budget": _MORE_LOOSENS,
+    "learning.auto_promote": _ON_LOOSENS,
+    "security.sandbox_max_tool_calls": _MORE_LOOSENS,
+    "autonomy.max_subagents": _MORE_LOOSENS,
+    "autonomy.max_subagent_depth": _MORE_LOOSENS,
+    "oracle.watch_enabled": _ON_LOOSENS,                   # requests nobody asked for
+    "plugins.stark_ga4_enabled": _ON_LOOSENS,
+    "observability.trace_export_enabled": _ON_LOOSENS,      # H282: traces sent to a collector
+    "llm.model_catalog_refresh": _ON_LOOSENS,               # H369: a request nobody asked for
     # H378: a higher line, or 0 (never ask), asks before fewer expensive models.
     "llm.cost_confirm_usd_per_mtok": _UNCAPPED_AT_0,
     # A list: only the shipped names the owner also kept, in the owner's order.
@@ -140,9 +154,7 @@ FORCED_SETTINGS: dict[str, object] = {
 }
 #: Loosening settings with no shipped row: in safe mode they are absent, so the code's
 #: own default applies.
-UNSEEDED_SETTINGS: tuple[str, ...] = (
-    "learning.auto_promote", "security.sandbox_max_tool_calls",
-)
+UNSEEDED_SETTINGS: tuple[str, ...] = ()
 #: H484 — the per-agent approval overrides (``autonomy.agent_modes``): a map whose entries
 #: can ask less than the global mode (``auto``) or more (``ask``, ``off``). Safe mode
 #: relaxes no gate and an owner who tightened one keeps it: it serves only the entries
@@ -231,6 +243,20 @@ def stricter(key: str, owner, shipped):
     order = list(rule)
     owner_rank = order.index(owner) if owner in order else len(order)
     return order[min(owner_rank, order.index(shipped))]
+
+
+def served(key: str, value) -> tuple[bool, object]:
+    """Whether a hub in safe mode has the setting *key* at all when its value is *value*,
+    and the value it has: what :func:`override_settings` does to one setting, whether or not
+    safe mode is on here (a view of a normal hub names it)."""
+    if key in FORCED_SETTINGS:
+        return True, stricter(key, value, shipped_default(key))
+    if key in UNSEEDED_SETTINGS:
+        return False, None
+    if key in ABSENT_SETTINGS:
+        kept = stricter_overrides(value)
+        return bool(kept), kept or None
+    return True, value
 
 
 def override_settings(flat: dict) -> dict:

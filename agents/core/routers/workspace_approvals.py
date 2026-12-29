@@ -23,6 +23,7 @@ from typing import Annotated
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import JSONResponse
 
+from agents.core.web_helpers import MaskedRoute
 from agents.core.workspace import (
     approvals,
     audit,
@@ -47,7 +48,7 @@ from agents.core.workspace.http import (
 
 logger = logging.getLogger("nerva.workspace.routers.approvals")
 
-router = APIRouter(prefix="/api/workspace")
+router = APIRouter(prefix="/api/workspace", route_class=MaskedRoute)      # H495
 
 # Imported for their side effect: each registers its approval effects at import time.
 EFFECT_MODULES = (documents, reports, workshop_publications)

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetchOnce } from './api/client';
 
 export type GalleryItem = { id: string; source?: string; kind: string; prompt?: string; available?: boolean;
-  mime?: string; size?: number; agent?: string; pinned?: boolean; validation?: 'on_download' };
+  mime?: string; size?: number; agent?: string; pinned?: boolean; validation?: 'on_download';
+  artifact_id?: string };
 export type GalleryData = { enabled: boolean; items: GalleryItem[];
   stats?: { total?: number; cloud?: number; by_kind?: Record<string, number> };
   page?: { catalog_total: number; scanned: number; matches: number; next_cursor: string | null; invalid_count?: number } };

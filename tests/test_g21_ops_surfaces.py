@@ -523,7 +523,7 @@ def test_every_channel_route_refuses_a_non_admin(chub):
 def test_the_listing_shows_every_channel_and_whether_it_runs(chub):
     body = chub.client.get(f"{CBASE}/config", headers=ADMIN).json()
     ids = [c["id"] for c in body["channels"]]
-    assert ids == ["telegram"]
+    assert ids == ["telegram", "web", "voice"]      # H118: every channel the hub ships
     assert _channel(chub, "telegram")["running"] is True
     token = _field(_channel(chub, "telegram"), "TELEGRAM_BOT_TOKEN")
     assert token == {**token, "secret": True, "set": False, "source": None, "editable": True}
@@ -786,7 +786,8 @@ def test_a_fetch_log_never_carries_url_credentials():
     assert "ghp_secret" not in line
 
 
-def test_restart_needs_the_confirm_word_and_says_when_it_cannot_restart_itself(ops):
+def test_restart_needs_the_confirm_word_and_says_when_it_cannot_restart_itself(ops, action_kernel_off):
+    """This rig loads no approval policy, and with the Action Kernel on that alone refuses a restart."""
     from agents.core import hub_restart
 
     manual = ops.client.post("/api/admin/ops/restart", headers=ADMIN, json={"confirm": "restart"})

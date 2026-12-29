@@ -16,6 +16,7 @@ const INSTALL_PATH = '/api/codeintel/lsp/install';
 const START_PATH = '/api/codeintel/lsp/start';
 const STOP_PATH = '/api/codeintel/lsp/stop';
 const TRUST_PATH = '/api/codeintel/lsp/trust';
+const DEFINITION_PATH = '/api/codeintel/lsp/definition';
 
 const refusalText = (err) => {
   const b = err && err.body;
@@ -27,6 +28,7 @@ const refusalText = (err) => {
 export function LspSection() {
   const status = useApi(STATUS_PATH, true, true);   // admin: it names absolute paths
   const [root, setRoot] = useState('');
+  const [place, setPlace] = useState({ path: '', line: '1', column: '1' });
   const s = status.d;
   const [note, setNote] = useState(null);
   const [busy, setBusy] = useState('');
@@ -61,17 +63,17 @@ export function LspSection() {
         {s && (
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, flexWrap: 'wrap' }}>
             <Tag c={s.enabled ? undefined : 'var(--amber)'}>{s.enabled ? 'diagnostics on write' : 'off (JARVIS_LSP=0)'}</Tag>
-            <Tag c={s.isolation === 'bwrap' ? undefined : 'var(--amber)'}>isolation {s.isolation}</Tag>
+            <Tag c={s.sandboxed ? undefined : 'var(--amber)'}>isolation {s.isolation}</Tag>
             <Tag>idle kill {s.idle_seconds}s</Tag>
           </span>
         )}
       </Row>
       <State e={status.e} loading={status.loading} n={s ? 1 : 0} />
-      {s && s.isolation !== 'bwrap' && (
+      {s && !s.sandboxed && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
           {s.can_start === false
-            ? 'no namespace sandbox on this host, and one is required — no language server will start (JARVIS_LSP_REQUIRE_SANDBOX=0 runs them with limits only)'
-            : 'no namespace sandbox on this host — servers run with resource limits and a scrubbed environment only'}
+            ? 'no sandbox works on this computer, and one is required — no language server will start (NERVA_LSP_REQUIRE_SANDBOX=0 runs them with limits only)'
+            : 'no sandbox on this computer — servers run with resource limits and a scrubbed environment only'}
         </div>
       )}
       <Row>
@@ -148,6 +150,21 @@ export function LspSection() {
           </span>
         </Row>
       ))}
+      {s && s.enabled && (
+        <Row>
+          <input aria-label="file to look in" value={place.path} placeholder="file, to find where a name in it is defined"
+            onChange={(ev) => setPlace({ ...place, path: ev.target.value })} style={{ ...inpS, flex: 1, minWidth: 120 }} />
+          {['line', 'column'].map((part) => (
+            <input key={part} aria-label={part} title={part} type="number" min="1" value={place[part]}
+              onChange={(ev) => setPlace({ ...place, [part]: ev.target.value })} style={{ ...inpS, width: 70 }} />
+          ))}
+          <button className="tool-btn" disabled={!!busy || !place.path.trim() || !(+place.line > 0) || !(+place.column > 0)}
+            onClick={() => act('d', DEFINITION_PATH, { path: place.path.trim(), line: +place.line, column: +place.column },
+              (r) => [...arr(r, 'places').map((found) => found.location),
+                ...(r && r.elsewhere ? [`${r.elsewhere} outside ${r.root}`] : [])].join(' · ') || 'the server knows no definition for that place')}
+          >definition</button>
+        </Row>
+      )}
       {broken.map((row) => (
         <Row key={`b:${row.server}:${row.root}`}>
           <Tag c="var(--amber)">broken</Tag>

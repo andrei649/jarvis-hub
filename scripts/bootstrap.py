@@ -11,22 +11,32 @@ can drive it with fakes — no network, no real subprocess beyond ``python -c``)
 
 1. ``check_python``      — refuses anything below :data:`PYTHON_FLOOR` (3.12) with a
                             named reason (``python_too_old:3.11<3.12``).
-2. ``ensure_venv``       — creates ``.venv`` once; idempotent on re-runs.
+2. ``ensure_venv``       — creates ``.venv`` once; idempotent on re-runs. One whose Python
+                            does not start any more is kept beside it under another name
+                            and made again (H623).
 3. ``pip_install_locked``— ``pip install --require-hashes -r requirements-beta.lock``
                             (the hash-pinned lock, never the loose ``.txt``, unless the
                             operator passes ``--unlocked``).
-4. ``detect_runtimes``   — loopback-only probes for Ollama (:11434) and LM Studio
+4. ``start_clock``       — ``scripts/start_activation_clock.py`` inside the venv: the time
+                            to the first accepted action counts from this installation.
+                            Never resets a clock and never fails the install.
+   ``partner_settings``  — only with ``--partner``, between steps 4 and 5:
+                            ``scripts/partner_settings.py`` inside the venv asks which agents
+                            may use the plugins that send something out, writes the stricter
+                            settings of a design-partner install and checks them.
+5. ``detect_runtimes``   — loopback-only probes for Ollama (:11434) and LM Studio
                             (:1234); report only, nothing is started or installed.
-5. ``run_install_smoke`` — ``scripts/install_smoke.py --json`` inside the venv
+6. ``run_install_smoke`` — ``scripts/install_smoke.py --json`` inside the venv
                             (real boot, ``/readyz``, one deterministic fake turn).
-6. ``print_next_step``   — the one line that ends inside the Command Center.
+7. ``print_next_step``   — the one line that ends inside the Command Center.
 
 Invariants (MOONSHOT §5, local-first by default):
 
-* the bootstrap never writes a bind other than ``127.0.0.1`` — it writes **no** config
-  at all, and the environment it hands to child processes pins ``JARVIS_HOST`` to
-  loopback (``subprocess_env``);
-* it never writes, prompts for, or echoes a cloud API key;
+* the bootstrap never writes a bind other than ``127.0.0.1`` — without ``--partner`` it
+  writes **no** config at all, and the environment it hands to the smoke pins ``JARVIS_HOST`` to loopback
+  (``subprocess_env``);
+* it never writes, prompts for, or echoes a cloud API key; the audit key that ``--partner``
+  makes is made in the child, goes into the ``.env`` file and is never in its answer;
 * every failure is a named reason on stderr and a non-zero exit — no half-installed
   state is reported as success.
 """
@@ -41,6 +51,7 @@ import platform
 import shutil
 import subprocess  # nosec B404 - fixed argv only, no shell; the installer runs pip and the smoke test
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -52,6 +63,9 @@ VENV_DIR = ".venv"
 LOCK_FILE = "requirements-beta.lock"
 LOOSE_REQUIREMENTS = "requirements-beta.txt"
 SMOKE_SCRIPT = os.path.join("scripts", "install_smoke.py")
+CLOCK_SCRIPT = os.path.join("scripts", "start_activation_clock.py")
+CLOCK_TIMEOUT = 120
+PARTNER_SCRIPT = os.path.join("scripts", "partner_settings.py")
 
 LOOPBACK_HOST = "127.0.0.1"
 NEXT_STEP_URL = "http://127.0.0.1:8080/v2"
@@ -144,21 +158,49 @@ def _anchor_macos_venv(venv_dir: Path, python: str = sys.executable) -> dict:
         return {"ok": False, "anchored": False, "reason": "anchor_load_failed"}
 
 
+def python_problem(python: Path, run=subprocess.run) -> str:
+    """Why *python* does not start, or ``""``. ``-I -S``: nothing that is installed in the venv runs."""
+    try:
+        proc = run([str(python), "-I", "-S", "-c", "pass"], check=False, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return f"the Python in {VENV_DIR} does not start ({type(exc).__name__})"
+    rc = getattr(proc, "returncode", 1)
+    return f"the Python in {VENV_DIR} does not start (exit {rc})" if rc else ""
+
+
+def _set_aside(venv_dir: Path, problem: str) -> None:
+    """Keep a venv that cannot be used under another name: nothing in it is deleted."""
+    aside = venv_dir.with_name(f"{venv_dir.name}.damaged-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        os.replace(venv_dir, aside)
+    except OSError as exc:
+        raise BootstrapError("venv_in_use", f"{problem}, and it cannot be moved aside "
+                             f"({type(exc).__name__}): stop Nerva and run this again") from exc
+    print(f"[WARN] {problem}: kept as {aside.name}, making a new one", file=sys.stderr)
+
+
 def ensure_venv(root: Path, python: str = sys.executable, run=subprocess.run) -> tuple:
     """Create ``<root>/.venv`` with *python* unless it already exists.
 
     Returns ``(venv_python_path, created)``. Idempotent: a second call is a no-op
-    that still returns the interpreter path. Raises :class:`BootstrapError`
+    that still returns the interpreter path. A venv whose interpreter does not start
+    is set aside and made again (``venv_in_use`` when it cannot be moved). Raises :class:`BootstrapError`
     (``venv_create_failed``) when ``python -m venv`` exits non-zero or leaves no
     interpreter behind.
     """
     root = Path(root)
     target = venv_python(root)
+    if os.path.islink(target) and not target.exists():     # that Python was removed or upgraded away
+        _set_aside(root / VENV_DIR, f"the Python {VENV_DIR} was made with is gone")
     if os.path.lexists(root / VENV_DIR):
         _preflight_venv(root / VENV_DIR)
     if target.exists():
-        _anchor_macos_venv(root / VENV_DIR, python=python)
-        return target, False
+        problem = python_problem(target, run=run)
+        if not problem:
+            _anchor_macos_venv(root / VENV_DIR, python=python)
+            return target, False
+        _set_aside(root / VENV_DIR, problem)
     proc = run([python, "-m", "venv", str(root / VENV_DIR)], check=False)
     rc = getattr(proc, "returncode", 1)
     if rc != 0:
@@ -208,7 +250,56 @@ def pip_install_locked(venv_py: Path, root: Path, *, unlocked: bool = False,
     return argv
 
 
-# ── 4. runtimes / hardware (report only) ───────────────────────────
+# ── 4. the activation clock ────────────────────────────────────────
+def start_clock(venv_py: Path, root: Path, *, run=subprocess.run) -> str:
+    """Start the activation clock in the data folder the hub will use; say what happened.
+
+    Runs before the smoke, so days spent on a failing check count as waiting. It binds
+    nothing and calls nobody, so it gets the operator's own environment unchanged: that is
+    what the hub starts with, and what decides its data folder. A measure never fails an
+    install: a clock that did not start is named here, and the hub's first start makes one
+    marked as inferred.
+    """
+    script = Path(root) / CLOCK_SCRIPT
+    if not script.is_file():
+        return "not_started:script_missing"
+    try:
+        proc = run([str(venv_py), str(script)], check=False, capture_output=True, text=True,
+                   encoding="utf-8", errors="replace", cwd=str(root), timeout=CLOCK_TIMEOUT)
+        if getattr(proc, "returncode", 1) == 0:
+            return str(json.loads((proc.stdout or "").strip().splitlines()[-1])["clock"])
+        said = (getattr(proc, "stderr", "") or "").strip().splitlines()
+        return "not_started:" + (said[-1] if said else f"exit_{proc.returncode}")
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError) as exc:
+        return "not_started:" + type(exc).__name__
+
+
+# ── the partner settings (only with --partner) ─────────────────────
+def partner_settings(venv_py: Path, root: Path, *, grants=None, run=subprocess.run) -> dict:
+    """Put the stricter settings of a design-partner install in place; return what the step says.
+
+    It may ask a question, so it keeps this terminal (stdin and stderr) and has no time limit,
+    and it gets the operator's own environment, which decides where the hub's files are. Raises
+    :class:`BootstrapError` with the step's own reason: an install that was asked to be a
+    partner's and is not must not end as a success.
+    """
+    script = Path(root) / PARTNER_SCRIPT
+    if not script.is_file():
+        raise BootstrapError("partner_script_missing", str(script))
+    argv = [str(venv_py), str(script)] + ([] if grants is None else ["--grants=" + grants])
+    try:
+        proc = run(argv, check=False, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                   errors="replace", cwd=str(root))
+        said = json.loads((proc.stdout or "").strip().splitlines()[-1])
+        ok = said["ok"] is True and proc.returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError, LookupError, TypeError) as exc:
+        raise BootstrapError("partner_no_answer", type(exc).__name__) from exc
+    if not ok:
+        raise BootstrapError("partner_" + str(said.get("reason", "failed")), str(said.get("detail", "")))
+    return said
+
+
+# ── 5. runtimes / hardware (report only) ───────────────────────────
 def detect_runtimes(opener=urllib.request.urlopen, timeout: float = 1.5,
                     probes=RUNTIME_PROBES) -> list:
     """Probe the loopback model runtimes; never raises, never starts anything.
@@ -261,7 +352,7 @@ def detect_gpu(which=shutil.which, machine=platform.machine, system=platform.sys
     return {"kind": "none_detected", "reason": "no_accelerator_tool_on_path"}
 
 
-# ── 5. smoke ───────────────────────────────────────────────────────
+# ── 6. smoke ───────────────────────────────────────────────────────
 def subprocess_env(base=None) -> dict:
     """Environment for child processes: loopback bind pinned, cloud keys scrubbed.
 
@@ -305,9 +396,15 @@ def run_install_smoke(venv_py: Path, root: Path, *, run=subprocess.run, env=None
     return payload
 
 
-# ── 6. next step ───────────────────────────────────────────────────
+# ── 7. next step ───────────────────────────────────────────────────
 def start_command(root: Path) -> str:
     return "START.bat" if os.name == "nt" else "./start.sh"
+
+
+def setup_command() -> str:
+    """The guided setup in a terminal, with the interpreter that has the dependencies."""
+    return (r".venv\Scripts\python scripts\nerva.py setup" if os.name == "nt"
+            else ".venv/bin/python scripts/nerva.py setup")
 
 
 def print_next_step(url: str = NEXT_STEP_URL, root: Path = REPO_ROOT, out=None) -> str:
@@ -318,6 +415,7 @@ def print_next_step(url: str = NEXT_STEP_URL, root: Path = REPO_ROOT, out=None) 
         f"  Start it:   {start_command(root)}\n"
         f"  Then open:  {url}   (the Command Center; loopback only — see docs/PHONE_ACCESS.md "
         "for a second device)\n"
+        f"  No browser: {setup_command()}   (starts it and sets it up in this terminal, also over SSH)\n"
         "  Check-up:   python scripts/doctor.py\n"
     )
     print(text, file=out, end="")
@@ -326,7 +424,7 @@ def print_next_step(url: str = NEXT_STEP_URL, root: Path = REPO_ROOT, out=None) 
 
 # ── orchestration ──────────────────────────────────────────────────
 def bootstrap(root: Path, *, python: str = sys.executable, unlocked: bool = False,
-              skip_smoke: bool = False, run=subprocess.run,
+              skip_smoke: bool = False, partner: bool = False, grants=None, run=subprocess.run,
               opener=urllib.request.urlopen, version_info=None) -> dict:
     """Run every step and return the report dict (``ok`` False on the first failure)."""
     root = Path(root)
@@ -359,6 +457,17 @@ def bootstrap(root: Path, *, python: str = sys.executable, unlocked: bool = Fals
         report["reason"] = str(exc)
         return report
 
+    step("clock", True, start_clock(venv_py, root, run=run))
+
+    if partner:
+        try:
+            report["partner"] = partner_settings(venv_py, root, grants=grants, run=run)
+            step("partner", True, "set" if report["partner"].get("changed") else "kept")
+        except BootstrapError as exc:
+            step("partner", False, exc.reason)
+            report["reason"] = str(exc)
+            return report
+
     report["runtimes"] = detect_runtimes(opener=opener)
     report["gpu"] = detect_gpu()
     reachable = [r["name"] for r in report["runtimes"] if r["reachable"]]
@@ -379,11 +488,37 @@ def bootstrap(root: Path, *, python: str = sys.executable, unlocked: bool = Fals
     return report
 
 
+def _print_partner(partner: dict, out) -> None:
+    """What the partner step did, in the words of the person who has to keep the key."""
+    changed = partner.get("changed") or []
+    lines = ["changed: " + ", ".join(changed) if changed else "everything was in place, nothing was changed",
+             "settings file: " + str(partner.get("env_file"))]
+    if partner.get("key_from") == "environment":
+        lines.append("the audit key comes from the environment this ran in: whatever starts Nerva must have it too, "
+                     "or it does not start")
+    elif partner.get("key") != "kept":
+        lines.append(("a new audit key is" if partner.get("key") == "made" else
+                      "the key that signed your records so far is now the audit key,")
+                     + " in that file, as NERVA_AUDIT_KEY. Keep a copy away from this computer; it is not shown here")
+    grants = partner.get("grants") or []
+    lines.append("agents named for plugins that send something out: " + (", ".join(grants) if grants else "none"))
+    if not partner.get("asked"):
+        lines.append("nobody was there to ask: run this again in a terminal, or give --grants")
+    if partner.get("recorded") is False:
+        lines.append("[WARN] the change could not be written to the audit log")
+    if changed:
+        lines.append("if Nerva is running, restart it")
+    for line in lines:
+        print("       " + line, file=out)
+
+
 def _print_human(report: dict, out=None) -> None:
     out = out or sys.stdout
     for row in report["steps"]:
         mark = "ok  " if row["ok"] else "FAIL"
         print(f"[{mark}] {row['step']:<9} {row['reason']}", file=out)
+    if report.get("partner"):
+        _print_partner(report["partner"], out)
     for rt in report.get("runtimes", []):
         state = "reachable" if rt["reachable"] else rt["reason"]
         print(f"       runtime {rt['name']:<9} {state}", file=out)
@@ -403,10 +538,18 @@ def main(argv=None) -> int:
                         help="install from requirements-beta.txt instead of the hash lock")
     parser.add_argument("--skip-smoke", action="store_true",
                         help="skip the install smoke (venv + deps only)")
+    parser.add_argument("--partner", action="store_true",
+                        help="also put the stricter settings of a design-partner install in place")
+    parser.add_argument("--grants", metavar="PLUGIN:AGENT,...",
+                        help="with --partner: which agent may use which plugin that sends something out, "
+                             "such as social_x:veronica, or none (default: ask)")
     parser.add_argument("--json", action="store_true", help="machine-readable report")
     args = parser.parse_args(argv)
+    if args.grants is not None and not args.partner:
+        parser.error("--grants needs --partner")
 
-    report = bootstrap(Path(args.root), unlocked=args.unlocked, skip_smoke=args.skip_smoke)
+    extra = {"partner": True, "grants": args.grants} if args.partner else {}
+    report = bootstrap(Path(args.root), unlocked=args.unlocked, skip_smoke=args.skip_smoke, **extra)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:

@@ -71,7 +71,7 @@ beforeEach(() => {
     auto_decompose: false,
   });
   vi.mocked(api.fetchActiveWorkers).mockResolvedValue({ workers: [], count: 0, checked_at: 1 });
-  vi.mocked(api.createKanbanSocket).mockReturnValue({ close: vi.fn(), socket: {} as WebSocket });
+  vi.mocked(api.createKanbanSocket).mockReturnValue({ close: vi.fn() });
 });
 
 afterEach(() => {

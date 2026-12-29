@@ -50,7 +50,7 @@ async def test_repeated_questions_and_background_notices_keep_their_own_fragment
             await draft.push(f"part {i}")
     history = await memory.get_history("chat")
     assert [r["interrupted_reply"]["text"] for r in await display(store)
-            if "interrupted_reply" in r] == [f"part {i}" for i in range(2, 10)]
+            if "interrupted_reply" in r] == ["", "", *(f"part {i}" for i in range(2, 10))], "the oldest keep the mark"
     tail = history[-2:]
     tail[-1] = {**tail[-1], "content": "changed"}
     shown = await interrupted.for_display(cp, "chat", instance, tail)

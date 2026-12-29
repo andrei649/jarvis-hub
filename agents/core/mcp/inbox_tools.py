@@ -6,7 +6,10 @@ An MCP client the owner has authorised can:
 * ``conversation_read`` — one of those conversations, read-only;
 * ``approvals_list`` — the pending approval cards, the same projection as
   ``GET /autonomy/approvals`` (what the HUD Decision Inbox and ``nerva approvals list`` show);
-* ``approval_respond`` — approve or deny one card.
+* ``approval_respond`` — approve or deny one card;
+* ``events_poll`` / ``events_wait`` — what happened to cards and conversations since a cursor
+  (``agents/core/owner_events.py``): numbers, states and times, no text. ``events_wait`` answers
+  when something happens or its time is over.
 
 Security model (each point is enforced here, not by the client):
 
@@ -15,12 +18,17 @@ Security model (each point is enforced here, not by the client):
   localhost posture exactly as ``admin_guard`` decides it, or — with OAuth on — a token
   minted with the ``mcp:owner`` scope (only ``POST /api/mcp/token``, itself admin-guarded,
   can mint one). A user token, a guest token or an OAuth token without that scope gets
-  nothing: not the list, not a title, not a card.
+  nothing: not the list, not a title, not a card. The two event tools alone also open to a
+  token with the narrower ``mcp:events`` scope (``agents/core/mcp/scopes.py``).
 * **One decision path.** ``approval_respond`` calls the very handler behind
   ``POST /autonomy/tasks/{id}/decision`` (HUD and ``nerva approvals accept|reject``):
   same ``apply_decision``, same ``decided_by``, same queue transition (a card answered
   once cannot be answered again — the queue's state machine refuses the second
   transition), same worker audit row. Nothing here writes to the queue itself.
+* **An answer counts once.** A client that lost the reply sends the same answer again with the
+  same ``request_id`` and reads how it went. The id is kept in the queue's own transaction
+  (``TaskQueue.answer_request``), so this holds after a crash, a restart and for a card that
+  waits a second time.
 * **Read-only server.** ``approval_respond`` is the one write. It is listed and callable
   only while the MCP write surface is on (``JARVIS_MCP_ROUTE_TOOLS`` and
   ``JARVIS_MCP_MUTATING_TOOLS``; the hardened profile forces it off), re-checked at call
@@ -50,6 +58,8 @@ the owner's or it reaches none of these tools.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import time
@@ -59,23 +69,28 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-logger = logging.getLogger("jarvis.mcp.inbox")
+from agents.core.mcp.event_waits import DEFAULT_WAIT_S, MAX_WAIT_S, TooManyWaits, wait_for_events
+from agents.core.owner_events import BadCursor, Page
 
-#: The OAuth scope that marks an MCP bearer token as the owner's.
-OWNER_SCOPE = "mcp:owner"
+logger = logging.getLogger("jarvis.mcp.inbox")
 
 CONVERSATIONS_LIST = "conversations_list"
 CONVERSATION_READ = "conversation_read"
 APPROVALS_LIST = "approvals_list"
 APPROVAL_RESPOND = "approval_respond"
-INBOX_TOOL_NAMES = (CONVERSATIONS_LIST, CONVERSATION_READ, APPROVALS_LIST, APPROVAL_RESPOND)
-READ_TOOL_NAMES = (CONVERSATIONS_LIST, CONVERSATION_READ, APPROVALS_LIST)
+EVENTS_POLL = "events_poll"
+EVENTS_WAIT = "events_wait"
+EVENT_TOOL_NAMES = (EVENTS_POLL, EVENTS_WAIT)
+INBOX_TOOL_NAMES = (CONVERSATIONS_LIST, CONVERSATION_READ, APPROVALS_LIST, APPROVAL_RESPOND, *EVENT_TOOL_NAMES)
+READ_TOOL_NAMES = (CONVERSATIONS_LIST, CONVERSATION_READ, APPROVALS_LIST, *EVENT_TOOL_NAMES)
 
 DEFAULT_LIST_LIMIT = 20
 MAX_LIST_LIMIT = 50
 DEFAULT_TURN_LIMIT = 50
 MAX_TURN_LIMIT = 200
 MAX_TURN_CHARS = 20_000
+DEFAULT_EVENT_LIMIT = 50
+MAX_EVENT_LIMIT = 100
 #: conversations_list stops scanning the session store after this many rows.
 MAX_SCAN_ROWS = 2_000
 #: Refusal audit rows: one per (caller, tool, outcome) per window, a bounded key table.
@@ -85,6 +100,7 @@ REFUSAL_AUDIT_KEYS = 512
 #: Decision word over MCP → the action the HUD/CLI decision route takes.
 DECISIONS = {"approve": "accept", "deny": "reject"}
 
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,63}")
 _CARD_ID_RE = re.compile(r"^[1-9][0-9]{0,17}$")
 #: Session prefixes that are never the owner's own conversation: channel doors and
 #: OpenAI-compatible API keys (a key may be a guest's).
@@ -93,7 +109,9 @@ _NOT_OWNER_PREFIXES = ("ch_", "oai-")
 
 #: The transport's verdict for the request in flight (``routers/mcp.py`` sets it around
 #: ``JarvisMCPServer.handle``). Per task: a concurrent request never sees another's.
-_TRANSPORT_OWNER: ContextVar[bool] = ContextVar("nerva_mcp_transport_owner", default=False)
+_TRANSPORT_OWNER: ContextVar[bool | None] = ContextVar("nerva_mcp_transport_owner", default=None)
+#: H435: who sent the MCP message in flight, as an opaque key (``JarvisMCPServer.handle`` sets it).
+MCP_CALLER: ContextVar[str] = ContextVar("nerva_mcp_caller", default="anonymous")
 
 
 @contextmanager
@@ -108,6 +126,12 @@ def transport_owner(owner: bool) -> Iterator[None]:
 
 def current_transport_owner() -> bool:
     return _TRANSPORT_OWNER.get() is True
+
+
+def transport_guest() -> str | None:
+    """H435: the opaque key of a caller the transport did not take for the owner; None for
+    the owner and for a call made inside the hub, with no transport around it."""
+    return MCP_CALLER.get() if _TRANSPORT_OWNER.get() is False else None
 
 
 class InboxRefusal(Exception):
@@ -142,6 +166,22 @@ def parse_reason(value: Any) -> str | None:
         return normalize_reason(value)
     except ValueError as exc:
         raise InboxRefusal(str(exc)) from None
+
+
+def parse_request_id(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not _REQUEST_ID_RE.fullmatch(value):
+        raise InboxRefusal("request_id must be 8 to 64 letters, digits or . _ : -, a new one for each answer")
+    return value
+
+
+def parse_wait(value: Any) -> float:
+    if value is None:
+        return DEFAULT_WAIT_S
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 1 <= value <= MAX_WAIT_S:
+        raise InboxRefusal(f"timeout_s must be a number from 1 to {MAX_WAIT_S}")
+    return float(value)
 
 
 def parse_limit(value: Any, default: int, maximum: int) -> int:
@@ -208,8 +248,45 @@ _DESCRIPTORS: dict[str, dict] = {
                 "decision": {"type": "string", "enum": sorted(DECISIONS)},
                 "reason": {"type": "string", "maxLength": 280,
                            "description": "Optional note kept with the decision."},
+                "request_id": {"type": "string", "minLength": 8, "maxLength": 64,
+                               "description": "A new id of your own for each answer, such as a UUID. If the "
+                                              "reply is lost, send the same call again: it is not "
+                                              "answered twice, and you read how it went (replayed)."},
             },
             "required": ["card_id", "decision"],
+            "additionalProperties": False,
+        },
+    },
+    EVENTS_POLL: {
+        "description": "What happened since a cursor, oldest first: approval.queued, "
+                       "approval.postponed, approval.resolved (card_id, status) and "
+                       "conversation.updated (session_id). No titles or text. Call it without a "
+                       "cursor for the current one, then read the lists once. reset: true means events "
+                       "after your cursor are no longer kept: read the lists again. Owner token or "
+                       "mcp:events token required.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cursor": {"type": "string", "description": "The cursor of the last answer."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_EVENT_LIMIT,
+                          "default": DEFAULT_EVENT_LIMIT},
+            },
+            "additionalProperties": False,
+        },
+    },
+    EVENTS_WAIT: {
+        "description": "events_poll that waits: it answers as soon as something happened after the "
+                       "cursor, or with no events when timeout_s is over. Go on with the cursor of the "
+                       "answer. Owner token or mcp:events token required.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cursor": {"type": "string", "description": "From events_poll or the last events_wait."},
+                "timeout_s": {"type": "number", "minimum": 1, "maximum": MAX_WAIT_S, "default": DEFAULT_WAIT_S},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_EVENT_LIMIT,
+                          "default": DEFAULT_EVENT_LIMIT},
+            },
+            "required": ["cursor"],
             "additionalProperties": False,
         },
     },
@@ -226,17 +303,73 @@ class InboxBackend:
     owner-only data (the filter lives in :func:`owner_conversation`). ``list_approvals()``
     returns the ``GET /autonomy/approvals`` payload. ``decide(task_id, action, reason)``
     is the ``POST /autonomy/tasks/{id}/decision`` handler and returns
-    ``(status_code, payload)``.
+    ``(status_code, payload)``. ``read_events(cursor, limit)`` is a page of the owner's events,
+    ``answered(request_id)`` the answer a request id gave (or None), ``card(id)`` a card as it
+    is now, whatever its state.
     """
 
     list_conversations: Callable[[int], Awaitable[list[dict]]]
     read_conversation: Callable[[str, int], Awaitable[dict]]
     list_approvals: Callable[[], Awaitable[dict]]
     decide: Callable[[int, str, str | None], Awaitable[tuple[int, Any]]]
+    read_events: Callable[[str | None, int], Awaitable[Page]] | None = None
+    answered: Callable[[str], Awaitable[dict | None]] | None = None
+    card: Callable[[int], Awaitable[dict | None]] | None = None
+
+
+class RefusalLog:
+    """Refused calls in the audit log: at most one row per caller, tool and outcome a minute;
+    the refusals in between are counted and carried on the next row written.
+
+    The HTTP route builds a server for each request, so the hub passes one *seen* table to all
+    of them (:data:`HUB_REFUSALS`); without it every call would write a row of its own."""
+
+    def __init__(self, auditor: Any = None, seen: dict | None = None) -> None:
+        self.auditor = auditor
+        self._seen: dict[tuple[str, str, str], list] = {} if seen is None else seen
+
+    def refused(self, caller: str, tool: str, outcome: str, detail: str = "") -> None:
+        key = (caller, tool, outcome)
+        now = time.monotonic()
+        slot = self._seen.get(key)
+        if slot is not None and now - slot[0] < REFUSAL_AUDIT_WINDOW_S:
+            slot[1] += 1
+            return
+        suppressed = slot[1] if slot is not None else 0
+        if slot is None and len(self._seen) >= REFUSAL_AUDIT_KEYS:
+            # Bounded: forget the oldest window (its count is lost, its first row stands).
+            del self._seen[min(self._seen, key=lambda k: self._seen[k][0])]
+        self._seen[key] = [now, 0]
+        extra = f" suppressed={suppressed}" if suppressed else ""
+        self.write(tool, outcome, f"{detail}{extra}".strip())
+
+    def write(self, tool: str, outcome: str, detail: str = "", *, required: bool = False) -> None:
+        if self.auditor is None or not callable(getattr(self.auditor, "log", None)):
+            if required:
+                raise InboxRefusal("audit sink is unavailable")
+            return
+        try:
+            from agents.core.security.types import SecurityEvent, SecurityEventType
+
+            self.auditor.log(SecurityEvent(
+                event_type=SecurityEventType.AUDIT_LOG,
+                timestamp=time.time(),
+                findings=[],
+                content_preview=f"mcp owner tool {tool} {detail}".strip()[:100],
+                action_taken=f"mcp {tool} ({outcome})",
+            ))
+        except Exception:
+            logger.warning("audit log failed for MCP owner tool %s", tool, exc_info=True)
+            if required:
+                raise InboxRefusal("audit sink rejected the authorization row") from None
+
+
+#: Refusals of the running hub, for :class:`RefusalLog`.
+HUB_REFUSALS: dict[tuple[str, str, str], list] = {}
 
 
 class InboxTools:
-    """The four owner tools, dispatched by :class:`JarvisMCPServer`."""
+    """The owner tools, dispatched by :class:`JarvisMCPServer`."""
 
     def __init__(
         self,
@@ -244,13 +377,11 @@ class InboxTools:
         *,
         writes_enabled: Callable[[], bool],
         auditor: Any = None,
+        refusals: RefusalLog | None = None,
     ) -> None:
         self.backend = backend
         self.writes_enabled = writes_enabled
-        self.auditor = auditor
-        # Refusal rows coalesced per (caller, tool, outcome): first row written, later
-        # ones in the window counted and reported on the next row (review m4).
-        self._refusals: dict[tuple[str, str, str], list] = {}
+        self.log = refusals if refusals is not None else RefusalLog(auditor)
 
     # -- surface --
 
@@ -282,7 +413,7 @@ class InboxTools:
     def inventory(self) -> list[dict]:
         rows = []
         for name in self.names():
-            write = name == APPROVAL_RESPOND
+            write, event = name == APPROVAL_RESPOND, name in EVENT_TOOL_NAMES
             rows.append({
                 "name": name,
                 "tool_class": "owner_inbox",
@@ -295,7 +426,8 @@ class InboxTools:
                     "cards deny-only" if write else
                     "owner identity from the transport; owner's own conversations only"
                 ),
-                "identity_posture": "owner (admin credential or mcp:owner OAuth scope)",
+                "identity_posture": ("owner, or the mcp:events OAuth scope" if event else
+                                     "owner (admin credential or mcp:owner OAuth scope)"),
                 "audit_posture": ("durable authorization row required before the decision"
                                   if write else "best-effort read row, no content"),
                 "retention_posture": "approval queue" if write else "no state written",
@@ -308,6 +440,7 @@ class InboxTools:
                               "card_id_validated", "pending_card_required",
                               "irreversible_deny_only", "audit_preflight_required",
                               "hud_decision_handler"] if write else
+                             ["owner_or_events_scope", "no_text", "bounded_waits"] if event else
                              ["owner_required", "owner_conversations_only"]),
             })
         return rows
@@ -315,41 +448,10 @@ class InboxTools:
     # -- audit --
 
     def _refused(self, caller: str, tool: str, outcome: str, detail: str = "") -> None:
-        """A refusal row, at most one per caller, tool and outcome a minute; the
-        refusals in between are counted and carried on the next row written."""
-        key = (caller, tool, outcome)
-        now = time.monotonic()
-        slot = self._refusals.get(key)
-        if slot is not None and now - slot[0] < REFUSAL_AUDIT_WINDOW_S:
-            slot[1] += 1
-            return
-        suppressed = slot[1] if slot is not None else 0
-        if slot is None and len(self._refusals) >= REFUSAL_AUDIT_KEYS:
-            # Bounded: forget the oldest window (its count is lost, its first row stands).
-            del self._refusals[min(self._refusals, key=lambda k: self._refusals[k][0])]
-        self._refusals[key] = [now, 0]
-        extra = f" suppressed={suppressed}" if suppressed else ""
-        self._audit(tool, outcome, f"{detail}{extra}".strip())
+        self.log.refused(caller, tool, outcome, detail)
 
     def _audit(self, tool: str, outcome: str, detail: str = "", *, required: bool = False) -> None:
-        if self.auditor is None or not callable(getattr(self.auditor, "log", None)):
-            if required:
-                raise InboxRefusal("audit sink is unavailable")
-            return
-        try:
-            from agents.core.security.types import SecurityEvent, SecurityEventType
-
-            self.auditor.log(SecurityEvent(
-                event_type=SecurityEventType.AUDIT_LOG,
-                timestamp=time.time(),
-                findings=[],
-                content_preview=f"mcp owner tool {tool} {detail}".strip()[:100],
-                action_taken=f"mcp {tool} ({outcome})",
-            ))
-        except Exception:
-            logger.warning("audit log failed for MCP owner tool %s", tool, exc_info=True)
-            if required:
-                raise InboxRefusal("audit sink rejected the authorization row") from None
+        self.log.write(tool, outcome, detail, required=required)
 
     # -- dispatch --
 
@@ -364,7 +466,8 @@ class InboxTools:
         arguments = arguments if isinstance(arguments, dict) else {}
         if not owner:
             self._refused(caller, name, "refused-identity")
-            raise InboxRefusal(f"{name} requires the owner's MCP credential")
+            raise InboxRefusal(f"{name} requires the owner's MCP credential"
+                               + (" or a token for events (mcp:events)" if name in EVENT_TOOL_NAMES else ""))
         allowed = set(_DESCRIPTORS[name]["inputSchema"].get("properties", {}))
         unknown = sorted(k for k in arguments if k not in allowed)
         if unknown:
@@ -385,9 +488,58 @@ class InboxTools:
             payload = await self.backend.list_approvals()
             self._audit(name, "ok")
             return _public_approvals(payload)
+        if name in EVENT_TOOL_NAMES:
+            return await self._events(name, arguments, caller)
         if name == APPROVAL_RESPOND:
             return await self._respond(arguments, caller)
         raise InboxRefusal(f"unknown tool: {name}")
+
+    async def _events(self, name: str, arguments: dict, caller: str) -> dict:
+        read = self.backend.read_events
+        if read is None:
+            raise InboxRefusal("the event log is unavailable")
+        limit = parse_limit(arguments.get("limit"), DEFAULT_EVENT_LIMIT, MAX_EVENT_LIMIT)
+        cursor = arguments.get("cursor")
+        try:
+            if name == EVENTS_POLL:
+                page = await read(cursor, limit)
+            elif cursor is None:
+                raise InboxRefusal("events_wait needs a cursor: events_poll without one gives the current")
+            else:
+                page = await wait_for_events(lambda at: read(at, limit), cursor, caller=caller,
+                                             seconds=parse_wait(arguments.get("timeout_s")))
+        except BadCursor:
+            raise InboxRefusal("this is not a cursor: call events_poll without one for the current") from None
+        except TooManyWaits:
+            self._refused(caller, name, "refused-busy")
+            raise InboxRefusal("too many calls wait already: let one end first, or use events_poll") from None
+        if page.events:              # a quiet poll leaves no row, however often it comes
+            self._audit(name, "ok", f"count={len(page.events)}")
+        return {"events": list(page.events), "cursor": page.cursor, "more": page.more, "reset": page.reset,
+                **({"message": "Events after your cursor are no longer kept. Read approvals_list and "
+                               "conversations_list again, and go on with this cursor."} if page.reset else {})}
+
+    async def _earlier_answer(self, request_id: str | None, fingerprint: str) -> dict | None:
+        """What *request_id* answered before; None when it is new. Another answer is refused."""
+        if request_id is None or self.backend.answered is None:
+            return None
+        earlier = await self.backend.answered(request_id)
+        if earlier is None:
+            return None
+        if earlier["fingerprint"] != fingerprint:
+            self._audit(APPROVAL_RESPOND, "refused-request-id", f"card={earlier['task_id']}")
+            raise InboxRefusal(f"request_id was already used for another answer, on card {earlier['task_id']}: "
+                               "use a new one. Nothing was decided now")
+        card = await self.backend.card(earlier["task_id"]) if self.backend.card is not None else None
+        self._audit(APPROVAL_RESPOND, "replayed", f"card={earlier['task_id']}")
+        return {"ok": True, "replayed": True, "answered_at": earlier["at"],
+                "task": _public_card(card) if isinstance(card, dict) else None, "untrusted": True}
+
+    async def _not_pending(self, card_id: int) -> str:
+        card = await self.backend.card(card_id) if self.backend.card is not None else None
+        state = card.get("status") if isinstance(card, dict) else None
+        return (f"card {card_id} is not pending: it is {state} now" if isinstance(state, str)
+                else f"card {card_id} is not pending (unknown, or already answered)")
 
     async def _respond(self, arguments: dict, caller: str = "unknown") -> Any:
         if not self._writes_on():
@@ -398,10 +550,19 @@ class InboxTools:
             card_id = parse_card_id(arguments.get("card_id"))
             decision = parse_decision(arguments.get("decision"))
             reason = parse_reason(arguments.get("reason"))
+            request_id = parse_request_id(arguments.get("request_id"))
         except InboxRefusal:
             self._refused(caller, APPROVAL_RESPOND, "refused-input")
             raise
+        if request_id is not None and self.backend.answered is None:
+            raise InboxRefusal("request_id cannot be kept here: nothing was decided")
+        fingerprint = hashlib.sha256(json.dumps([card_id, decision, reason]).encode()).hexdigest()
+        earlier = await self._earlier_answer(request_id, fingerprint)
+        if earlier is not None:
+            return earlier
         detail = f"card={card_id} decision={decision}"
+        from agents.core.autonomy.decision_reasons import answer_request_scope
+
         listing = await self.backend.list_approvals()
         pending = listing.get("pending") if isinstance(listing, dict) else None
         if not isinstance(pending, list):
@@ -409,7 +570,11 @@ class InboxTools:
         card = next((c for c in pending if isinstance(c, dict) and c.get("id") == card_id), None)
         if card is None:
             self._refused(caller, APPROVAL_RESPOND, "refused-unknown-card", detail)
-            raise InboxRefusal(f"card {card_id} is not pending (unknown, or already answered)")
+            # The same call may have been answered while this one was on its way.
+            earlier = await self._earlier_answer(request_id, fingerprint)
+            if earlier is not None:
+                return earlier
+            raise InboxRefusal(await self._not_pending(card_id))
         if decision == "approve" and card.get("reversible") is not True:
             self._refused(caller, APPROVAL_RESPOND, "refused-irreversible", detail)
             raise InboxRefusal(
@@ -418,11 +583,19 @@ class InboxTools:
         # The authorization row must land before the decision runs (no sink, no answer).
         self._audit(APPROVAL_RESPOND, "authorized", detail, required=True)
         try:
-            status, payload = await self.backend.decide(card_id, DECISIONS[decision], reason)
+            with answer_request_scope(card_id, request_id, fingerprint):
+                status, payload = await self.backend.decide(card_id, DECISIONS[decision], reason)
         except Exception:
             self._audit(APPROVAL_RESPOND, "error", detail)
+            # What failed may have come after the decision was written.
+            earlier = await self._earlier_answer(request_id, fingerprint)
+            if earlier is not None:
+                return earlier
             raise
         if status >= 400:
+            earlier = await self._earlier_answer(request_id, fingerprint)
+            if earlier is not None:
+                return earlier
             self._audit(APPROVAL_RESPOND, "refused-queue", detail)
             error = payload.get("error") if isinstance(payload, dict) else None
             raise InboxRefusal(f"card {card_id} was not answered: {error or 'decision refused'}")
@@ -495,7 +668,7 @@ def _public_transcript(result: Any) -> dict:
 
 
 #: The structured card fields an MCP client gets as they are (hub-controlled values).
-_CARD_FIELDS = ("id", "agent", "kind", "status", "risk_tier", "tier_name", "reversible",
+_CARD_FIELDS = ("id", "agent", "kind", "status", "risk_tier", "tier_name", "reversible", "kept_copy",
                 "reversibility", "origin", "created_at", "updated_at", "approval_mode",
                 "capability_id", "decided_by", "decision")
 
@@ -643,11 +816,23 @@ def build_orch_backend(get_orch: Callable[[], Any]) -> InboxBackend:
             from agents.core.memory.persistence import load_memory_snapshot
 
             snapshot = await asyncio.to_thread(load_memory_snapshot, session_id)
-            if (not isinstance(snapshot, dict) or snapshot.get("rewound") is True
+            if isinstance(snapshot, dict) and snapshot.get("rewound") is True:
+                # H640: an undone chat is read once the hub's own record of it agrees.
+                try:
+                    snapshot = await asyncio.to_thread(memory._verified_rewind_document, session_id)
+                except Exception:
+                    raise InboxRefusal("conversation is unavailable") from None
+            if (not isinstance(snapshot, dict)
                     or isinstance(snapshot.get("foreign_history"), dict)):
                 raise InboxRefusal("conversation is unavailable")
             turns = snapshot.get("turns") if snapshot.get("session_id") == session_id else []
             turns = turns if isinstance(turns, list) else []
+        if row is not None and turns:
+            from agents.core.session_continuation import current_instance
+            from agents.core.session_transcript import whole_history
+
+            instance = await asyncio.to_thread(current_instance, checkpoints, session_id)
+            turns, _first = await asyncio.to_thread(whole_history, orch, session_id, instance, turns)
         rows = [r for r in (_turn_row(t) for t in turns) if r is not None]
         return {
             "session_id": session_id,
@@ -678,7 +863,36 @@ def build_orch_backend(get_orch: Callable[[], Any]) -> InboxBackend:
         raw = await autonomy_decide(task_id, AutonomyDecisionBody(action=action, reason=reason))
         return int(getattr(raw, "status_code", 200)), normalize_result(raw)
 
+    async def read_events(cursor: str | None, limit: int) -> Page:
+        from agents.core.owner_events import read_page
+        from agents.core.persistence.shared_file import reading
+
+        orch = _orch()
+        queue, checkpoints = getattr(orch, "autonomy_queue", None), getattr(orch, "checkpoints", None)
+        if queue is None or checkpoints is None or not checkpoints._conn:
+            raise InboxRefusal("the event log is unavailable")
+
+        def talks(work):
+            with reading(checkpoints) as conn:
+                return work(conn)
+
+        return await asyncio.to_thread(read_page, queue.read_card_events, talks, cursor, limit,
+                                       owners=lambda sid: owner_conversation(orch, sid))
+
+    async def answered(request_id: str) -> dict | None:
+        return await asyncio.to_thread(_orch().autonomy_queue.answer_request, request_id)
+
+    async def card(task_id: int) -> dict | None:
+        from agents.core.mcp.route_tools import normalize_result
+        from agents.core.routers.autonomy import shown_json
+
+        task = await asyncio.to_thread(_orch().autonomy_queue.get, task_id)
+        return normalize_result(shown_json(task.to_dict())) if task is not None else None
+
     return InboxBackend(list_conversations=list_conversations,
                         read_conversation=read_conversation,
                         list_approvals=list_approvals,
-                        decide=decide)
+                        decide=decide,
+                        read_events=read_events,
+                        answered=answered,
+                        card=card)

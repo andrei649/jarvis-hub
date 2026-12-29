@@ -15,18 +15,17 @@ def _task(**over):
     return base
 
 
-def test_card_has_four_buttons():
+def test_card_shows_refuses_or_defers_and_approves_nothing():
+    """H065: the card is a summary; approving is under the request it shows."""
     card = build_decision_card(_task())
     buttons = card["reply_markup"]["inline_keyboard"][0]
-    assert len(buttons) == len(DECISION_ACTIONS) == 4
-    actions = [b["callback_data"].split(":")[-1] for b in buttons]
-    assert set(actions) == set(DECISION_ACTIONS.keys())
+    assert [b["callback_data"] for b in buttons] == ["apc:7:s", "aut:7:reject", "aut:7:defer"]
 
 
 def test_card_callback_data_carries_task_id():
     card = build_decision_card(_task(id=42))
     for b in card["reply_markup"]["inline_keyboard"][0]:
-        assert b["callback_data"].startswith(f"{CALLBACK_PREFIX}:42:")
+        assert b["callback_data"].split(":")[1] == "42"
 
 
 def test_card_includes_rationale_and_title():

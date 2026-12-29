@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
+from agents.core import owner_clock
 from agents.core.paths import data_path
 
 logger = logging.getLogger("jarvis.autonomy.log_scanner")
@@ -272,7 +273,7 @@ class LogBugScanner:
         except OSError:
             return None
 
-        date_str = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")
+        date_str = owner_clock.shown(now, "%Y-%m-%d")
         path = os.path.join(report_dir, f"bug-report-{date_str}.md")
 
         lines = [
@@ -288,7 +289,7 @@ class LogBugScanner:
             lines += ["## 🆕 New Error Codes (first seen today)", ""]
             for code in new_codes:
                 ts = first_seen.get(code, 0)
-                t = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%H:%M UTC")
+                t = owner_clock.shown(ts, "%H:%M")
                 lines.append(f"- `{code}` — first seen at {t}")
             lines.append("")
 

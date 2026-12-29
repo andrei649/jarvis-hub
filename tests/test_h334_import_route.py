@@ -76,7 +76,7 @@ def test_owner_remote_import_uses_live_skill_install_even_when_dev_and_global_ke
     monkeypatch.setattr(web, "ADMIN_TOKEN", "owner-test")
     monkeypatch.setattr(web, "DEV_MODE", False)
     monkeypatch.setenv("JARVIS_ACTION_KERNEL", flag)
-    response = TestClient(web.app).post("/skills/import", json={"source": "hermes", "skill": "github"},
+    response = TestClient(web.app).post("/skills/import", json={"source": "hermes", "skill": "spike"},
                                         headers={"X-Admin-Token": "owner-test"})
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "installed_review_required"
@@ -128,7 +128,7 @@ def test_route_refuses_importer_success_that_never_crossed_install_authority(mon
     monkeypatch.setattr(web, "orch", orch)
     monkeypatch.setattr(web, "ADMIN_TOKEN", "owner-test")
     monkeypatch.setattr(web, "DEV_MODE", False)
-    response = TestClient(web.app).post("/skills/import", json={"source": "hermes", "skill": "github"},
+    response = TestClient(web.app).post("/skills/import", json={"source": "hermes", "skill": "spike"},
                                         headers={"X-Admin-Token": "owner-test"})
     assert response.status_code == 503, response.text
     assert response.json()["reason"] == "authorization_unavailable"
@@ -149,7 +149,7 @@ def test_invalid_remote_document_retains_validator_detail(monkeypatch, tmp_path)
                            intent_log=_Audit(), capabilities=None)
     monkeypatch.setattr(web, "orch", orch)
     monkeypatch.setattr(web, "ADMIN_TOKEN", "owner-test")
-    response = TestClient(web.app).post("/skills/import", json={"source": "hermes", "skill": "github"},
+    response = TestClient(web.app).post("/skills/import", json={"source": "hermes", "skill": "spike"},
                                         headers={"X-Admin-Token": "owner-test"})
     assert response.status_code == 422
     assert response.json()["reason"] == "invalid_skill_md"

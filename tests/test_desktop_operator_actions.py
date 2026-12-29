@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import pytest
 
+from agents.core.desktop_drivers.actions import OpenWindow
 from agents.core.desktop_drivers.base import (
     MAX_ELEMENTS,
     MAX_SCROLL_NOTCHES,
@@ -328,6 +329,39 @@ async def test_named_mutation_refuses_truncated_accessibility_tree():
     assert driver.clicked == []
 
 
+class _Crowded(_Driver):
+    """One window with 1,000 controls beside a small one, as the shared driver sees them."""
+
+    def __init__(self, *names):
+        super().__init__()
+        self.calculator = [({"name": f"Cell {n}", "role": "text"}, n) for n in range(1_000 - len(names))]
+        self.calculator += [({"name": name, "role": "button"}, f"h-{n}") for n, name in enumerate(names)]
+
+    def _windows(self):
+        return [OpenWindow(key="1", title="Calculator"), OpenWindow(key="2", title="Mail")]
+
+    def _window_elements(self, window, limit):
+        return (self.calculator if window.key == "1" else [({"name": "Five", "role": "button"}, "h-mail")])[:limit]
+
+    def _elements(self):
+        return [*self.calculator, *self._window_elements(self._windows()[1], 9)]
+
+
+async def test_a_click_finds_its_control_among_a_thousand_in_the_window_it_names():
+    driver = _Crowded("Five")
+    assert (await driver.perform("click", {"name": "Five", "window": "Calculator"}))["ok"] is True
+    assert driver.clicked == ["h-0"]
+    # Without a window the desktop holds too many, and the refusal is the one that says to name it.
+    assert (await driver.perform("click", {"name": "Five"}))["reason"] == "element_list_truncated"
+    assert driver.clicked == ["h-0"]
+
+
+async def test_two_controls_of_one_name_among_a_thousand_are_ambiguous_and_neither_is_clicked():
+    driver = _Crowded("Five", "five ")
+    answer = await driver.perform("click", {"name": "Five", "window": "Calculator"})
+    assert answer["reason"] == "element_ambiguous" and driver.clicked == []
+
+
 # ── an adapter written before the vocabulary grew ────────────────────────────
 
 @pytest.mark.parametrize(
@@ -449,12 +483,13 @@ def test_windows_observations_match_too():
     assert WINDOWS_OBSERVE == OBSERVE_ACTIONS
 
 
-def test_the_one_windows_only_action_is_named_deliberately():
-    """`launch` has no cross-platform twin yet. Pinned so it stays a decision
-    rather than becoming an unnoticed second asymmetry."""
+def test_the_windows_only_actions_are_named_deliberately():
+    """`launch` and the system actions have no cross-platform twin yet. Pinned so it stays
+    a decision rather than becoming an unnoticed further asymmetry."""
+    from agents.core.desktop_drivers.contract import SYSTEM_ACTIONS
     from agents.core.desktop_host import _MUTATE_ACTIONS as WINDOWS_MUTATIONS
 
-    assert sorted(WINDOWS_MUTATIONS - MUTATE_ACTIONS) == ["launch"]
+    assert SYSTEM_ACTIONS | {"launch"} == WINDOWS_MUTATIONS - MUTATE_ACTIONS
 
 
 def test_windows_shares_the_one_chord_allowlist():

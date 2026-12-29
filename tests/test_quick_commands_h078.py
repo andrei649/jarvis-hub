@@ -28,6 +28,12 @@ def host(mapping, monkeypatch, server=None):
     return registry, orch
 
 
+def _tool_server(executor):
+    """The server the hub's own handler runs an approved call on."""
+    handler = executor.resolve("toolrpc")
+    return next(cell.cell_contents for cell in handler.__closure__ if isinstance(cell.cell_contents, ToolRPCServer))
+
+
 OWNER = Principal(channel="web", sender="owner", admin=True)
 GUEST = Principal(channel="web", sender="guest")
 
@@ -99,7 +105,7 @@ async def test_quick_exec_reaches_production_signed_intake_before_any_execution(
     import asyncio
 
     _, _, queue, worker, executor, _, _ = governed
-    server = executor.resolve("toolrpc").__self__
+    server = _tool_server(executor)
     registry, orch = host({"disk": {"type": "exec", "command": "printf healthy"}}, monkeypatch, server)
     result = await asyncio.wait_for(registry.dispatch("/disk", orch=orch, principal=OWNER), 1)
     assert result.status == "queued", result
@@ -121,7 +127,7 @@ def governed_terminal(request, tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_owner_quick_exec_runs_only_after_signed_human_approval(governed_terminal, tmp_path, monkeypatch):
     _, _, queue, worker, executor, _, kernel_calls = governed_terminal
-    server = executor.resolve("toolrpc").__self__
+    server = _tool_server(executor)
     command = shlex.join([sys.executable, "-c", "import os; print(os.getcwd())"])
     registry, orch = host({"where": {"type": "exec", "command": command}}, monkeypatch, server)
     reply = await registry.dispatch("/where", orch=orch, principal=OWNER)
@@ -154,7 +160,7 @@ async def test_exec_response_redacts_unregistered_sensitive_values(monkeypatch):
 @pytest.mark.asyncio
 async def test_approved_quick_output_is_redacted_before_durable_result(governed_terminal, tmp_path, monkeypatch):
     _, _, queue, worker, executor, _, _ = governed_terminal
-    server = executor.resolve("toolrpc").__self__
+    server = _tool_server(executor)
     command = shlex.join([sys.executable, "-c",
                           "print('Authorization: Bearer synthetic-sensitive-token')"])
     registry, orch = host({"probe": {"type": "exec", "command": command}}, monkeypatch, server)

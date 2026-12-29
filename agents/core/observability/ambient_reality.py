@@ -316,7 +316,12 @@ async def _scale_report() -> dict:
         "tainted_downgrades": int(tainted.rung == "ask"),
         "rungs": dict(sorted(rungs.items())),
     }
-    return {"passed": bool(passed and counters["tainted_downgrades"] == 1), "scenarios": scenarios, "counters": counters}
+    # What the report says has to decide it (ADV-093): a decision to ask or to interrupt becomes
+    # one proposal, and no action passed the kernel by.
+    proposed = sum(scenario["proposals"] for scenario in scenarios) == rungs["ask"] + rungs["interrupt"]
+    passed = (passed and proposed and counters["ungoverned_actions"] == 0
+              and counters["tainted_downgrades"] == 1)
+    return {"passed": bool(passed), "scenarios": scenarios, "counters": counters}
 
 
 async def _attention_report() -> dict:
@@ -348,7 +353,8 @@ async def _attention_report() -> dict:
     }
     return {
         "passed": attention
-        == {"attempted": 6, "delivered": 4, "downgraded": 2, "remaining_after_restart": 0},
+        == {"attempted": 6, "delivered": 4, "downgraded": 2, "remaining_after_restart": 0}
+        and watch.ungoverned_actions == 0,
         "attention": attention,
         # Measured, like the scale report's. This one was a second literal in a second
         # function — found by the test that pins the property rather than the line.

@@ -193,7 +193,7 @@ def test_registration_is_exact_without_settings_wildcard():
     from agents.core.kernel.registry import Mediation, classify, known_broker_action_kinds
     assert classify(command_settings.APPROVAL_KIND) is Mediation.KERNEL
     assert command_settings.APPROVAL_KIND in known_broker_action_kinds()
-    assert classify('settings.retention') is None
+    assert classify('settings.retention') is Mediation.KERNEL        # a kind of its own (P0-T5)
     assert classify('settings.arbitrary') is None
 
 

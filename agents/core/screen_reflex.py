@@ -49,6 +49,13 @@ _VLM_ERROR_SENTINEL = "[VLM error]"
 VLMGenerate = Callable[..., Awaitable[str]]
 
 
+def _words(question: str, mode: str) -> tuple[str, str]:
+    """The prompt and system text of one observation."""
+    if mode == "ground":
+        return _GROUND_PROMPT, _GROUND_SYSTEM
+    return question.strip() or DEFAULT_PROMPT, ""
+
+
 def build_observation(image_bytes: bytes, question: str = "", *,
                       mode: str = "answer", max_dim: int = 1024) -> dict:
     """Pure request spec for a reflex observation — the vision ``messages`` + metadata.
@@ -58,10 +65,7 @@ def build_observation(image_bytes: bytes, question: str = "", *,
     """
     if mode not in MODES:
         raise ValueError(f"unknown reflex mode: {mode!r}")
-    if mode == "ground":
-        prompt, system = _GROUND_PROMPT, _GROUND_SYSTEM
-    else:
-        prompt, system = (question.strip() or DEFAULT_PROMPT), ""
+    prompt, system = _words(question, mode)
     messages = build_vision_messages(prompt, images=[image_bytes], system=system, max_dim=max_dim)
     return {"messages": messages, "prompt": prompt, "system": system, "mode": mode}
 
@@ -115,8 +119,9 @@ class ScreenReflex:
             return {"ok": False, "generated": False, "mode": mode,
                     "reason": "no local VLM configured (set JARVIS_VLM_URL)"}
 
-        spec = build_observation(bytes(image_bytes), question, mode=mode, max_dim=self.max_dim)
-        text = await self._vlm(spec["prompt"], [bytes(image_bytes)], spec["system"])
+        # The backend reads and scales the picture itself, in a worker thread (H520).
+        prompt, system = _words(question, mode)
+        text = await self._vlm(prompt, [bytes(image_bytes)], system)
         text = (text or "").strip()
         if not text or text == _VLM_ERROR_SENTINEL:
             return {"ok": False, "generated": False, "mode": mode,

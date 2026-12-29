@@ -13,6 +13,7 @@ from agents.core.llm.base import LMStudioBackend, OllamaBackend, is_degraded_rep
 from agents.core.llm.data_handling import physical_request_scope
 from agents.core.llm.direct_transport import require_direct_async_transport
 from agents.core.llm.gemini import GeminiBackend
+from agents.core.llm.howard_model import refresh_for
 from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
 from agents.core.llm.model_roles import public_local_origin, same_origin
 from agents.core.llm.physical_local import ollama_local_selector, physical_local_scope
@@ -87,7 +88,10 @@ async def run_opinions(router, question: str, agents: list[str], *, allow_cloud:
         try:
             if is_disconnected is not None and await is_disconnected():
                 return failed("disconnected")
+            await refresh_for(router, [agent_id])
             backend, selected_model, route = router.select_backend(agent_id, question)
+            note = router.howard_note() if agent_id == "howard" and callable(
+                getattr(router, "howard_note", None)) else ""
             local = route.startswith("local") or route == "ollama-howard"
             cloud = route.startswith(("cloud", "claude"))
             if route in {"local-moa", "hybrid-moa"}:
@@ -166,6 +170,8 @@ async def run_opinions(router, question: str, agents: list[str], *, allow_cloud:
             result = {"agent": agent_id, "ok": True, "text": safe, "route": route}
             if receipt and len(receipt) == 1:
                 result["model"] = receipt[0]["model"]
+            if note:
+                result["note"] = note
             return result
         except TimeoutError:
             return failed("timed_out")

@@ -534,7 +534,8 @@ async def test_total_deadline_cancels_transport_without_retry(monkeypatch, mode)
         requests.append(req)
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(responses, "TIMEOUT", 0.01)
+    # H370: the request is counted in the day's ledger first, and that is inside the deadline too.
+    monkeypatch.setattr(responses, "TIMEOUT", 0.5)
     backend = responses.ResponsesBackend("fixture-only", transport=httpx.MockTransport(handler))
     try:
         if mode == "tools":

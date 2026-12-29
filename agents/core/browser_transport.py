@@ -33,6 +33,9 @@ PINNED_BROWSERS = frozenset({"chromium"})
 PINNED_TRANSPORT_REQUIRES_CHROMIUM = "pinned_transport_requires_chromium"
 MODES = ("public", "lan")
 DEFAULT_MAX_PINS = 64
+#: Stands in the pin of a host that only the owner's proxy can look up (H281): an address of the
+#: documentation range, which no network has, so a browser that went straight would arrive nowhere.
+BY_NAME = "192.0.2.1"
 
 _Resolver = Callable[..., tuple[list[str], str | None]]
 
@@ -202,7 +205,14 @@ class PinnedResolver:
             )
         if len(self._pins) >= self.max_pins:
             raise BrowserTransportRefused("pin_table_full", str(self.max_pins))
-        ip = self._validated_ip(host)
+        try:
+            ip = self._validated_ip(host)
+        except BrowserTransportRefused as exc:
+            from agents.core import outbound
+
+            if not (exc.detail.startswith("DNS resolution failed") and outbound.takes_unknown(host, port, scheme)):
+                raise
+            ip = BY_NAME
         target = PinnedTarget(
             host=host, ip=ip, scheme=scheme, port=port, logical_url=str(url), mode=self.mode
         )
@@ -240,8 +250,9 @@ class PinnedResolver:
 
     # -- launch ---------------------------------------------------------------
 
-    def launch_args(self, browser: str = "chromium") -> list[str]:
-        """Chromium argv that binds every pinned host to its validated IP.
+    def launch_args(self, browser: str = "chromium", *, door: bool = False) -> list[str]:
+        """Chromium argv that binds every pinned host to its validated IP. With *door* the run goes
+        through the hub's own address on this computer, which then has to be found.
 
         Every unpinned host maps to ``~NOTFOUND`` so a redirect or subresource to a
         host the guard never validated fails at name resolution. Rules are matched
@@ -251,6 +262,8 @@ class PinnedResolver:
             raise BrowserTransportRefused(PINNED_TRANSPORT_REQUIRES_CHROMIUM, str(browser))
         rules = [target.resolver_rule for _host, target in sorted(self._pins.items())]
         rules.append("MAP * ~NOTFOUND")
+        if door:
+            rules.append("EXCLUDE 127.0.0.1")
         return [f"--host-resolver-rules={', '.join(rules)}"]
 
 

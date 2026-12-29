@@ -72,6 +72,7 @@ export function describeError(i18n: I18n, err: unknown): string {
     return i18n.t('error.file_too_large.max', { max: i18n.fmt.bytes(Number(extra.max_bytes)) });
   }
   if (code === 'unsupported_file_type' && extra.reason === 'content') return i18n.t('error.unsupported_file_type.content');
+  if (code === 'invalid_request' && extra.reason === 'masked_text') return i18n.t('error.masked_text');
   if (code === 'invalid_request' && typeof extra.field === 'string') {
     const label = `field.${extra.field}`;
     if (i18n.has(label)) return i18n.t('error.invalid_field', { field: i18n.t(label) });

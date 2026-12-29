@@ -15,8 +15,8 @@ What the owner and the model get, and where it lives:
   own commands. Refused under the e-stop and in plan mode before anything is queued.
 * :mod:`.evidence` — the evidence ledger: what a verification command proved, per
   session and project, hash-chained and anchored in the signed intent log.
-* :mod:`.stop` — verify-on-stop: a turn that would end while the session's edited code
-  has no fresh passing evidence is handed back to the model once with a nudge.
+* :mod:`.stop` — verify-on-stop: a turn that would end over a check of the session's edited
+  code that failed (or, when switched on, that never ran) is handed back to the model.
 * :mod:`.workspace` and :mod:`.coding` — the coding posture: a read-only git snapshot,
   the project facts, the coding brief and the edit-format line, in the stable prompt tier.
 * :mod:`.command` — ``/verify``, the owner's surface.

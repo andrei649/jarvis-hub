@@ -24,6 +24,7 @@ sys.path.insert(0, str(repo_root / "agents"))
 
 from agents.core.agent import Agent
 from agents.core.config import JarvisConfig
+from agents.core.llm.base import _emit
 from agents.core.llm.providers import get_profile
 from agents.core.orchestrator import Orchestrator
 from tests.h441_native_fixture import bind_native
@@ -64,7 +65,7 @@ async def test_cancel_mid_generation_persists_user_turn_only(orch):
                                   temperature, on_token):
             # Some tokens already reached the client — exactly the Stop-button
             # moment — then the generation hangs until it is cancelled.
-            on_token("Partial ")
+            await _emit(on_token, "Partial ")
             started.set()
             await asyncio.Event().wait()   # blocks forever; only cancel ends it
 

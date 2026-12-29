@@ -85,7 +85,8 @@ describe('OperatorPanel browser policy dry run', () => {
   });
 
   it('refuses a stale ready button when the server reports uncertain cleanup', async () => {
-    get.mockResolvedValueOnce({ available: true }).mockResolvedValueOnce({ available: false });
+    const states = [{ available: true }];
+    get.mockImplementation(async (path) => (path === '/api/browser/status' && states.shift()) || { available: false });
     render(<OperatorPanel />);
     addBrowserStep('navigate', 'https://example.com/path');
     await waitFor(() => expect((screen.getByRole('button', { name: 'Run with approval' }) as HTMLButtonElement).disabled).toBe(false));
@@ -281,6 +282,88 @@ describe('OperatorPanel browser policy dry run', () => {
     expect(post).toHaveBeenCalledWith('/api/toolrpc/call', { tool: 'browser_run', args: {
       mode: 'act', session_id: sid, steps: [{ action: 'get_images' }],
     } }, { accept: expect.any(Function) });
+  });
+
+  it('shows what the open page asks and queues the answer with its exact words for approval', async () => {
+    const sid = 'd'.repeat(32);
+    const asks = (dialog: unknown) => get.mockImplementation(async (path) => path === '/api/browser/sessions'
+      ? { available: true, sessions: [{ id: sid, origin: 'https://example.com', generation: 1, refs: [],
+        active: false, expires_in: 60, dialog }] } : { available: true });
+    const queued = () => post.mockRejectedValueOnce(Object.assign(new Error('422'), {
+      body: { reason: 'approval_required', task_id: 96 },
+    }));
+    asks({ kind: 'prompt', message: '<b>Name</b> of the folder?', offered_text: 'New', message_truncated: false });
+    const view = render(<OperatorPanel />);
+    await waitFor(() => expect(screen.getByLabelText('open page dialog').textContent).toContain('<b>Name</b> of the folder?'));
+    fireEvent.change(screen.getByLabelText(/Your answer/), { target: { value: 'Bills' } });
+    queued();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to answer OK' }));
+    await waitFor(() => expect(screen.getByText(/Browser task 96 queued/)).toBeTruthy());
+    expect(post).toHaveBeenLastCalledWith('/api/toolrpc/call', { tool: 'browser_run', args: {
+      mode: 'act', session_id: sid, steps: [{ action: 'dialog', kind: 'prompt', message: '<b>Name</b> of the folder?',
+        answer: 'accept', text: 'Bills' }],
+    } }, { accept: expect.any(Function) });
+    view.unmount();
+
+    asks({ kind: 'confirm', message: 'x'.repeat(1_000), offered_text: '', message_truncated: true });
+    render(<OperatorPanel />);
+    await waitFor(() => expect(screen.getByLabelText('open page dialog')).toBeTruthy());
+    expect((screen.getByRole('button', { name: 'Ask to answer OK' }) as HTMLButtonElement).disabled).toBe(true);
+    queued();
+    fireEvent.click(screen.getByRole('button', { name: 'Ask to answer Cancel' }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+    expect(post).toHaveBeenLastCalledWith('/api/toolrpc/call', { tool: 'browser_run', args: {
+      mode: 'act', session_id: sid, steps: [{ action: 'dialog', kind: 'confirm', message: 'x'.repeat(1_000), answer: 'dismiss' }],
+    } }, { accept: expect.any(Function) });
+  });
+
+  it.each([
+    ['read_js', 'Expression to read', 'script'], ['execute_js', 'Script to run', 'script'],
+    ['vision', 'Question about the visible page', 'question'],
+  ])('queues %s with the words the owner wrote and shows what came of it', async (action, label, key) => {
+    const sid = 'e'.repeat(32);
+    get.mockImplementation(async (path) => path === '/api/browser/sessions'
+      ? { available: true, sessions: [{ id: sid, origin: 'https://example.com', generation: 1, refs: [], active: false, expires_in: 60 }] }
+      : path === '/api/browser/tasks/97' ? { found: true, status: 'done', ok: false, steps: 1, reason: 'browser_script_failed',
+        detail: 'The script ended with an error.', error: 'Error: <i>no</i>',
+        observations: [{ action, text: '<script>alert(1)</script>', truncated: true }] }
+      : { available: true });
+    post.mockRejectedValueOnce(Object.assign(new Error('422'), { body: { reason: 'approval_required', task_id: 97 } }));
+    render(<OperatorPanel />);
+    await waitFor(() => expect(screen.getByLabelText('Live fresh-profile session')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('Session action'), { target: { value: action } });
+    fireEvent.click(screen.getByRole('button', { name: 'Queue session action' }));
+    expect(screen.getByRole('alert').textContent).toMatch(/Enter a (script|question)/);
+    fireEvent.change(screen.getByLabelText(label), { target: { value: 'document.title' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Queue session action' }));
+    await waitFor(() => expect(screen.getByLabelText('browser observations').textContent).toContain('<script>alert(1)</script>'));
+    expect(post).toHaveBeenCalledWith('/api/toolrpc/call', { tool: 'browser_run', args: {
+      mode: 'act', session_id: sid, steps: [{ action, [key]: 'document.title' }],
+    } }, { accept: expect.any(Function) });
+    expect(screen.getByLabelText('browser task outcome').textContent).toContain('The page said: Error: <i>no</i>');
+  });
+
+  it('asks for the answer and the script in Romanian on a Romanian page, and leaves the words of the page as they are', async () => {
+    const sid = 'f'.repeat(32);
+    get.mockImplementation(async (path) => path === '/api/browser/sessions'
+      ? { available: true, sessions: [{ id: sid, origin: 'https://example.com', generation: 1, refs: [], active: false,
+        expires_in: 60, dialog: { kind: 'confirm', message: 'Your answer', offered_text: '', message_truncated: false } }] }
+      : { available: true });
+    post.mockRejectedValueOnce(Object.assign(new Error('422'), { body: { reason: 'approval_required', task_id: 98 } }));
+    document.documentElement.lang = 'ro';
+    try {
+      render(<OperatorPanel />);
+      const asked = await screen.findByLabelText('întrebarea deschisă a paginii');
+      expect(asked.textContent).toContain('Pagina întreabă');
+      expect(within(asked).getByText('Your answer')).toBeTruthy();
+      fireEvent.change(screen.getByLabelText('Acțiunea sesiunii'), { target: { value: 'execute_js' } });
+      expect(screen.getByRole('option', { name: 'rularea unui script' })).toBeTruthy();
+      expect(screen.getByLabelText('Scriptul de rulat')).toBeTruthy();
+      fireEvent.click(within(asked).getByRole('button', { name: 'Cere răspunsul Renunță' }));
+      await waitFor(() => expect(post).toHaveBeenCalledWith('/api/toolrpc/call', { tool: 'browser_run', args: {
+        mode: 'act', session_id: sid, steps: [{ action: 'dialog', kind: 'confirm', message: 'Your answer', answer: 'dismiss' }],
+      } }, { accept: expect.any(Function) }));
+    } finally { document.documentElement.lang = 'en'; }
   });
 
   it('renders only typed owner observations as escaped page text', async () => {
@@ -579,7 +662,9 @@ describe('OperatorPanel governed desktop', () => {
   it('offers only the safe desktop subset and never renders typed text', () => {
     render(<OperatorPanel />);
     const options = within(screen.getByLabelText('Desktop action')).getAllByRole('option');
-    expect(options.map((option) => option.textContent)).toEqual(['read', 'locate', 'click', 'type', 'launch']);
+    expect(options.map((option) => option.textContent)).toEqual(['read', 'locate', 'list_windows', 'list_apps', 'click', 'type',
+      'set_value', 'scroll', 'focus', 'focus_app', 'press a key', 'double_click', 'right_click', 'middle_click', 'drag', 'launch',
+      'volume_set', 'volume_mute', 'brightness_set', 'media_playpause', 'media_next', 'media_prev', 'lock_screen', 'sleep_display']);
     addDesktopStep('type', 'Password', 'desktop-secret');
     expect(screen.getByText('14 characters')).toBeTruthy();
     expect(document.body.textContent).not.toContain('desktop-secret');
@@ -710,6 +795,9 @@ describe('OperatorPanel governed desktop', () => {
   it.each([
     ['queued', { ok: false, reason: 'approval_required', task_id: 'task-9' }, /Queued.*task-9.*Decision Inbox/i],
     ['blocked', { ok: false, reason: 'desktop_host_disabled', ran: [] }, /Blocked.*desktop_host_disabled/i],
+    ['launcher setting to fill in', { ok: false, reason: 'desktop_app_launchers_not_set',
+      detail: 'No program is set for editor. Name it in the admin setting desktop.app_launchers.' },
+      /Blocked.*desktop_app_launchers_not_set.*admin setting desktop\.app_launchers/i],
     ['failed', { ok: false, reason: 'host_crashed', ran: [] }, /Failed.*host_crashed/i],
     ['executed', { ok: true, ran: [{ action: 'read', status: 'ran', result: { text: 'safe result' } }] }, /Executed/i],
   ] as const)('renders the %s outcome distinctly', async (_label, response, expected) => {

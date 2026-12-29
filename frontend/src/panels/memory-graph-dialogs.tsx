@@ -16,6 +16,7 @@ export function describeError(error: any, action: string): string {
     case 'unaddressable': return 'This name is a dot segment (. or ..), which a URL path cannot carry, so it cannot be edited or deleted here. Nothing was changed.';
     case 'padded': return 'This name starts or ends with whitespace, so it cannot be edited here: the server would store a different, trimmed name. Delete still works. Nothing was changed.';
     case 'notfound': return 'Not found: nothing was deleted. It may already be gone. Refresh the map to see what is stored now.';
+    case 'held': return `Waiting for your approval${detail ? ' (' + detail + ')' : ''}. Nothing was changed yet; approve or reject it in Long-Term Memory.`;
     case 'unknown': return `The result is unknown: the reply did not arrive${detail ? ' (' + detail + ')' : ''}, so the change may have been applied. The map is reloading; check it before trying again.`;
     default: return `Memory graph unavailable${detail ? ': ' + detail : ''}. Nothing was changed.`;
   }
@@ -23,13 +24,13 @@ export function describeError(error: any, action: string): string {
 
 const KERNEL_NOTE = 'This goes through the kernel-mediated knowledge-graph route. The action kernel is off by default; '
   + 'when it is on, a halt or a missing capability refuses it and the reason is shown here.';
-const PERSIST_NOTE = 'On the default in-memory graph an edit or a deletion lasts until the hub restarts; with the Neo4j backend it is stored. '
-  + 'Built-in starter entities are only added when missing, so they never overwrite an edit.';
+const PERSIST_NOTE = 'What you change here is kept when the hub restarts, and a starter entity you delete stays deleted. '
+  + 'If the change could not be written down, the map says so.';
 const TYPE_RULE = 'Type must start with a letter and use only letters, digits and underscores (max 64).';
 
-function Modal({ title, role, children, onClose, busy }: { title: string; role: 'dialog' | 'alertdialog'; children: React.ReactNode; onClose: () => void; busy: boolean }) {
+export function Modal({ title, role, children, onClose, busy }: { title: string; role: 'dialog' | 'alertdialog'; children: React.ReactNode; onClose: () => void; busy: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => { ref.current?.querySelector<HTMLElement>('input, button')?.focus(); }, []);
+  useEffect(() => { ref.current?.querySelector<HTMLElement>('input, textarea, button')?.focus(); }, []);
   return <div role={role} aria-modal="true" aria-label={title} ref={ref}
     onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); onClose(); } }}
     style={{ position: 'absolute', inset: 0, zIndex: 30, background: 'var(--n-scrim)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
@@ -42,8 +43,11 @@ function Modal({ title, role, children, onClose, busy }: { title: string; role: 
 
 type Row = { key: string; value: string; original: unknown };
 const isText = (v: unknown) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+/* A row the owner can change: a plain value under a name the graph can write back. A Neo4j node may carry
+   `event-id` or `geo.lat`; an edit of those would be dropped, so they are listed as kept, never as editable. */
+const isEditableRow = (key: string, v: unknown) => isText(v) && SAFE_PROPERTY_KEY.test(key);
 
-export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: string; onClose: () => void; onSaved: (name: string) => void; onRefresh?: () => void }) {
+export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: string; onClose: () => void; onSaved: (name: string, durable: boolean) => void; onRefresh?: () => void }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [type, setType] = useState('');
@@ -54,6 +58,7 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
   const [newValue, setNewValue] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [held, setHeld] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -61,8 +66,8 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
       if (controller.signal.aborted) return;
       setType(detail.type);
       const entries = Object.entries(detail.properties);
-      setRows(entries.filter(([, v]) => isText(v)).map(([key, v]) => ({ key, value: String(v), original: v })));
-      setKept(entries.filter(([, v]) => !isText(v)));
+      setRows(entries.filter(([key, v]) => isEditableRow(key, v)).map(([key, v]) => ({ key, value: String(v), original: v })));
+      setKept(entries.filter(([key, v]) => !isEditableRow(key, v)));
       setLoading(false);
     }).catch(err => { if (!controller.signal.aborted) { setLoadError(describeError(err, 'Reading this entity')); setLoading(false); } });
     return () => controller.abort();
@@ -81,9 +86,10 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
     }
     if (Object.keys(properties).length > 50) { setError('At most 50 properties.'); return; }
     setSaving(true); setError('');
-    try { await saveEntity(name, type.trim(), properties); onSaved(name); }
+    try { const saved = await saveEntity(name, type.trim(), properties); onSaved(name, saved.durable !== false); }
     catch (err: any) {
       setError(describeError(err, 'Saving')); setSaving(false);
+      if (err?.code === 'held') setHeld(true);
       if (err?.code === 'unknown') onRefresh?.();
     }
   };
@@ -101,7 +107,7 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
           onChange={event => setRows(list => list.map(r => (r.key === row.key ? { ...r, value: event.target.value } : r)))} />
         <button className="tool-btn" aria-label={`Remove ${row.key}`} onClick={() => setRows(list => list.filter(r => r.key !== row.key))}><span aria-hidden="true">×</span></button>
       </div>)}
-      {kept.length > 0 && <p style={{ color: 'var(--ink-2)', margin: '4px 0' }}>Kept unchanged (structured): {kept.map(([k]) => k).join(', ')}</p>}
+      {kept.length > 0 && <p style={{ color: 'var(--ink-2)', margin: '4px 0' }}>Kept unchanged (structured, or a name that cannot be written back): {kept.map(([k]) => k).join(', ')}</p>}
       {adding
         ? <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
             <input aria-label="New property name" placeholder="name" value={newKey} maxLength={64} onChange={event => setNewKey(event.target.value)} style={{ ...inpS, width: 110 }} />
@@ -112,37 +118,40 @@ export function EditEntityDialog({ name, onClose, onSaved, onRefresh }: { name: 
       {error && <div role="alert" style={{ color: 'var(--amber)', margin: '6px 0', overflowWrap: 'anywhere' }}>{error}</div>}
     </>}
     <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 8 }}>
-      <button className="tool-btn" onClick={onClose} disabled={saving}>Cancel</button>
-      {!loading && !loadError && <button className="tool-btn on" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>}
+      <button className="tool-btn" onClick={onClose} disabled={saving}>{held ? 'Close' : 'Cancel'}</button>
+      {!loading && !loadError && !held && <button className="tool-btn on" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>}
     </div>
   </Modal>;
 }
 
-export function DeleteEntityDialog({ name, onClose, onDeleted, onRefresh }: { name: string; onClose: () => void; onDeleted: (name: string, factsRetracted: number, graphDeleted: boolean) => void; onRefresh?: () => void }) {
+export function DeleteEntityDialog({ name, onClose, onDeleted, onRefresh }: { name: string; onClose: () => void; onDeleted: (name: string, factsRetracted: number, graphDeleted: boolean, durable: boolean, factsKept?: number) => void; onRefresh?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [gone, setGone] = useState(false);
+  const [held, setHeld] = useState(false);
   const confirm = async () => {
     if (gone) { onRefresh?.(); onClose(); return; }
     setBusy(true); setError('');
-    try { const result = await removeEntity(name); onDeleted(name, result.factsRetracted, result.graphDeleted); }
+    try { const result = await removeEntity(name); onDeleted(name, result.factsRetracted, result.graphDeleted, result.durable !== false, result.factsKept); }
     catch (err: any) {
       /* A 404 means nothing was deleted: say that, never report a deletion that did not happen. */
       setError(describeError(err, 'Deleting')); setBusy(false);
       if (err?.code === 'notfound') setGone(true);
+      else if (err?.code === 'held') setHeld(true);
       else if (err?.code === 'unknown') onRefresh?.();
     }
   };
   return <Modal title={`Delete ${name}?`} role="alertdialog" onClose={onClose} busy={busy}>
     <p style={{ margin: '0 0 6px' }}>This removes the entity and its relations from the knowledge graph.</p>
     <p style={{ margin: '0 0 6px', color: 'var(--ink-2)' }}>Its timeline facts are closed from now on; earlier positions of the scrubber still show what was believed then.
+      Facts the owner said or confirmed are closed only when the owner deletes.
       Erasing the history itself is a separate action (the admin forget tool), not this button.
       The conversation history is not edited, so a later mention can create it again.</p>
     <p style={{ margin: '0 0 6px', color: 'var(--ink-2)' }}>{KERNEL_NOTE} {PERSIST_NOTE}</p>
     {error && <div role="alert" style={{ color: 'var(--amber)', margin: '6px 0', overflowWrap: 'anywhere' }}>{error}</div>}
     <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', marginTop: 8 }}>
-      <button className="tool-btn" onClick={onClose} disabled={busy}>Cancel</button>
-      <button className="tool-btn danger" onClick={confirm} disabled={busy} style={{ color: 'var(--red)', borderColor: 'var(--red)' }}>{busy ? 'Deleting…' : gone ? 'Refresh map' : 'Delete memory'}</button>
+      <button className="tool-btn" onClick={onClose} disabled={busy}>{held ? 'Close' : 'Cancel'}</button>
+      {!held && <button className="tool-btn danger" onClick={confirm} disabled={busy} style={{ color: 'var(--red)', borderColor: 'var(--red)' }}>{busy ? 'Deleting…' : gone ? 'Refresh map' : 'Delete memory'}</button>}
     </div>
   </Modal>;
 }

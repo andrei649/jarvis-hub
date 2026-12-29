@@ -4,8 +4,8 @@
    A reply carries exactly Copy · Save · Read aloud · Create task · More; More holds Download
    Word, Save to Obsidian, Teach skill, Review Blender model and Turn details, each
    only when it applies. The row is shown on the newest reply and on hover or focus elsewhere
-   (talk.css), so it stays in the tab order. An owner turn carries only More (Remember message,
-   Create task).
+   (talk.css), so it stays in the tab order. An owner turn carries Edit and send again, where
+   the hub can go back to it (H194), and More (Remember message, Create task).
 
    The controls keep their logic where it lives: Conversation (cockpit.tsx) owns the dialogs and
    passes ready nodes (SaveArtifactButton, the Read aloud button, the Word
@@ -110,16 +110,18 @@ export function ReplyActions({ lang, text, save, readAloud, onTask, more, detail
   );
 }
 
-/** An owner turn's actions: More (Remember message, Create task), on hover or focus. */
-export function OwnerActions({ lang, onRemember, onTask }: { lang: string; onRemember?: (opener: HTMLElement) => void; onTask?: (opener: HTMLElement) => void }) {
+/** An owner turn's actions: Edit and send again, and More (Remember message, Create task), on hover or focus. */
+export function OwnerActions({ lang, onEdit, editLabel, onRemember, onTask }: { lang: string; onEdit?: () => void; editLabel?: string; onRemember?: (opener: HTMLElement) => void; onTask?: (opener: HTMLElement) => void }) {
   const s = talkStrings(lang);
   const items: MoreItem[] = [
     ...(onRemember ? [{ key: 'remember', label: s.remember, onPick: onRemember }] : []),
     ...(onTask ? [{ key: 'task', label: s.createTask, onPick: onTask }] : []),
   ];
-  if (!items.length) return null;
+  if (!items.length && !onEdit) return null;
   return (
     <div className="n-acts" role="group" aria-label={s.ownerActionsLabel} data-acts="owner">
+      {/* not in More: a menu opens upwards, and over the first message there is no room for it */}
+      {onEdit && <button type="button" className="n-acts__btn" data-act="edit" onClick={onEdit}>{editLabel}</button>}
       <MoreMenu items={items} label={s.moreOwner} lang={lang} />
     </div>
   );

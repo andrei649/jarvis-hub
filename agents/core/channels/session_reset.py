@@ -11,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from agents.core.persistence.shared_file import one_writer
+
 from ..validation import is_valid_session_id
 
 
@@ -175,7 +177,7 @@ class SessionResetStore:
             raise SessionResetError("Invalid reset store capacity")
         self.max_entries = max_entries
         try:
-            with closing(self._connect()) as db:
+            with closing(self._connect()) as db, one_writer(db):
                 tables = db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                 version = db.execute("PRAGMA user_version").fetchone()[0]
                 if not tables and version == 0:

@@ -56,6 +56,13 @@ describe('MeshPeersPanel — the A2A mesh peer registry is live', () => {
     });
   });
 
+  it('H563: shows where peers reach this hub, and why', async () => {
+    const note = 'Peers reach 192.0.2.7:8770, and nothing else of the hub answers there.';
+    mockFetch({ peers: [], listener: { enabled: true, own_port: true, address: '192.0.2.7:8770', network: true, note } });
+    render(<MeshPeersPanel />);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe(note));
+  });
+
   it('POSTs a new peer (and only when a peer_id is given)', async () => {
     const fn = mockFetch({ peers: [] });
     render(<MeshPeersPanel />);

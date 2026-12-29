@@ -2,11 +2,14 @@
 
 Covers the observability read surface across four address spaces:
 
-* `/api/analytics/*` — per-agent LLM usage + cost summary (H7.10), model-tier
+* `/api/analytics/*` — per-agent LLM usage + cost summary (H7.10), the usage insights of a
+  period (H417), model-tier
   classification, and the on-device-vs-cloud locality counter-metric (MOONSHOT §6).
 * `/api/cost` — estimated $ cost per agent + per day off the tracer (H10.24).
 * `/api/traces/*` — the H9.2 Trace Explorer (list / get / clear) over the
   in-memory trace ring buffer.
+* `/api/admin/traces/*` — the turns of the last fourteen days, without their words, as
+  rows and as an OpenTelemetry file (H282).
 * `/api/reflection/*` — nightly reflection status + manual trigger (H5.15).
 
 Orchestrator-only: every handler reads its subsystem off the live orchestrator
@@ -16,13 +19,18 @@ web-module globals. The cost/model-tier handlers are pure leaf calls into
 """
 
 import asyncio
+import contextlib
 import json as _json
+import sqlite3
+from datetime import date
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
+from agents.core.session_access import without_words
 from agents.core.web_helpers import error_json, nocache_json, safe_reflect
 
 router = APIRouter(tags=["observe"])
@@ -45,6 +53,15 @@ class AnalyticsEvent(BaseModel):
     referrer: str | None = Field(default=None, max_length=512)
     session_id: str | None = Field(default=None, max_length=128)
     props: dict | None = Field(default=None)
+
+    @field_validator("name")
+    @classmethod
+    def _no_first_run_step(cls, v):
+        """The first run's steps are read from the same table, and this route asks nobody who
+        they are: a step is recorded, and the first task checked, by its own route (H630)."""
+        if v.startswith("funnel."):
+            raise ValueError("a first-run step is recorded with POST /api/onboarding/funnel")
+        return v
 
     @field_validator("props")
     @classmethod
@@ -109,6 +126,50 @@ async def get_session_usage(session_id: str = Query("default", min_length=1, max
     return nocache_json({"session_id": session_id, "found": row is not None, "usage": row})
 
 
+@router.get("/api/analytics/insights", dependencies=[Depends(admin_guard)])
+async def get_usage_insights(days: int = Query(30, ge=1, le=365)):
+    """H417 — what the hub measured over the last ``days`` UTC days: calls, tokens and
+    estimated cost by day and model with the source of the counts, what the cloud providers'
+    own counts come to and what of it is not confirmed (``cloud_requests``, H143), chats and messages, which tools replies called and in
+    which order, how the calls of each tool ended by day (``tool_outcomes``, H047), the hours and weekdays messages came in, how agents' runs went, the skills
+    used and what was learned (``observability/usage_insights.py``). Read-only, no model.
+    ``missing`` names a store that could not be read; its part is null, never a zero.
+    ``monitoring`` is the answer of ``/api/analytics/monitoring``."""
+    from agents.core.observability.usage_insights import insights
+
+    orch = get_orch()
+    if not orch:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    return nocache_json(await insights(orch, days))
+
+
+@router.get("/api/analytics/turn-limits", dependencies=[Depends(admin_guard)])
+async def get_turn_limits():
+    """H286 — what one answer may spend, as it is enforced now: time, model turns, money, tries and
+    sub-agents, each with its unit, the setting it comes from and what happens when it is reached
+    (``turn_limits.py``). A limit that cannot be read has ``source: unknown`` and no value."""
+    from agents.core.turn_limits import effective_limits
+
+    orch = get_orch()
+    if not orch:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    return nocache_json({"limits": await asyncio.to_thread(effective_limits, orch)})
+
+
+@router.get("/api/analytics/monitoring", dependencies=[Depends(admin_guard)])
+async def get_monitoring():
+    """H047 — is the measuring itself working? For each record the figures are read from: kept
+    or not, since when, when last written, and what is wrong with it
+    (``observability/monitoring.py``). Read-only; asking sends nothing anywhere. ``exported_to``
+    names the collector that turns' traces are sent to, "" for none (H282)."""
+    from agents.core.observability.monitoring import monitoring
+
+    orch = get_orch()
+    if not orch:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    return nocache_json(await asyncio.to_thread(monitoring, orch))
+
+
 @router.get("/api/analytics/model-tiers")
 async def get_model_tiers():
     """Return per-agent model tier classification and usage summary."""
@@ -118,6 +179,10 @@ async def get_model_tiers():
 
     def classify_tier(model: str) -> str:
         m = (model or "").lower()
+        if m.startswith("custom:"):
+            # The meter names a named endpoint as "custom:<key>/<model>"; the key is the
+            # owner's word for a machine and says nothing about the model.
+            m = m.partition("/")[2]
         if not m or m == cost_tracker.UNPRICED_MODEL:
             # The router could not name what ran. It is not a tier — putting it in
             # "standard" would claim a mid-priced cloud turn we never measured, which
@@ -251,6 +316,8 @@ async def metrics_capabilities():
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
     from agents.core.observability.capability_registry import snapshot
+    from agents.core.plugins.honesty import check_bridges
+    await check_bridges(orch)
     # Keep static H296 schemas; connected tool descriptions still need the user guard.
     return nocache_json(snapshot(orch, live_schemas=False))
 
@@ -266,6 +333,8 @@ async def capabilities():
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
     from agents.core.observability.capability_registry import snapshot
+    from agents.core.plugins.honesty import check_bridges
+    await check_bridges(orch)
     return nocache_json(snapshot(orch))
 
 
@@ -280,7 +349,8 @@ async def verify_skill_capability(name: str):
     the next boot (``promotion_scope: in_process_only``): nothing is written to disk and
     the durable evidence ledger is not consulted (GAP-9's V3 constraint). One skill, one
     in-process probe, no network — bounded by construction. 404 for a name the loader
-    does not hold; the name is echoed in the body, never logged."""
+    does not hold; the name is echoed in the body, never logged. A skill that is only a page
+    for the model has nothing to run: ``verdict`` is ``nothing_to_verify``, ``passed`` null."""
     orch = get_orch()
     loader = getattr(orch, "skills", None) if orch else None
     skills = getattr(loader, "skills", None) if loader is not None else None
@@ -292,18 +362,31 @@ async def verify_skill_capability(name: str):
     from dataclasses import asdict
 
     from agents.core.observability.capability_registry import build_records
-    from agents.core.observability.reality_harness import run_reality, skill_reality_case
+    from agents.core.observability.reality_harness import (
+        HARNESS_ID,
+        run_reality,
+        skill_reality_case,
+        skill_without_a_program,
+    )
 
     case = skill_reality_case(orch, name)
-    run = await run_reality([case])
-    result = run["results"][0]
+    if skill_without_a_program(orch, name):
+        run = {"harness_id": HARNESS_ID}
+        result = {"passed": None, "detail": "its page is loaded; it has no commands of its own, so nothing was run"}
+        verdict = "nothing_to_verify"
+    else:
+        run = await run_reality([case])
+        result = run["results"][0]
+        result["passed"] = bool(result["passed"])
+        verdict = "passed" if result["passed"] else "failed"
     record = next((r for r in build_records(orch) if r.id == case.capability_id), None)
     return nocache_json({
         "ok": True,
         "skill": name,
         "capability_id": case.capability_id,
         "ref": case.ref,
-        "passed": bool(result["passed"]),
+        "passed": result["passed"],
+        "verdict": verdict,
         "detail": result["detail"],
         "harness_id": run["harness_id"],
         "verified_at": record.last_verified if record is not None else None,
@@ -327,9 +410,17 @@ async def metrics_kernel():
     In-memory observability (resets on restart; the IntentLog audit chain is the durable
     record). Owner-authenticated because denial reasons may contain private scopes.
     Empty until `JARVIS_ACTION_KERNEL` is on and
-    actions are actually mediated — no orchestrator dependency (a module-level meter)."""
+    actions are actually mediated — no orchestrator dependency (a module-level meter).
+    `evidence` is what outlives a restart: the days in a row that count towards making the
+    kernel the default, or null before both of its switches were on once."""
     from agents.core.kernel.metrics import KERNEL_METRICS
-    return nocache_json(KERNEL_METRICS.snapshot())
+
+    evidence, report = KERNEL_METRICS.evidence, None
+    if evidence is not None:
+        with contextlib.suppress(OSError, sqlite3.Error):  # the hub's log already names the damaged file
+            report = await asyncio.to_thread(evidence.report)
+    kept = {key: report[key] for key in ("needed", "run", "since", "unreviewed", "ready")} if report else None
+    return nocache_json({**KERNEL_METRICS.snapshot(), "evidence": kept})
 
 
 @router.get("/api/reflection/status", dependencies=[Depends(user_guard)])
@@ -338,12 +429,17 @@ async def reflection_status():
     orch = get_orch()
     if not orch or not hasattr(orch, "reflector") or not orch.reflector:
         return nocache_json({"enabled": False, "last_run": None, "last_result": None})
-    return nocache_json(orch.reflector.status())
+    return nocache_json({**without_words(orch.reflector.status(), "lessons"),
+                         "enabled": bool(orch.get_setting("system.reflection_enabled", True))})
 
 
 @router.post("/api/reflection/run", dependencies=[Depends(user_guard)])
 async def reflection_run():
-    """Trigger nightly reflection manually (H5.15)."""
+    """Trigger nightly reflection manually (H5.15). It reads the conversation the owner is on,
+    so somebody kept apart from the owner cannot start it (H435)."""
+    refused = refused_to_guests("a reflection reads the owner's conversation")
+    if refused is not None:
+        return refused
     orch = get_orch()
     if not orch or not hasattr(orch, "reflector") or not orch.reflector:
         return nocache_json({"ok": False, "error": "reflector not initialized"})
@@ -369,12 +465,14 @@ async def list_traces(limit: int = Query(50, ge=1, le=200)):
     if tracer is None:
         return nocache_json({"traces": [], "error": "tracer not available"})
     limit = max(1, min(limit, 500))
-    return nocache_json({"traces": tracer.list(limit)})
+    return nocache_json({"traces": [without_words(trace) for trace in tracer.list(limit)]})
 
 
 @router.get("/api/cost", dependencies=[Depends(user_guard)])
 async def cost_breakdown():
-    """H10.24 — estimated $ cost per agent and per day (local models = $0)."""
+    """H10.24 — $ cost per agent and per day over the retained traces, as the cost meter
+    priced each turn (local models = $0). ``unpriced_calls`` counts the model calls these
+    dollars do not cover, because no price is known for them."""
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
@@ -402,12 +500,15 @@ async def get_trace(trace_id: str):
     item = tracer.get(trace_id)
     if item is None:
         return nocache_json({"error": f"trace '{safe_reflect(trace_id)}' not found"}, status_code=404)
-    return nocache_json(item)
+    return nocache_json(without_words(item))
 
 
 @router.post("/api/traces/clear", dependencies=[Depends(admin_guard)])
 async def clear_traces():
-    """Flush all traces from the in-memory ring buffer."""
+    """Erase the traces: the ring buffer, the kept history and what waits for a collector."""
+    from agents.core.observability import trace_export
+    from agents.core.observability.trace_history import TRACE_HISTORY
+
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
@@ -415,4 +516,56 @@ async def clear_traces():
     if tracer is None:
         return nocache_json({"error": "tracer not available"}, status_code=503)
     tracer.clear()
+    trace_export.forget(orch)
+    try:
+        await asyncio.to_thread(TRACE_HISTORY.clear)
+    except OSError as exc:
+        return error_json(exc, 500, "the kept traces could not be erased", extra={"ok": False})
     return nocache_json({"ok": True})
+
+
+def _asked_day(day: str) -> str:
+    """*day* as an ISO date, "" for none; 422 for anything else."""
+    try:
+        if day and date.fromisoformat(day).isoformat() != day:
+            raise ValueError(day)
+    except ValueError:
+        raise HTTPException(422, "day: expected a date such as 2026-12-31") from None
+    return day
+
+
+@router.get("/api/admin/traces/kept", dependencies=[Depends(admin_guard)])
+async def kept_traces(days: int = Query(14, ge=1, le=14), day: str = Query("", max_length=10),
+                      limit: int = Query(50, ge=1, le=500), by_cost: bool = False):
+    """H282 — what each turn of one UTC ``day``, or of the last ``days``, did and cost, newest or
+    dearest first: agents, models, tokens, times and the cost ledger's amount for each call. They
+    are kept fourteen days, over a restart, without the question or the answer. ``turns`` and
+    ``cost_usd`` are of all of them, not only of those shown."""
+    from agents.core.observability.trace_history import TRACE_HISTORY
+
+    asked = _asked_day(day)
+
+    def read() -> dict:
+        rows = list(TRACE_HISTORY.rows(days, asked))
+        shown = sorted(rows, key=lambda row: -row["cost_usd"]) if by_cost else rows
+        return {"turns": len(rows), "cost_usd": round(sum(row["cost_usd"] for row in rows), 6),
+                "unpriced_calls": sum(int(row.get("unpriced_calls", 0)) for row in rows), "traces": shown[:limit]}
+
+    try:
+        return nocache_json(await asyncio.to_thread(read))
+    except OSError as exc:
+        return error_json(exc, 500, "the kept traces could not be read")
+
+
+@router.get("/api/admin/traces/export", dependencies=[Depends(admin_guard)])
+async def export_traces(days: int = Query(14, ge=1, le=14), day: str = Query("", max_length=10)):
+    """H282 — the same turns as a file of OpenTelemetry JSON lines, one trace a line, which a
+    collector's file receiver reads. No words of a conversation, and nothing leaves this computer
+    but the answer to this request."""
+    from agents.core.observability import trace_export
+    from agents.core.observability.trace_history import TRACE_HISTORY
+
+    rows = await asyncio.to_thread(lambda: list(TRACE_HISTORY.rows(days, _asked_day(day))))
+    name = f"nerva-traces-{day or f'{days}-days'}.jsonl"
+    return StreamingResponse(trace_export.lines(rows), media_type="application/x-ndjson", headers={
+        "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{name}"', "X-Nerva-Traces": str(len(rows))})

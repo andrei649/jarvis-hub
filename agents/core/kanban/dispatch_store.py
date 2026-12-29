@@ -9,6 +9,7 @@ import sqlite3
 import time
 from dataclasses import asdict
 
+from . import judge
 from .upstream import kanban_db as kb
 from .upstream import projects_db as pdb
 from .workspaces import plan_workspace
@@ -34,6 +35,20 @@ def input_snapshot(conn, task_id):
         "attachments": [asdict(a) for a in kb.list_attachments(conn, task_id)],
         "workspace_binding": workspace_snapshot(conn, task_id),
     }
+
+
+def input_digest(conn, task_id, resume=None):
+    """What an approval of the card as it is now covers."""
+    return digest({**input_snapshot(conn, task_id), **({"resume": resume} if resume is not None else {})})
+
+
+def worker_input(conn, task_id, prompt_suffix=""):
+    """The card as a worker gets it: what is signed, and the prompt. Raises when it cannot have it."""
+    inputs = input_snapshot(conn, task_id)
+    prompt = kb.build_worker_context(conn, task_id) + judge.note_for_worker(kb.get_task(conn, task_id)) + prompt_suffix
+    if len(prompt.encode()) > 512_000:
+        raise ValueError("board context exceeds the bounded worker prompt")
+    return inputs, prompt
 
 
 def workspace_snapshot(conn, task_id):
@@ -69,7 +84,8 @@ def initialize(conn):
             prompt_sha TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'prepared',
             queue_id INTEGER, enqueue_id TEXT, run_id INTEGER, error TEXT,
             created_at INTEGER NOT NULL, workspace_json TEXT,
-            recovery_dev INTEGER, recovery_ino INTEGER, recovery_pid INTEGER
+            recovery_dev INTEGER, recovery_ino INTEGER, recovery_pid INTEGER,
+            failure_limit INTEGER
         )""")
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(nerva_dispatches)")}
         if "workspace_json" not in columns:
@@ -80,24 +96,31 @@ def initialize(conn):
             conn.execute("ALTER TABLE nerva_dispatches ADD COLUMN recovery_ino INTEGER")
         if "recovery_pid" not in columns:
             conn.execute("ALTER TABLE nerva_dispatches ADD COLUMN recovery_pid INTEGER")
+        if "failure_limit" not in columns:
+            conn.execute("ALTER TABLE nerva_dispatches ADD COLUMN failure_limit INTEGER")
 
 
 def prepare(conn, task, *, resume=None, prompt_suffix=""):
     with kb.write_txn(conn):
-        inputs = input_snapshot(conn, task.id)
+        inputs, prompt = worker_input(conn, task.id, prompt_suffix)
         if resume is not None:
             inputs["resume"] = resume
         sha = digest(inputs)
+        # One that was refused before it reached the owner's queue is tried again as itself: a card
+        # whose worker is refused at every tick keeps one record, not one more each minute. It counts from
+        # now, like a new one: what the owner said last, and what a crash left behind, are found by that.
         existing = conn.execute(
             "SELECT * FROM nerva_dispatches WHERE task_id=? AND input_sha=? "
-            "AND state IN ('prepared','queued') ORDER BY created_at DESC LIMIT 1",
+            "AND (state IN ('prepared','queued') OR state='refused' AND queue_id IS NULL) "
+            "ORDER BY state='refused', created_at DESC, rowid DESC LIMIT 1",
             (task.id, sha),
         ).fetchone()
+        if existing and existing["state"] == "refused":
+            conn.execute("UPDATE nerva_dispatches SET state='prepared', error=NULL, created_at=MAX(created_at, ?) "
+                         "WHERE id=?", (int(time.time()), existing["id"]))
+            existing = get(conn, existing["id"])
         if existing:
             return dict(existing, title=inputs["task"]["title"])
-        prompt = kb.build_worker_context(conn, task.id) + prompt_suffix
-        if len(prompt.encode()) > 512_000:
-            raise ValueError("board context exceeds the bounded worker prompt")
         identifier = secrets.token_hex(16)
         conn.execute(
             """INSERT INTO nerva_dispatches
@@ -132,6 +155,13 @@ def bind(conn, record, queued):
             (queued.id, queued.mediation_enqueue_id, record["id"]),
         )
     return get(conn, record["id"])
+
+
+def set_failure_limit(conn, submission_id, limit):
+    """The limit this one attempt is judged by, instead of the board's."""
+    with kb.write_txn(conn):
+        conn.execute("UPDATE nerva_dispatches SET failure_limit=? WHERE id=? AND state IN ('prepared','queued')",
+                     (limit, submission_id))
 
 
 def finish(conn, submission_id, *, state, error=None):
@@ -205,9 +235,11 @@ def submissions(conn):
 
 
 def recoverable_run_id(conn, task):
-    """UI hint only; a recovery still must prove the OS lock is released."""
+    """UI hint only; a recovery still must prove the OS lock is released, or the claim run out."""
     if task.status != "running" or task.current_run_id is None:
         return None
+    if task.claim_expires is not None and task.claim_expires < time.time():
+        return int(task.current_run_id)
     try:
         row = conn.execute(
             "SELECT id, run_id FROM nerva_dispatches WHERE task_id=? AND run_id=? "

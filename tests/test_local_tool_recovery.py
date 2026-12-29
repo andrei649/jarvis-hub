@@ -225,7 +225,7 @@ async def test_ordered_exhaustion_preserves_only_last_failure(choices):
     assert [failure.model for failure in result.failures] == ["third"]
 
 
-async def test_tiny_alternate_window_refuses_before_dispatch(choices):
+async def test_an_alternate_with_a_tiny_window_is_skipped_and_the_failure_is_reported(choices):
     choices("second")
 
     def answer(request, body, number):
@@ -238,7 +238,7 @@ async def test_tiny_alternate_window_refuses_before_dispatch(choices):
             backend, "context_window", lambda model: 80 if model == "second" else None))
     assert [body["model"] for _, body in result.requests] == ["first", "first"]
     assert result.effects == ["alpha"]
-    assert "context" in result.reply.lower()
+    assert is_backend_failure_reply(result.reply) and [f.model for f in result.failures] == ["first"]
 
 
 async def test_revocation_after_alternate_tool_reply_prevents_effect(choices):
@@ -394,12 +394,15 @@ async def test_switch_keeps_tool_cap_and_iteration_budget(choices, cap):
         return _reply(calls=[_call("two", "beta")])
 
     result = await _exercise(answer, max_iterations=lambda: 2, per_tool_limit=cap)
-    assert [body["model"] for _, body in result.requests] == ["first", "first", "second"]
+    # H416: with its two turns used and tools run, the model gets one last request without tools.
+    assert [body["model"] for _, body in result.requests] == ["first", "first", "second"] + ([] if cap else ["second"])
+    if not cap:
+        assert not result.requests[-1][1].get("tools")
     if cap:
         assert result.effects == ["alpha"]
     else:
         assert result.effects == ["alpha", "beta"]
-        assert "after 2 model turns" in result.reply
+        assert result.reply.startswith("done") and "model turns (2)" in result.reply
 
 
 @pytest.mark.parametrize("extra", [

@@ -8,6 +8,9 @@ Checks, per chapter:
   4. required subsections present (degraded matrix / negative / ledger / open gaps)
   5. structural sanity: H1 present, table column counts consistent
 
+Steps marked "Retired YYYY-MM-DD" stay in the manuals as a record and are left out of 1 and 2
+(see `active_text`).
+
 Usage: python scripts/check_test_manual.py [dir]   # defaults to docs/test-manual/
 """
 from __future__ import annotations
@@ -100,8 +103,80 @@ def route_known(path: str) -> bool:
     return True
 
 
+# A step whose feature is gone is marked, never deleted: "**Retired 2026-11-25** — ...". The date
+# is part of the marker, so a sentence that only says "removed" does not exempt a step.
+_RETIRED = r'(?:retired|removed)\W{1,4}\d{4}-\d{2}-\d{2}'
+RETIRED_RE = re.compile(_RETIRED, re.I)
+_RETIRED_LEAD_RE = re.compile(r'[\s>*_~]*' + _RETIRED, re.I)
+_RETIRED_INLINE_RE = re.compile(r'\*\(' + _RETIRED + r'[^()]*(?:\([^()]*\)[^()]*)*\)\*', re.I)
+_HEADING_RE = re.compile(r'(#{1,6})\s')
+_LIST_RE = re.compile(r'(\s*)(?:[-*+]|\d+\.)\s+(.*)')
+
+
+def _cells(row: str) -> list[str]:
+    return re.split(r'(?<!\\)\|', row.strip().strip('|'))
+
+
+def _block_end(lines: list[str], i: int) -> int:
+    """The line after the block (list item, quote or paragraph) that starts at line *i*."""
+    item = _LIST_RE.match(lines[i])
+    end = i + 1
+    if item is None:
+        while end < len(lines) and lines[end].strip() and not _HEADING_RE.match(lines[end]):
+            end += 1
+        return end
+    indent = len(item.group(1))
+    after_blank = False
+    while end < len(lines):
+        line = lines[end]
+        if not line.strip():
+            after_blank = True
+        elif _HEADING_RE.match(line) or (len(line) - len(line.lstrip()) <= indent and (
+                after_blank or _LIST_RE.match(line) or line.lstrip()[0] in '|>')):
+            break
+        else:
+            after_blank = False
+        end += 1
+    return end
+
+
+def active_text(text: str) -> str:
+    """*text* with every retired step blanked out, line numbers unchanged.
+
+    The marker retires what it leads: a section (in its heading), a table row (in its first two
+    cells), a list item with everything nested in it, a quote or a paragraph. A clause inside a
+    step that still runs is retired with "*(Retired 2026-11-25: ...)*".
+    """
+    lines = text.split('\n')
+    out = list(lines)
+    i = 0
+    while i < len(lines):
+        line, end = lines[i], i
+        heading = _HEADING_RE.match(line)
+        if heading:
+            if RETIRED_RE.search(line):
+                end = i + 1
+                while end < len(lines):
+                    nxt = _HEADING_RE.match(lines[end])
+                    if nxt and len(nxt.group(1)) <= len(heading.group(1)):
+                        break
+                    end += 1
+        elif line.lstrip().startswith('|'):
+            if any(RETIRED_RE.search(c) for c in _cells(line)[:2]):
+                end = i + 1
+        else:
+            item = _LIST_RE.match(line)
+            if _RETIRED_LEAD_RE.match(item.group(2) if item else line):
+                end = _block_end(lines, i)
+        for j in range(i, end):
+            out[j] = ''
+        i = max(end, i + 1)
+    return _RETIRED_INLINE_RE.sub(lambda m: '\n' * m.group(0).count('\n'), '\n'.join(out))
+
+
 def check(md: Path) -> dict:
     text = md.read_text(encoding='utf-8')
+    live = active_text(text)
     num = md.name[:2]
     want = EXPECTED_PREFIX.get(num)
     want = (want,) if isinstance(want, str) else (want or ())
@@ -110,12 +185,12 @@ def check(md: Path) -> dict:
 
     neg = ('404', '422', '403', '405', '400', 'traversal', 'bogus', 'nonexistent',
            'unknown', 'does not exist', 'no such', 'reject', 'invalid')
-    for m in ROUTE_RE.finditer(text):
+    for m in ROUTE_RE.finditer(live):
         method, path = m.group(1), m.group(2)
         if route_known(path):
             continue
         # a negative test cites a path *because* it must fail — not a fabricated route
-        line = text[text.rfind('\n', 0, m.start()) + 1: text.find('\n', m.end())].lower()
+        line = live[live.rfind('\n', 0, m.start()) + 1: live.find('\n', m.end())].lower()
         if any(k in line for k in neg) or '..' in path:
             continue
         # tolerate documented non-app paths (external services, examples)
@@ -123,7 +198,7 @@ def check(md: Path) -> dict:
             continue
         out['bad_routes'].append(f'{method} {path}')
 
-    for m in PATH_RE.finditer(text):
+    for m in PATH_RE.finditer(live):
         p = m.group(1)
         if '*' in p or '{' in p:
             continue

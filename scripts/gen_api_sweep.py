@@ -65,7 +65,7 @@ OWNER = {
     "~autonomy": "07", "~bench": "10", "~brain": "06", "~chat": "02",
     "~dashboard": "05", "~favicon.ico": "03", "~healthz": "01", "~heartbeat": "07",
     "~learning": "07", "~memory": "09", "~metrics": "07", "~mission-control": "06",
-    "~plugins": "02", "~readyz": "01", "~sandbox": "08", "~security": "08",
+    "~plugins": "02", "~readyz": "01", "~sandbox": "08", "~screen": "12", "~security": "08",
     "~sessions": "09", "~skills": "08", "~status": "01", "~sw.js": "06",
     "~tasks": "07", "~ticker": "03", "~tts": "11", "~v1": "03", "~v2": "03",
     "~workspace": WORKSPACE_OWNER,

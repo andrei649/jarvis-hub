@@ -389,7 +389,8 @@ async def test_boot_without_backend_then_redetect_guards_first_request(
     orchestrator.plugin_manager = SimpleNamespace(build=lambda owner: None)
     orchestrator.autonomy_queue = StopAutonomySetup()
     orchestrator._select_startup_session = AsyncMock()
-    orchestrator.skills = SimpleNamespace(discover=lambda: None, skills={})
+    orchestrator._runtime_settings = {}
+    orchestrator.skills = SimpleNamespace(prescan=lambda: None, discover=lambda: None, skills={})
     orchestrator.checkpoints = SimpleNamespace(
         initialize=lambda: None,
         restore=lambda owner: False,

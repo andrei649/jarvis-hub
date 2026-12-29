@@ -17,6 +17,7 @@ Commands (see get_commands):
 
 import asyncio
 import logging
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -398,6 +399,20 @@ def _fmt_threats(threats: list[dict]) -> str:
 
 def get_commands() -> list[str]:
     return ["security_status", "ports", "devices", "pihole", "firewall", "threats"]
+
+
+#: Words that may follow a command word without changing what is asked ("firewall status").
+_ASIDE_WORDS = (
+    "active all blocked check connected current found info list listening local network now of on online open please "
+    "queries report rules scan show stats status summary the this today "
+    "acum active azi deschise lista retea rog stare te toate")
+_ASIDE = frozenset(_ASIDE_WORDS.split())
+
+
+def takes(command: str, args: str) -> bool:
+    """Whether the words after a command word are for this skill (see the skill loader): "ports
+    open now" is, "ports are blocked at the hotel, what can I do" is a sentence for an agent."""
+    return all(word in _ASIDE for word in re.findall(r"\w+", args.lower()))
 
 
 async def security_status(args: str = "", context: dict = None) -> str:

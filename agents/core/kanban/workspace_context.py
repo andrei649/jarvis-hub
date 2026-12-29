@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import stat
 import threading
 from collections.abc import Callable, Iterator
@@ -10,7 +11,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from agents.core.file_tools import FileScope, FileScopeError, FileTools
+from agents.core.file_tools import (
+    MAX_PATH_CHARS,
+    FileScope,
+    FileScopeError,
+    FileTools,
+    looks_secret_name,
+)
+from agents.core.tool_rpc import ToolContent
 
 from .context import KanbanContext, current_context
 
@@ -148,6 +156,51 @@ def workspace_scope(cwd: Path, *, still_current: Callable[[], bool],
             _CURRENT.reset(token)
 
 
+def _attachments_dir(context: KanbanContext) -> Path | None:
+    """The real folder of the running card's own attachments, or ``None``."""
+    from .upstream import kanban_db as kb
+
+    try:
+        root = kb.attachments_root(board=context.board).resolve()
+        folder = kb.task_attachments_dir(context.task_id, board=context.board).resolve()
+    except (OSError, PermissionError, RuntimeError, ValueError):
+        return None
+    return folder if folder == root / context.task_id else None
+
+
+def _attached_file(context: KanbanContext, raw_path: object) -> Path | None:
+    """The file *raw_path* names when it is attached to the running card, else ``None``.
+
+    The worker's prompt names its card's attachments by absolute path, and they lie outside
+    its workspace. ``file_read`` alone may open one, by exactly the path the board recorded:
+    a file directly in this card's attachments folder, reached through no link, that is still
+    attached. Another card's files, a file that is only on disk there, listing, searching
+    and writing stay refused. The caller has already checked that the run is current.
+    """
+    if (not isinstance(raw_path, str) or not raw_path or len(raw_path) > MAX_PATH_CHARS
+            or "\x00" in raw_path):
+        return None
+    named = Path(raw_path)
+    folder = _attachments_dir(context)
+    if folder is None or not named.is_absolute():
+        return None
+    from .upstream import kanban_db as kb
+
+    try:
+        target = named.resolve()
+        if target != folder / named.name:
+            return None
+        with kb.connect_closing(board=context.board) as conn:
+            attached = {row.stored_path for row in kb.list_attachments(conn, context.task_id)}
+    except (OSError, PermissionError, RuntimeError, ValueError, sqlite3.Error):
+        return None
+    if raw_path not in attached:
+        return None
+    if looks_secret_name(target.name):
+        raise FileScopeError("secret_path")
+    return target
+
+
 class _WorkerFileTools(FileTools):
     def __init__(self, base: FileTools, binding: WorkspaceBinding):
         self.binding = binding
@@ -165,7 +218,23 @@ class _WorkerFileTools(FileTools):
 
     def _resolve_read(self, raw_path):
         self.binding.check()
-        return super()._resolve_read(raw_path)
+        try:
+            return super()._resolve_read(raw_path)
+        except FileScopeError:
+            attached = _attached_file(self.binding.context, raw_path)
+            if attached is None:
+                raise
+            return attached
+
+    async def read_file(self, args):
+        """An attachment may have come from the web (``kanban_attach_url``) or from another
+        agent, so what is read from one says ``tainted``: the loop fences it as data."""
+        folder = _attachments_dir(self.binding.context)     # asked first: the run may end meanwhile
+        result = await super().read_file(args)
+        body = result.structured if isinstance(result, ToolContent) else result
+        if body.get("ok") is True and Path(body["path"]).parent == folder:
+            body["tainted"] = True
+        return result
 
     def _spill_file(self, raw_path):
         self.binding.check()

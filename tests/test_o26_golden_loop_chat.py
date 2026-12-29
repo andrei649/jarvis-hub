@@ -73,6 +73,9 @@ def _orch():
     # (guardrails behavior has its own suite; this loop pins the record seam).
     orch.security = None
     orch._fake_backend = fake
+    # A conversation of its own: the hub picks up the last one in the data folder, and one an
+    # earlier test left untrusted text in writes nothing into the graph (H443).
+    asyncio.run(orch.new_session())
     return orch
 
 

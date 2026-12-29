@@ -259,6 +259,17 @@ describe('H262 review — counts, the waiting card, readable refusals', () => {
     expect(refusedWhy({ body: { error: 'e' } })).toBe('e');
   });
 
+  it('a refused value is named with what is wrong with it, not with "invalid settings" alone', async () => {
+    putReply = () => reply(422, { error: 'invalid settings', details: ['audit_ttl_days: expected a whole number between 0 and 36500'] });
+    render(<SettingsPanel />);
+    await screen.findByText('Prune audit-log rows older than');
+    fireEvent.change(screen.getAllByRole('spinbutton')[0], { target: { value: '99999' } });
+    fireEvent.click(screen.getByText(/save 1 change/));
+    expect((await screen.findByText(/not saved ·/)).textContent).toContain('audit_ttl_days: expected a whole number between 0 and 36500');
+    expect(refusedWhy({ body: { error: 'e', details: ['a: x', 'b: y'] } })).toBe('a: x; b: y');
+    expect(refusedWhy({ body: { error: 'e', details: { a: 1 } } })).toBe('e');       // another shape: the error itself
+  });
+
   it('sentFor gives a status line only for a queued write', () => {
     expect(sentFor('retention', { updated: 1 })).toEqual([]);
     expect(sentFor('retention', null)).toEqual([]);

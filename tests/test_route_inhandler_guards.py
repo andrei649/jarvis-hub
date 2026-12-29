@@ -25,6 +25,7 @@ by forcing the site's decision and watching the probe fail).
 import hashlib
 import hmac
 import json
+from functools import partial
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -49,6 +50,9 @@ class _Tokens:
     revoked = False
 
     def verify(self, token):
+        return None
+
+    def scope_of_hash(self, token_hash):
         return None
 
     def env_revoked(self, scope):
@@ -128,6 +132,7 @@ def _probe_a2a(client, monkeypatch, tmp_path):
     from agents.core.routers import a2a as a2a_router
 
     monkeypatch.setenv("JARVIS_A2A_ENABLED", "1")
+    monkeypatch.setenv("JARVIS_A2A_HOST", "0.0.0.0")   # H563: the peer comes from another computer
     registry = a2a.A2ARegistry(tmp_path / "a2a.json", identity_secret="h511-identity")  # nosec
     secret = "h511-peer-secret"  # nosec
     registry.add_peer("peer", secret=secret, name="h511")
@@ -141,6 +146,33 @@ def _probe_a2a(client, monkeypatch, tmp_path):
                        headers={**hdr, "x-a2a-peer": "stranger", "x-signature-256": sig}).status_code == 401
     return (client.post("/api/a2a/task", content=body, headers=hdr),
             client.post("/api/a2a/task", content=body, headers={**hdr, "x-signature-256": sig}))
+
+
+def _probe_a2a_state(client, monkeypatch, tmp_path, step="state"):
+    from types import SimpleNamespace
+
+    from agents import web
+    from agents.core import a2a
+    from agents.core.a2a_outbound import A2AOutbound
+    from agents.core.a2a_tasks import A2ATasks
+    from agents.core.routers import a2a as a2a_router
+    from agents.core.security.secret_broker import SecretBroker
+
+    monkeypatch.setenv("JARVIS_A2A_ENABLED", "1")
+    monkeypatch.setenv("JARVIS_A2A_HOST", "0.0.0.0")
+    registry = a2a.A2ARegistry(tmp_path / "a2a.json", identity_secret="h246-identity")  # nosec
+    secret, broker = registry.add_peer("peer")["secret"], SecretBroker()
+    registry.set_outbound("peer", "https://peer.example", token=secret, known_as="peer", secret_broker=broker)
+    monkeypatch.setattr(a2a_router, "_get_a2a_registry", lambda: registry)
+    orch = SimpleNamespace(autonomy_queue=None)
+    orch.a2a_tasks = A2ATasks(lambda: orch, lambda: registry)
+    orch.a2a_outbound = A2AOutbound(lambda: registry, secret_broker=lambda: broker, home=tmp_path, sent_path=tmp_path / "sent.json")
+    monkeypatch.setattr(web, "orch", orch)
+    body, path = json.dumps({"tasks": ["h246"]}).encode(), f"/api/a2a/task/{step}"
+    good = a2a.signed_headers("peer", secret, body)
+    assert client.post(path, content=body, headers={**good, "X-A2A-Peer": "stranger"}).status_code == 401
+    return (client.post(path, content=body, headers={**good, "X-Signature-256": "sha256=" + "0" * 64}),
+            client.post(path, content=body, headers=good))
 
 
 class _McpServer:
@@ -189,19 +221,24 @@ def _probe_mcp_rpc_oauth(client, monkeypatch, tmp_path):
 
 
 def _probe_oauth_callback(client, monkeypatch, tmp_path):
-    """A state minted by the hub's own auth-url path vs one it never minted."""
+    """A state of this hub with the binding of the client that began the sign-in, vs without it."""
+    from agents.core.plugins import oauth as plugin
     from agents.core.routers import oauth
 
-    async def exchange(code, state):
+    async def exchange(code, flow):
+        plugin.save_token("spotify", {"access_token": "a"})  # nosec
         return {"access_token": "a"}  # nosec
 
+    monkeypatch.setattr(plugin, "TOKEN_DIR", tmp_path)
+    monkeypatch.setattr(plugin, "_fernet", None)
     monkeypatch.setattr(oauth, "exchange_spotify_code", exchange)   # no network
-    url = oauth.get_spotify_auth_url()
-    minted = parse_qs(urlsplit(url).query)["state"][0]
-    denied = client.post("/api/oauth/callback", json={"code": "c", "state": "spotify:forged"})
-    allowed = client.post("/api/oauth/callback", json={"code": "c", "state": minted})
-    # A minted state is single-use: replaying it is refused like a forged one.
-    assert client.post("/api/oauth/callback", json={"code": "c", "state": minted}).status_code == 400
+    flow = plugin.begin("spotify")
+    whole = {"code": "c", "state": flow.state, "binding": flow.binding}
+    assert client.post("/api/oauth/callback", json={**whole, "state": "spotify:forged"}).status_code == 400
+    denied = client.post("/api/oauth/callback", json={**whole, "binding": "another client"})
+    allowed = client.post("/api/oauth/callback", json=whole)
+    # A sign-in is finished once: the same return again is refused like a forged one.
+    assert client.post("/api/oauth/callback", json=whole).status_code == 400
     return denied, allowed
 
 
@@ -279,7 +316,7 @@ def _probe_widget_message(client, monkeypatch, tmp_path):
     from agents.core import app_state
 
     class Gateway:
-        async def route(self, message, channel=None):
+        async def route(self, message, channel=None, client_id=None):
             return "hello"
 
     token, revoked = _real_widgets(monkeypatch, tmp_path)
@@ -287,6 +324,63 @@ def _probe_widget_message(client, monkeypatch, tmp_path):
     assert client.post(f"/api/widget/{revoked}/message", json={"message": "hi"}).status_code == 404
     return (client.post("/api/widget/guess/message", json={"message": "hi"}),
             client.post(f"/api/widget/{token}/message", json={"message": "hi"}))
+
+
+def _probe_backup_ticket(client, monkeypatch, tmp_path):
+    from agents.core.routers import backup
+
+    archive = tmp_path / "jarvis-backup-h511.tar.gz.enc"
+    archive.write_bytes(b"synthetic archive")
+    monkeypatch.setattr(backup._backup, "resolve_backup_arg",
+                        lambda name: archive if name == archive.name else None)
+    monkeypatch.setattr(backup, "DOWNLOAD_TICKETS", backup.DownloadTickets())
+    issued = client.post("/api/admin/backup/download-ticket", json={"name": archive.name},
+                         headers={"X-Admin-Token": ADMIN})
+    return (client.post("/api/backup/download", data={"ticket": "a" * 43}),
+            client.post("/api/backup/download", data={"ticket": issued.json()["ticket"]}))
+
+
+def _screens(client, monkeypatch, tmp_path):
+    """A hub with the screen driver, one paired screen and one clip on it: ``(its key, the clip's path)``."""
+    from agents.core import media_screens
+    from agents.core.routers import media_director
+
+    film = tmp_path / "film.mp4"
+    film.write_bytes(b"synthetic")
+    for name, value in {"JARVIS_HOME": str(tmp_path / "home"), "JARVIS_MEDIA_DIRECTOR": "1",
+                        "JARVIS_MEDIA_DRIVERS": "browser_tab", "JARVIS_MEDIA_ROOTS": str(tmp_path)}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(media_director, "_director", None)
+    monkeypatch.setattr(media_screens, "_hub", None)
+    monkeypatch.setattr(media_screens.ScreenHub.ask, "__kwdefaults__", {"wait": 0.0})
+    screens = media_screens.hub()
+    screens.answer_seconds = 0.0
+    key = screens.pair(screens.new_code("tv")[0])[1]
+    screens._screens["tv"].seen = screens._now()
+    monkeypatch.setattr(screens, "_back", lambda screen: None)       # nobody answers here: the clip stays wanted
+    screens.play("tv", {"type": "local", "value": str(film)})
+    return key, "/" + media_screens._source(screens._screens["tv"].command)
+
+
+def _probe_screen(method, path, **sent):
+    def probe(client, monkeypatch, tmp_path):
+        key, _clip = _screens(client, monkeypatch, tmp_path)
+        call = lambda held: getattr(client, method)(path, headers={"X-Nerva-Screen": held}, **sent)  # noqa: E731
+        return call("x" * 43), call(key)
+    return probe
+
+
+def _probe_screen_pair(client, monkeypatch, tmp_path):
+    from agents.core import media_screens
+
+    _screens(client, monkeypatch, tmp_path)
+    code = media_screens.hub().new_code("tv")[0]
+    return tuple(client.post("/api/media/screen/pair", json={"code": typed}) for typed in ("AAAA-AAAA", code))
+
+
+def _probe_screen_clip(client, monkeypatch, tmp_path):
+    _key, clip = _screens(client, monkeypatch, tmp_path)
+    return client.get("/api/media/screen/clip/" + "x" * 32), client.get(clip)
 
 
 def _probe_widget_snippet(client, monkeypatch, tmp_path):
@@ -299,6 +393,26 @@ def _probe_widget_config(client, monkeypatch, tmp_path):
     token, revoked = _real_widgets(monkeypatch, tmp_path)
     assert client.get(f"/api/widget/{revoked}/config").status_code == 404
     return client.get("/api/widget/guess/config"), client.get(f"/api/widget/{token}/config")
+
+
+def _probe_ui_plugin_frame(client, monkeypatch, tmp_path):
+    """A plugin installed on disk, opened by the owner; the frame's file with and without the ticket."""
+    from agents.core.ui_plugins import frame, package, store
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setattr(frame, "_TICKETS", {})
+    manifest = (b'{"manifest_version": 1, "id": "probe", "name": "Probe", "version": "1.0.0", "scripts": ["main.js"], '
+                b'"areas": ["panel"]}')
+    held = package.build(manifest, {"main.js": b"1;"})
+    source = {"kind": "folder", "folder": "probe"}
+    store.stage(held, source)
+    with store._locked():
+        state = store._read()
+        state["installed"]["probe"] = {"digest": held.digest, "enabled": True, "off": [], "asks": [], "source": source}
+        store._write(state)
+    opened = client.post("/api/ui-plugins/probe/open", json={"base": "http://testserver"}, headers={"X-Admin-Token": ADMIN})
+    path = opened.json()["path"].replace("/shell", "/files/main.js")
+    return client.get(f"{frame.PREFIX}/{'A' * 43}/files/main.js"), client.get(path)
 
 
 class _ApiOrch:
@@ -338,6 +452,22 @@ def _api_probe(method, path, body=None):
         assert call(path, headers={"x-admin-token": ADMIN}, **kwargs).status_code == 401   # hub tokens never open it
         return (call(path, headers={"Authorization": "Bearer nrv-guess"}, **kwargs),
                 call(path, headers={"Authorization": f"Bearer {key}"}, **kwargs))
+    return probe
+
+
+def _discovery_probe(path, *, hub):
+    """H477: the key a client shows, or the hub's own sign-in (*hub*), read by one handler."""
+    def probe(client, monkeypatch, tmp_path):
+        from agents import web
+
+        key, revoked = _openai_api(monkeypatch, tmp_path)
+        web.orch.get_setting = lambda name, default=None: default
+        monkeypatch.setattr(web, "_user_credential_required", lambda: True)
+        good = {"x-admin-token": ADMIN} if hub else {"Authorization": f"Bearer {key}"}
+        bad = ({"x-admin-token": "guess"} if hub
+               else {"Authorization": f"Bearer {revoked}", "x-admin-token": ADMIN})     # a key is judged alone
+        assert client.get(path).status_code == 401
+        return client.get(path, headers=bad), client.get(path, headers=good)
     return probe
 
 
@@ -405,18 +535,32 @@ def _room_peer_grant_probe(path, body):
 HTTP_PROBES = {
     "POST /api/webhooks/{hook_id}": (_probe_webhook, {401}),
     "POST /api/a2a/task": (_probe_a2a, {401}),
+    "POST /api/a2a/task/state": (_probe_a2a_state, {401}),
+    "POST /api/a2a/task/cancel": (partial(_probe_a2a_state, step="cancel"), {401}),
+    "POST /api/a2a/task/answer": (partial(_probe_a2a_state, step="answer"), {401}),
     "POST /api/mcp/server/rpc": (_probe_mcp_rpc, {401}),
     "POST /api/oauth/callback": (_probe_oauth_callback, {400}),
     "GET /api/oauth/mcp/callback": (_probe_mcp_oauth_callback, {403}),
     "GET /api/oauth/chatgpt/callback": (_probe_chatgpt_callback, {403}),
     "POST /api/widget/{token}/message": (_probe_widget_message, {404}),
+    "POST /api/backup/download": (_probe_backup_ticket, {404}),
+    "POST /api/media/screen/pair": (_probe_screen_pair, {403}),
+    "POST /api/media/screen/status": (_probe_screen("post", "/api/media/screen/status", json={
+        "page": "probe-page", "seq": 0, "state": "idle"}), {401}),
+    "GET /api/media/screen/next": (_probe_screen("get", "/api/media/screen/next?page=probe-page"), {401}),
+    "GET /api/media/screen/clip/{ticket}": (_probe_screen_clip, {404}),
     "GET /api/widget/{token}": (_probe_widget_snippet, {404}),
     "GET /api/widget/{token}/config": (_probe_widget_config, {404}),
+    "GET /ui-plugins/frame/{ticket}/{what:path}": (_probe_ui_plugin_frame, {404}),
     "POST /v1/chat/completions": (_api_probe("post", "/v1/chat/completions", _CHAT), {401}),
     "POST /v1/responses": (_api_probe("post", "/v1/responses", {"model": "nerva", "input": "h511"}), {401}),
     "GET /v1/responses/{response_id}": (_api_probe("get", "/v1/responses/resp_probe"), {401}),
     "DELETE /v1/responses/{response_id}": (_api_probe("delete", "/v1/responses/resp_probe"), {401}),
     "GET /v1/models": (_api_probe("get", "/v1/models"), {401}),
+    "GET /v1/toolsets": (_discovery_probe("/v1/toolsets", hub=False), {401}),
+    "GET /v1/skills": (_discovery_probe("/v1/skills", hub=False), {401}),
+    "GET /v1/nous/models": (_api_probe("get", "/v1/nous/models"), {401}),
+    "POST /v1/nous/chat/completions": (_api_probe("post", "/v1/nous/chat/completions", _CHAT), {401}),
     "POST /api/room-peers/peer/accept": (_probe_room_peer_accept, {401}),
     "POST /api/room-peers/peer/call": (_room_peer_grant_probe(
         "/api/room-peers/peer/call", {"v": 1, "op": "dispatch", "tool": "room_read", "args": {}}), {401}),
@@ -428,6 +572,8 @@ HTTP_PROBES = {
 # named in IN_HANDLER_GUARDED gets its own probe.
 EXTRA_POSTURE_PROBES = {
     "POST /api/mcp/server/rpc [oauth]": (_probe_mcp_rpc_oauth, {401}),
+    "GET /v1/toolsets [hub sign-in]": (_discovery_probe("/v1/toolsets", hub=True), {401}),
+    "GET /v1/skills [hub sign-in]": (_discovery_probe("/v1/skills", hub=True), {401}),
 }
 
 
@@ -462,7 +608,7 @@ def test_in_handler_guards_admit_the_credential(client, monkeypatch, tmp_path):
     assert _probe_mcp_rpc(client, monkeypatch, tmp_path)[1].json()["result"]["identity"] == ADMIN
     assert _probe_mcp_rpc_oauth(client, monkeypatch, tmp_path)[1].json()["result"]["identity"] == "owner"
     assert _probe_oauth_callback(client, monkeypatch, tmp_path)[1].json() == {
-        "ok": True, "service": "spotify", "has_refresh": False}
+        "ok": True, "service": "spotify", "has_refresh": False, "connected": ["Spotify"], "missing": []}
     assert _probe_widget_message(client, monkeypatch, tmp_path)[1].json() == {"reply": "hello"}
     snippet = _probe_widget_snippet(client, monkeypatch, tmp_path)[1]
     assert snippet.headers["content-type"].startswith("application/javascript")
@@ -540,7 +686,7 @@ def test_step_up_refuses_a_user_tier_caller(route, client, monkeypatch):
         from agents.core.routers import memory_kg
 
         change = AsyncMock(return_value=None)
-        memory = SimpleNamespace(vector_backend="sqlite", remember=AsyncMock(), change_local_vector=change)
+        memory = SimpleNamespace(vector_backend="sqlite", remember=AsyncMock(), change_vector=change)
         orch = SimpleNamespace(memory=memory)
         monkeypatch.setattr(memory_kg, "require_component", lambda *_: (orch, ConsolidationEngine(), None))
         monkeypatch.setattr(safe_mode, "enabled", lambda: False)
@@ -625,28 +771,74 @@ def _ws_setup_kanban(monkeypatch, live=False):
     monkeypatch.setattr(dashboard_api, "_EventTail", Tail)
 
 
+def _ws_setup_terminal(monkeypatch, live=False):
+    """No terminals on this hub, or one that is open and idle."""
+    from agents.core.environments.terminal_sessions import Session, TerminalRefused, Terminals
+    from agents.core.routers import terminal
+
+    held = Terminals(None)
+    session = Session("/", 80, 24, held._clock())
+    held._sessions["term_probe"] = session
+
+    def none():
+        raise TerminalRefused("terminal_unavailable")
+
+    monkeypatch.setattr(terminal, "_held", (lambda: held) if live else none)
+
+
+def _ws_setup_wire(monkeypatch, live=False):
+    from agents import web
+    from agents.core import chat_wire
+
+    monkeypatch.setattr(web, "USER_TOKEN", "synthetic-h177-user")   # user routes ask for a sign-in
+    monkeypatch.setattr(chat_wire, "HEARTBEAT_SECONDS", 0.2)   # the sign-in is judged again at each one
+    if not live:
+        monkeypatch.setattr(chat_wire, "MAX_WIRES", 0)
+
+
 WS_PROBES = {
     "WS /api/kanban/events": ("/api/kanban/events", _ws_setup_kanban),
     "WS /api/hermes/ws": ("/api/hermes/ws", _ws_setup_hermes),
+    "WS /chat/wire": ("/chat/wire", _ws_setup_wire),
+    "WS /api/terminal/sessions/{session_id}/ws": ("/api/terminal/sessions/term_probe/ws", _ws_setup_terminal),
 }
 
 
+def _ws_credential(route, client):
+    """What a caller brings to *route* to be the owner: the header or, for the chat wire (H177),
+    a ticket the hub gave for that header."""
+    owner = {"x-admin-token": ADMIN}
+    if route != "WS /chat/wire":
+        return {"headers": owner}
+    answer = client.post("/chat/wire/ticket", headers=owner)
+    assert answer.status_code == 200, answer.text
+    return {"subprotocols": ["nerva.chat.v1", "nerva-ticket." + answer.json()["ticket"]]}
+
+
 @pytest.mark.parametrize("route", sorted(WS_PROBES))
-def test_websocket_in_handler_guard_refuses_unauthenticated(route, client, monkeypatch):
+def test_websocket_in_handler_guard_refuses_unauthenticated(route, client, monkeypatch, tokens):
     path, setup = WS_PROBES[route]
     tier = WS_GUARDED_IN_HANDLER[route]
     other = "user" if tier == "admin" else "admin"
     setup(monkeypatch)
+    # Only the wire's own door stops an upgrade without a ticket, so what its guard has to
+    # refuse is a ticket whose sign-in was revoked before the socket opened.
+    ticketed = route == "WS /chat/wire"
+    anonymous = _ws_credential(route, client) if ticketed else {}
+    admitted = _ws_credential(route, client)
     verdicts = _spy_guards(monkeypatch)
-    with pytest.raises(WebSocketDisconnect) as caught, client.websocket_connect(path):
+    tokens.revoked = ticketed
+    with pytest.raises(WebSocketDisconnect) as caught, client.websocket_connect(path, **anonymous):
         pass
+    tokens.revoked = False
     assert caught.value.code == 1008
     assert verdicts[tier] == [401], f"{route} closed, but not because its {tier} guard refused: {verdicts}"
     assert verdicts[other] == [], f"{route} consulted the {other} guard: {verdicts}"
     # The same upgrade with the owner credential passes that guard; the stubbed
-    # surface (disabled Kanban, unready Hermes) then closes it before accept().
+    # surface (disabled Kanban, unready Hermes, a wire with no place left) then closes it
+    # before accept().
     verdicts[tier].clear()
-    with pytest.raises(WebSocketDisconnect), client.websocket_connect(path, headers={"x-admin-token": ADMIN}):
+    with pytest.raises(WebSocketDisconnect), client.websocket_connect(path, **admitted):
         pass
     assert verdicts[tier] == ["ok"], f"{route} did not admit the owner credential: {verdicts}"
 
@@ -658,9 +850,10 @@ def test_websocket_closes_when_credential_is_revoked_mid_stream(route, client, m
     (env admin token rotated) closes with 1008 on the next guard pass."""
     path, setup = WS_PROBES[route]
     setup(monkeypatch, live=True)
+    admitted = _ws_credential(route, client)
     verdicts = _spy_guards(monkeypatch)
     tier = WS_GUARDED_IN_HANDLER[route]
-    with client.websocket_connect(path, headers={"x-admin-token": ADMIN}) as ws:
+    with client.websocket_connect(path, **admitted) as ws:
         assert verdicts[tier][0] == "ok"
         tokens.revoked = True
         # Wake the loop: an RPC frame for Hermes, any frame for the Kanban tail.
@@ -669,7 +862,10 @@ def test_websocket_closes_when_credential_is_revoked_mid_stream(route, client, m
             for _ in range(10):
                 ws.receive_text()
     assert caught.value.code == 1008
-    assert verdicts[tier][-1] == 401, f"{route} closed, but not on a refused re-check: {verdicts}"
+    if route == "WS /chat/wire":   # judged again by the caller it names (http_actor), not by the guard
+        assert verdicts == {"admin": [], "user": ["ok"]}
+    else:
+        assert verdicts[tier][-1] == 401, f"{route} closed, but not on a refused re-check: {verdicts}"
 
 
 @pytest.mark.timeout(20)

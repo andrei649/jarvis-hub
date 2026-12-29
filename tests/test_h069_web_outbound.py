@@ -95,14 +95,31 @@ def test_opaque_known_redactor_multiword_secret_never_leaks_a_prefix(monkeypatch
     assert '[REDACTED:broker]' in events[-1]['text']
 
 
-def test_empty_real_broker_streams_normal_text(monkeypatch, tmp_path):
-    broker = SecretBroker(store=SecretStore(tmp_path / 'secrets.enc', key='synthetic passphrase'))
-    broker.put('temporary', 'fixture-only value')
-    assert broker.delete('temporary')
-    outbound_safety.install_known_secret_redactor(
-        broker.redact, empty_inventory=broker.empty_stream_inventory)
+def _broker(tmp_path, *values, sources=None):
+    broker = SecretBroker(store=SecretStore(tmp_path / 'secrets.enc', key='synthetic passphrase'), sources=sources)
+    for name, value in values:
+        broker.put(name, value)
+    outbound_safety.install_known_secret_redactor(broker.redact, draft_end=broker.draft_end)
+    return broker
+
+
+def _drafts(raw):
+    """What a reader has in front of them after each character the model wrote."""
+    stream, shown, after = OutboundStream(), '', []
+    for part in raw:
+        shown += stream.push(part)
+        after.append(shown)
+    return after
+
+
+@pytest.mark.parametrize('kept', [(), (('temporary', 'fixture-only value'),),
+                                  (('provider key', 'sk-synthetic-' + 'k' * 180), ('pin', '4711'))])
+def test_a_reply_streams_whatever_keys_the_hub_keeps(monkeypatch, tmp_path, kept):
+    broker = _broker(tmp_path, ('deleted', 'an older value'), *kept)
+    assert broker.delete('deleted')
     raw = ('A normal answer unfolds one word at a time across many distinct frames. '
            'The answer then continues with another long ordinary sentence.')
+    assert all(raw.startswith(shown) and len(raw[:n]) - len(shown) <= 12 for n, shown in enumerate(_drafts(raw), 1))
     events = _stream_events(monkeypatch, raw)
     tokens = [event['text'] for event in events if event['type'] == 'token']
     assert len([part for part in tokens if part]) > 3
@@ -115,44 +132,57 @@ def test_empty_real_broker_streams_normal_text(monkeypatch, tmp_path):
     assert all(not opaque.push(part) for part in raw)
 
 
-def test_populated_real_broker_masks_split_secret_at_finish(monkeypatch, tmp_path):
+def test_a_stored_secret_never_shows_a_beginning_while_the_reply_is_written(monkeypatch, tmp_path):
     secret = 'private broker credential with spaces 987654321'
-    broker = SecretBroker(store=SecretStore(tmp_path / 'secrets.enc', key='synthetic passphrase'))
-    broker.put('synthetic', secret)
-    outbound_safety.install_known_secret_redactor(
-        broker.redact, empty_inventory=broker.empty_stream_inventory)
-    raw = 'Before ' + secret + ' after the credential.'
-    stream = OutboundStream()
-    assert all(not stream.push(part) for part in raw)
+    _broker(tmp_path, ('synthetic', secret), ('part of it', 'credential with'), ('other', 'private broker of another kind'))
+    raw = 'Before ' + secret + ' after the credential. A private matter stays readable.'
+    drafts = _drafts(raw)
+    upto = raw.index(secret) + len(secret)
+    assert set(drafts[len('Before '):upto - 1]) == {'Before'}      # nothing of it, however it is cut
+    assert not any('private broker' in shown or '987654321' in shown for shown in drafts)
+    assert drafts[-1] == 'Before [REDACTED:synthetic] after the credential. A private matter stays'
     events = _stream_events(monkeypatch, raw)
-    assert secret not in events[-1]['text']
-    assert '[REDACTED:synthetic]' in events[-1]['text']
+    assert secret not in events[-1]['text'] and '[REDACTED:synthetic]' in events[-1]['text']
+
+
+def test_a_reply_is_never_cut_inside_a_stored_value(tmp_path):
+    """The end of one value is the beginning of another: neither shows a part."""
+    broker = _broker(tmp_path, ('first', 'open sesame open'), ('second', 'open the gate'))
+    text = 'say open sesame open'
+    assert broker.draft_end(text) == len('say ')
+    assert broker.draft_end(text + ' and') == len(text + ' and')
+    assert broker.redact(text + ' the gate now') == 'say [REDACTED:first] now'
+    assert broker.draft_end('say open') == broker.draft_end('say open the') == len('say ')
+    assert broker.draft_end('say open door') == len('say open door')
+
+
+def test_a_value_that_does_not_decrypt_withholds_the_draft(tmp_path):
+    _broker(tmp_path, ('synthetic', 'a value of the older key'))
+    broker = SecretBroker(store=SecretStore(tmp_path / 'secrets.enc', key='another passphrase'))
+    assert broker.draft_end('An ordinary answer') is None
+    outbound_safety.install_known_secret_redactor(broker.redact, draft_end=broker.draft_end)
+    assert set(_drafts('An ordinary answer with many words.')) == {''}
 
 
 def test_fallback_broker_without_encrypted_store_is_final_only():
     broker = SecretBroker()
-    outbound_safety.install_known_secret_redactor(
-        broker.redact, empty_inventory=broker.empty_stream_inventory)
+    outbound_safety.install_known_secret_redactor(broker.redact, draft_end=broker.draft_end)
     stream = OutboundStream()
     assert all(not stream.push(part) for part in 'A normal answer with many separate words.')
 
 
-def test_external_source_history_keeps_real_broker_final_only(monkeypatch, tmp_path):
+def test_a_password_managers_value_is_masked_while_the_reply_streams(monkeypatch, tmp_path):
     secret = 'external history value with spaces 123456789'
 
     class Sources:
         def redaction_values(self):
             return [('external', secret)]
 
-    broker = SecretBroker(store=SecretStore(tmp_path / 'secrets.enc', key='synthetic passphrase'),
-                          sources=Sources())
-    outbound_safety.install_known_secret_redactor(
-        broker.redact, empty_inventory=broker.empty_stream_inventory)
+    _broker(tmp_path, sources=Sources())
     raw = ('An ordinary introduction contains enough words to stream safely. '
            'Then ' + secret + ' appears before a long closing passage '
            'that continues across many model token events.')
-    stream = OutboundStream()
-    assert all(not stream.push(part) for part in raw)
+    assert _drafts(raw)[raw.index('Then')] == 'An ordinary introduction contains enough words to stream safely.'
     events = _stream_events(monkeypatch, raw)
     draft = ''.join(event['text'] for event in events if event['type'] == 'token')
     assert draft == events[-1]['text']
@@ -160,12 +190,14 @@ def test_external_source_history_keeps_real_broker_final_only(monkeypatch, tmp_p
     assert '[REDACTED:external]' in draft
 
 
-def test_unavailable_empty_inventory_withholds_draft():
-    def failed_inventory():
-        raise RuntimeError('synthetic inventory failure')
+@pytest.mark.parametrize('answer', [RuntimeError('synthetic failure'), None, True, -1, 10_000])
+def test_an_answer_that_is_no_place_in_the_reply_withholds_the_draft(answer):
+    def draft_end(_text):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
-    outbound_safety.install_known_secret_redactor(
-        lambda text: text, empty_inventory=failed_inventory)
+    outbound_safety.install_known_secret_redactor(lambda text: text, draft_end=draft_end)
     raw = 'A normal reply with many separate words and events.'
     stream = OutboundStream()
     assert all(not stream.push(part) for part in raw)
@@ -176,8 +208,7 @@ def test_malformed_encrypted_inventory_withholds_draft(tmp_path):
     store = SecretStore(tmp_path / 'secrets.enc', key='synthetic passphrase')
     store.path.write_text('{malformed', encoding='utf-8')
     broker = SecretBroker(store=store)
-    outbound_safety.install_known_secret_redactor(
-        broker.redact, empty_inventory=broker.empty_stream_inventory)
+    outbound_safety.install_known_secret_redactor(broker.redact, draft_end=broker.draft_end)
     stream = OutboundStream()
     assert all(not stream.push(part) for part in 'A long ordinary answer with many words.')
 

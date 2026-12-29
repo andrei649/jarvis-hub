@@ -47,7 +47,10 @@ def test_picker_checks_each_live_hub_and_never_advertises_stale_or_missing_recor
     class Probe:
         def __init__(self, host, port, timeout):
             assert host == "127.0.0.1" and 0 < timeout <= 1
-            self.port = port
+            self.port, self.sock = port, None
+
+        def connect(self):
+            self.sock = SimpleNamespace(shutdown=lambda how: None)
 
         def request(self, method, path, *, headers):
             assert (method, path) == ("GET", "/healthz")
@@ -60,7 +63,7 @@ def test_picker_checks_each_live_hub_and_never_advertises_stale_or_missing_recor
         def close(self):
             pass
 
-    monkeypatch.setattr(local_profiles, "HTTPConnection", Probe)
+    monkeypatch.setattr(endpoint, "HTTPConnection", Probe)
     a, b, c = SimpleNamespace(), SimpleNamespace(), SimpleNamespace()
     with (endpoint.publish(a, home, 8001, installation=INSTALL),
           endpoint.publish(b, env, 8002, installation=INSTALL),

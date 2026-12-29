@@ -9,11 +9,13 @@ from collections.abc import Mapping
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, Response
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
 
+from agents.core import browser_attached, browser_dialogs, browser_preview, browser_recording
 from agents.core.routers._deps import owner_web_principal, user_guard
 from agents.core.routers.integrations_setup import same_origin_write
 from agents.core.security.browser_session import same_origin
@@ -84,7 +86,7 @@ def _project_browser_observations(trace) -> tuple[list[dict], bool]:
         if type(step) is not dict or step.get('status') != 'done':
             continue
         action, raw = step.get('action'), step.get('result')
-        if type(raw) is not dict or action not in {'console', 'get_images'}:
+        if type(raw) is not dict or action not in {'console', 'get_images', 'read_js', 'execute_js', 'vision'}:
             continue
         if action == 'console' and raw.get('observation') == 'console':
             records = []
@@ -118,6 +120,8 @@ def _project_browser_observations(trace) -> tuple[list[dict], bool]:
                         row['ref'] = ref
                     images.append(row)
             projected = {'action': 'get_images', 'images': images}
+        elif action in {'read_js', 'execute_js', 'vision'} and type(raw.get('text')) is str:
+            projected = {'action': action, 'text': raw['text'][:4_000]}
         else:
             continue
         dropped = raw.get('dropped')
@@ -130,6 +134,17 @@ def _project_browser_observations(trace) -> tuple[list[dict], bool]:
             break
         output.append(projected)
     return output, truncated
+
+
+def _project_dialog(raw) -> dict | None:
+    """The words of an open dialog, for the owner who is about to answer it. They are the page's own."""
+    if (type(raw) is not dict or raw.get('kind') not in browser_dialogs.KINDS or type(raw.get('message')) is not str
+            or len(raw['message']) > browser_dialogs.MAX_MESSAGE):
+        return None
+    offered = raw.get('offered_text')
+    return {'kind': raw['kind'], 'message': raw['message'],
+            'offered_text': offered[:200] if type(offered) is str else '',
+            'message_truncated': raw.get('message_truncated') is True}
 
 
 @router.get('/api/browser/status', dependencies=[Depends(user_guard)])
@@ -150,6 +165,21 @@ def _session_runtime():
     return runtime if callable(getattr(runtime, 'close_owner_session', None)) else None
 
 
+def _open_dialog(session) -> dict | None:
+    found = getattr(getattr(session.driver, 'dialogs', None), 'open', None)
+    return found.view() if isinstance(found, browser_dialogs.OpenDialog) else None
+
+
+def _session_state(session) -> dict:
+    """What an owner needs to act on an open page: its elements, and what stands in the way."""
+    return {'generation': session.generation,
+            'refs': [{'ref': key, 'role': value.role[:64], 'name': value.name[:128]}
+                     for key, value in list(session.refs.items())[:100]],
+            'active': session.active_task is not None, 'paused': session.paused,
+            'dialog': _project_dialog(_open_dialog(session)),
+            'expires_in': int(session.remaining_seconds())}
+
+
 @router.get('/api/browser/sessions', dependencies=[Depends(owner_web_principal)])
 async def browser_sessions():
     """Authenticated owner projection; no profile paths or page text authority."""
@@ -162,20 +192,86 @@ async def browser_sessions():
         url = str(getattr(page, 'url', ''))
         parsed = urlsplit(url)
         origin = f'{parsed.scheme}://{parsed.netloc}' if parsed.scheme in {'http', 'https'} else ''
-        rows.append({'id': session.id, 'origin': origin[:253],
-                     'generation': session.generation,
-                     'refs': [{'ref': key, 'role': value.role[:64], 'name': value.name[:128]}
-                              for key, value in list(session.refs.items())[:100]],
-                     'active': session.active_task is not None, 'paused': session.paused,
-                     'expires_in': int(session.remaining_seconds())})
+        rows.append({'id': session.id, 'origin': origin[:253], **_session_state(session)})
     return nocache_json({'available': runtime.ready(), 'sessions': rows,
                          'cleanup_uncertain': bool(runtime._uncertain_drivers
                                                    or runtime._journal_uncertain)})
 
 
+PAGE_ID = re.compile(r'[0-9a-f]{32}|run-[0-9]{1,18}')
+
+
+def _page_preview(page_id: str) -> browser_preview.PagePreview | None:
+    runtime = _session_runtime()
+    return runtime.previews.pages.get(page_id) if runtime is not None and PAGE_ID.fullmatch(page_id) else None
+
+
+@router.get('/api/browser/preview', dependencies=[Depends(owner_web_principal)])
+async def browser_preview_pages():
+    """The pages of the hub's own browser as their last approved step left them. Only what the hub holds in memory:
+    asking reaches no browser and does not keep a page open."""
+    runtime = _session_runtime()
+    if runtime is None:
+        return nocache_json({'available': False, 'reason': 'browser_unavailable', 'sites': [],
+                             'hub_run': browser_preview.HUB_RUN, 'pages': []})
+    reason = await asyncio.to_thread(runtime.unavailable_reason)
+    try:
+        sites = list(runtime.sites())
+    except ValueError:
+        sites = []
+    rows = [{'id': page.id, 'kind': page.kind, 'agent': page.agent[:64], 'title': page.title, 'address': page.address,
+             'address_cut': page.address_cut, 'picture': bool(page.picture), 'number': page.number,
+             'taken_at': page.taken_at, 'seen_generation': page.generation, 'text_chars': len(page.text),
+             'ended': page.ended,
+             **({**_session_state(session), 'hosts': sorted(session.pins.pinned_hosts())[:20]}
+                if (session := runtime.sessions.get(page.id)) is not None else {})}
+            for page in reversed(list(runtime.previews.pages.values()))]
+    return nocache_json({'available': not reason, 'reason': reason, 'sites': sites,
+                         'hub_run': browser_preview.HUB_RUN, 'pages': rows})
+
+
+@router.get('/api/browser/preview/{page_id}/picture', dependencies=[Depends(owner_web_principal)])
+async def browser_preview_picture(page_id: str):
+    page = _page_preview(page_id)
+    if page is None or not page.picture:
+        return nocache_json({'reason': 'browser_page_not_kept'}, status_code=404)
+    return Response(page.picture, media_type='image/jpeg', headers={
+        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'X-Preview-Number': str(page.number)})
+
+
+@router.get('/api/browser/preview/{page_id}/text', dependencies=[Depends(owner_web_principal)])
+async def browser_preview_text(page_id: str, offset: int = Query(0, ge=0, le=browser_preview.MAX_TEXT),
+                               limit: int = Query(8_000, ge=1, le=20_000)):
+    """The words of the page at its last picture, a part at a time. They are the page's own, so untrusted."""
+    page = _page_preview(page_id)
+    if page is None:
+        return nocache_json({'reason': 'browser_page_not_kept'}, status_code=404)
+    part = page.text[offset:offset + limit]
+    end = offset + len(part)
+    return nocache_json({'text': part, 'offset': offset, 'next_offset': end if end < len(page.text) else None,
+                         'chars': len(page.text), 'truncated': page.text_cut, 'number': page.number, 'untrusted': True})
+
+
+@router.delete('/api/browser/preview/{page_id}',
+               dependencies=[Depends(owner_web_principal), Depends(same_origin_write)])
+async def browser_preview_forget(page_id: str, request: Request):
+    """Forget the last picture and words of a page that is closed. An open one is closed first."""
+    if not same_origin(request):
+        return nocache_json({'reason': 'same_origin_required'}, status_code=403)
+    page = _page_preview(page_id)
+    if page is None:
+        return nocache_json({'reason': 'browser_page_not_kept'}, status_code=404)
+    if not page.ended:
+        return nocache_json({'reason': 'browser_page_open'}, status_code=409)
+    _session_runtime().previews.forget(page_id)
+    return nocache_json({'forgotten': True})
+
+
 @router.get('/api/browser/tasks/{task_id}', dependencies=[Depends(owner_web_principal)])
 async def browser_task_status(task_id: int):
     """Show the owner's browser outcome without exposing page text or raw task data."""
+    from agents.core.browser_runtime import OWN_STEP_DETAILS
+
     runtime = _session_runtime()
     if runtime is None or runtime.queue is None or task_id < 1:
         return nocache_json({'found': False}, status_code=404)
@@ -194,10 +290,69 @@ async def browser_task_status(task_id: int):
             if observations or truncated:
                 result['observations'] = observations
                 result['observations_truncated'] = truncated
+        dialog = _project_dialog(outcome.get('dialog'))
+        if dialog is not None:
+            result['dialog'] = dialog
         reason = outcome.get('reason')
         if type(reason) is str and re.fullmatch('[a-z_]{1,64}', reason):
             result['reason'] = reason
+            detail = outcome.get('detail')
+            if reason in {**browser_attached.DETAILS, **OWN_STEP_DETAILS} and type(detail) is str:      # the hub's own words
+                result['detail'] = detail[:600]
+            if reason == 'browser_script_failed' and type(outcome.get('error')) is str:       # the page's words
+                result['error'] = outcome['error'][:300]
+        recording = _project_recording(outcome.get('recording'))
+        if recording is not None:
+            result['recording'] = recording
     return nocache_json(result)
+
+
+def _project_recording(raw) -> dict | None:
+    """The run's video: its name for the routes below, or why there is none."""
+    if type(raw) is not dict:
+        return None
+    file, reason = raw.get('file'), raw.get('reason')
+    if type(file) is str and type(raw.get('bytes')) is int:
+        return {'file': file.rsplit('/', 1)[-1][:64], 'bytes': raw['bytes'],
+                'stopped_early': raw.get('stopped_early') is True}
+    if type(reason) is str and re.fullmatch('[a-z_]{1,64}', reason):
+        return {'reason': reason}
+    return None
+
+
+@router.get('/api/browser/recordings', dependencies=[Depends(owner_web_principal)])
+async def browser_recordings():
+    """The videos kept in the data folder, and whether the next run can be recorded."""
+    rows = await asyncio.to_thread(browser_recording.recordings)
+    reason = await asyncio.to_thread(browser_recording.unavailable_reason)
+    return nocache_json({'available': not reason, 'reason': reason,
+                         'detail': browser_recording.DETAILS.get(reason, ''),
+                         'privacy_note': browser_recording.PRIVACY_NOTE,
+                         'recordings': rows})
+
+
+@router.get('/api/browser/recordings/{name}', dependencies=[Depends(owner_web_principal)])
+async def browser_recording_open(name: str):
+    path = await asyncio.to_thread(browser_recording.find, name)
+    if path is None:
+        return nocache_json({'reason': 'browser_recording_not_found'}, status_code=404)
+    return FileResponse(path, media_type='video/webm', headers={
+        'Content-Disposition': f'inline; filename="{path.name}"',
+        'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store'})
+
+
+@router.delete('/api/browser/recordings/{name}',
+               dependencies=[Depends(owner_web_principal), Depends(same_origin_write)])
+async def browser_recording_delete(name: str, request: Request):
+    if not same_origin(request):
+        return nocache_json({'reason': 'same_origin_required'}, status_code=403)
+    try:
+        deleted = await asyncio.to_thread(browser_recording.delete, name)
+    except OSError:
+        return nocache_json({'reason': 'browser_recording_in_use'}, status_code=409)
+    if not deleted:
+        return nocache_json({'reason': 'browser_recording_not_found'}, status_code=404)
+    return nocache_json({'deleted': True})
 
 
 @router.post('/api/browser/sessions/{session_id}/close', dependencies=[Depends(owner_web_principal)])
@@ -207,6 +362,7 @@ async def browser_session_close(session_id: str):
     if runtime is None or re.fullmatch('[0-9a-f]{32}', session_id) is None:
         return nocache_json({'closed': False, 'reason': 'browser_session_unavailable'}, status_code=404)
     closed = await runtime.close_owner_session(session_id)
+    runtime.previews.forget(session_id)         # the owner closes a page to be rid of it
     return nocache_json({'closed': closed, 'reason': '' if closed else 'browser_session_unavailable'},
                         status_code=200 if closed else 409)
 
@@ -235,6 +391,34 @@ async def browser_session_handoff(session_id: str, body: BrowserHandoffBody, req
     except BrowserPlanRefused as exc:
         return nocache_json({'reason': str(exc)}, status_code=409)
     return nocache_json(result)
+
+
+class BrowserAskBody(_StrictBrowserBody):
+    steps: list[dict] = Field(min_length=1, max_length=20)
+    expected_generation: int = Field(ge=0)
+
+
+@router.post('/api/browser/sessions/{session_id}/steps',
+             dependencies=[Depends(owner_web_principal), Depends(same_origin_write)])
+async def browser_session_ask(session_id: str, body: BrowserAskBody, request: Request):
+    """Ask for steps on a page the owner looks at, whichever agent opened it. This only raises the card of the
+    ``browser_run`` tool: nothing is done before it is accepted. A page that changed since is refused."""
+    from agents.core.app_state import get_orch
+
+    if not same_origin(request):
+        return nocache_json({'reason': 'same_origin_required'}, status_code=403)
+    runtime = _session_runtime()
+    session = runtime.sessions.get(session_id) if runtime is not None else None
+    if session is None or not session.current():
+        return nocache_json({'reason': 'browser_session_unavailable'}, status_code=404)
+    if session.generation != body.expected_generation:
+        return nocache_json({'reason': 'browser_session_changed'}, status_code=409)
+    asked = await get_orch().tool_rpc.handle({'tool': 'browser_run', 'args': {
+        'mode': 'act', 'session_id': session_id, 'steps': body.steps}}, actor=session.agent)
+    if asked.get('reason') == 'approval_required' and type(asked.get('task_id')) is int:
+        return nocache_json({'task_id': asked['task_id']}, status_code=202)
+    return nocache_json({'reason': _bounded_reason(asked.get('reason')) or 'browser_unavailable',
+                         'detail': str(asked.get('detail') or '')[:600]}, status_code=409)
 
 
 BrowserUrl = Annotated[str, Field(max_length=2000, strict=True)]

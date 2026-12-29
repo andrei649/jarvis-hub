@@ -37,6 +37,7 @@ from agents.core.autonomy_coordinator import (  # noqa: E402
     _desktop_run_overrides,
 )
 from agents.core.desktop_drivers import AccessibilityDriver, DriverChoice  # noqa: E402
+from agents.core.desktop_drivers.contract import SYSTEM_ACTIONS  # noqa: E402
 from agents.core.desktop_host import WindowsDesktopDriver  # noqa: E402
 from agents.core.desktop_operator import _DESKTOP_ARG_RULES  # noqa: E402
 from agents.core.environments.targets import (  # noqa: E402
@@ -409,8 +410,8 @@ def test_terminal_run_says_when_no_target_is_registered(monkeypatch):
 
 def test_terminal_run_names_the_registered_targets_sorted_and_bounded(monkeypatch):
     monkeypatch.setenv("JARVIS_TERMINAL_TARGETS", "1")
-    assert _coordinator([_target("zeta"), _target("alpha")])._terminal_run_overrides() == {
-        "properties": {"target": {"enum": ["alpha", "zeta"]}}}
+    assert _coordinator([_target("zeta"), _target("alpha")])._terminal_run_overrides()["properties"]["target"]["enum"] == [
+        "alpha", "zeta"]
     many = _coordinator([_target(f"t{i:03d}") for i in range(70)])._terminal_run_overrides()
     assert many["properties"]["target"]["enum"] == [f"t{i:03d}" for i in range(64)]
 
@@ -421,8 +422,23 @@ def test_terminal_run_offers_only_the_default_targets_it_can_run_on(monkeypatch)
     monkeypatch.setenv("JARVIS_TERMINAL_TARGETS", "1")
     for flag in ("JARVIS_TERMINAL_LOCAL_HOST", "JARVIS_TERMINAL_SSH_HOST"):
         monkeypatch.delenv(flag, raising=False)
-    assert _coordinator(default_targets())._terminal_run_overrides() == {
-        "properties": {"target": {"enum": ["isolated-sandbox"]}}}
+    assert _coordinator(default_targets())._terminal_run_overrides()["properties"]["target"]["enum"] == [
+        "isolated-sandbox"]
+
+
+def test_terminal_run_offers_to_go_on_in_the_background_only_with_a_target_on_this_computer(monkeypatch):
+    """H302: the sandbox refuses a program that keeps running, and so does a target over SSH that is switched off."""
+    monkeypatch.setenv("JARVIS_TERMINAL_TARGETS", "1")
+    fields = ("background_minutes", "ready_port", "ready_path")
+    without = _coordinator([_target("far")])._terminal_run_overrides()["properties"]
+    assert all(without[name]["description"].startswith("Not available: no target on this computer is on") for name in fields)
+    monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_HOST", "1")
+    here = _coordinator([_target("far"), _target("here", backend="local")])._terminal_run_overrides()["properties"]
+    assert set(here) == {"target"} and here["target"]["enum"] == ["far", "here"]
+    monkeypatch.delenv("JARVIS_TERMINAL_LOCAL_HOST")                   # H588: one over SSH takes it too, without a port
+    monkeypatch.setenv("JARVIS_TERMINAL_SSH_HOST", "1")
+    there = _coordinator([_target("far", backend="ssh")])._terminal_run_overrides()["properties"]
+    assert set(there) == {"target", "ready_port", "ready_path"}
 
 
 def test_terminal_run_leaves_out_what_the_policy_plane_denies_without_auditing_it(monkeypatch):
@@ -434,7 +450,7 @@ def test_terminal_run_leaves_out_what_the_policy_plane_denies_without_auditing_i
         _target("ultron-only", allowed_agents=frozenset({"ultron"})),
         _target("read-only", capabilities=frozenset({"terminal.read"}), approval_required=frozenset()),
     ])
-    assert coordinator._terminal_run_overrides() == {"properties": {"target": {"enum": ["anyone", "ok"]}}}
+    assert coordinator._terminal_run_overrides()["properties"]["target"]["enum"] == ["anyone", "ok"]
     assert coordinator._targets.audit.entries == []      # a read, not a decision on the chain
     answer = _coordinator([_target("off", enabled=False)])._terminal_run_overrides()
     assert set(answer) == {"description"} and "every call is refused" in answer["description"]
@@ -492,12 +508,12 @@ def test_desktop_run_on_a_host_with_no_driver_says_why(desktop_host):
 
 
 def test_desktop_run_advertises_what_a_cross_platform_driver_performs(desktop_host):
-    """``launch`` is Windows-only: a macOS or Linux driver answers unsupported_action."""
+    """``launch`` and the system actions are Windows-only: a macOS or Linux driver answers unsupported_action."""
     desktop_host(DriverChoice(True, "linux-x11", driver=AccessibilityDriver()))
     before = json.dumps(_DESKTOP_RUN_SCHEMA, sort_keys=True)
     action = _desktop_run_overrides()["properties"]["steps"]["items"]["properties"]["action"]
     assert action == {"type": "string", "maxLength": 64,
-                      "enum": ["click", "locate", "observe", "read", "screenshot", "type"]}
+                      "enum": sorted(set(_DESKTOP_ARG_RULES) - SYSTEM_ACTIONS - {"launch"})}
     assert json.dumps(_DESKTOP_RUN_SCHEMA, sort_keys=True) == before
     description, schema = advertised_schema("desktop_run", "d", _DESKTOP_RUN_SCHEMA, _desktop_run_overrides)
     assert schema["properties"]["steps"]["items"]["properties"]["action"]["enum"] == action["enum"]

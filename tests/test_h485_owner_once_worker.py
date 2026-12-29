@@ -333,3 +333,34 @@ async def test_enforced_owner_run_consumes_b7_permit_and_records_governed_event(
     finally:
         close_approval_turn(turn, token)
         queue.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", [Verdict.QUEUE, Verdict.DENY])
+async def test_a_command_that_waited_before_the_kernel_was_on_is_put_to_it_at_the_owners_reply(
+        accepted, monkeypatch, verdict):
+    from agents.core.kernel.metrics import KERNEL_METRICS
+
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    monkeypatch.setenv("JARVIS_TASK_MEDIATION", "off")
+    queue, task_id, claim, _offer = accepted
+    asked, ran = [], []
+
+    def kernel(action):
+        asked.append(action.payload["args"]["command"])
+        return Decision(verdict, reason="test decision", tier=3)
+
+    async def executor(task):
+        assert owner_once_dispatch(task.id)
+        ran.append(task.id)
+        return {"status": "ok", "result": {"ok": True}}
+
+    KERNEL_METRICS.reset()
+    worker = AutonomyWorker(queue, executor=executor, kernel=MediationKernelBridge(kernel),
+                            mediation_signer=queue._mediation_signer)
+    await worker._run_owner_once(claim, live_check=lambda: True)
+    allowed = verdict is Verdict.QUEUE
+    assert asked == ["printf hello"] and ran == ([task_id] if allowed else [])
+    assert queue.get(task_id).status == ("done" if allowed else "failed")
+    assert KERNEL_METRICS.snapshot()["ungoverned_actions"] == 0
+    assert queue.verify_owner_once_terminal_result(task_id) is allowed

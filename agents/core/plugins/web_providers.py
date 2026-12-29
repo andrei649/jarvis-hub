@@ -51,6 +51,7 @@ key.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib.util
 import ipaddress
 import json
@@ -96,15 +97,24 @@ DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/"
 
 
 class PolicyBlock(Exception):
-    """A gate refused the request (manifest allowlist, SSRF guard, kernel). Never rescued."""
+    """A gate refused the request (manifest allowlist, SSRF guard, kernel). Never rescued.
+    *detail* is a sentence for whoever asked, when there is one that names nothing private."""
 
     kind = "policy"
+
+    def __init__(self, reason: str = "", detail: str = ""):
+        super().__init__(reason)
+        self.detail = detail
 
 
 class ProviderFailure(Exception):
     """The backend did not answer usefully (network, HTTP status, body). May be rescued."""
 
     kind = "failed"
+
+    def __init__(self, reason: str = "", detail: str = ""):
+        super().__init__(reason)
+        self.detail = detail
 
 
 _DNS_FAILURE_PREFIXES = ("egress blocked: DNS resolution failed", "egress blocked: empty DNS answer")
@@ -170,7 +180,9 @@ class SearchProvider(ABC):
     """One search backend. Subclasses set ``name``/``plugin_id``/``tier`` and implement
     :meth:`configured` and :meth:`search`; :meth:`search` raises :class:`PolicyBlock`
     or :class:`ProviderFailure` (wrap each call in :func:`classified`) and returns rows
-    of ``title`` / ``url`` / ``snippet``. Taint is applied by the plugin, not here."""
+    of ``title`` / ``url`` / ``snippet``, and ``published`` when the backend states a date
+    (as it came: the plugin keeps it only if it is one). Taint is applied by the plugin,
+    not here."""
 
     name: str = ""
     #: The egress identity whose ``PluginHTTPClient`` this provider is handed.
@@ -188,6 +200,9 @@ class SearchProvider(ABC):
     #: key alone never sends a query there; the HUD's Integrations panel names one only
     #: after an audited consent, and a ``.env`` naming is the owner's own explicit choice.
     explicit_only: bool = False
+    #: What makes an answer of this backend another one (its address, for one of the owner's
+    #: own): part of the cache key.
+    version: str = ""
 
     def missing(self) -> str:
         """The package to install when the provider's optional import is absent."""
@@ -219,11 +234,13 @@ class TavilyProvider(SearchProvider):
     async def search(self, client, plugin, query, max_results):
         resp = await classified(client.post(
             TAVILY_URL,
-            json={"api_key": plugin.tavily_api_key, "query": query, "max_results": max_results},
+            json={"api_key": plugin.tavily_api_key, "query": query, "max_results": max_results,
+                  "include_published_date": True},
         ))
         data = _json_body(resp)
         return [
-            {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
+            {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", ""),
+             "published": r.get("published_date")}
             for r in data.get("results", []) or [] if isinstance(r, dict)
         ]
 
@@ -242,7 +259,8 @@ class SearxngProvider(SearchProvider):
         ))
         data = _json_body(resp)
         return [
-            {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
+            {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", ""),
+             "published": r.get("publishedDate")}
             for r in (data.get("results", []) or [])[:max_results] if isinstance(r, dict)
         ]
 
@@ -285,6 +303,88 @@ class DuckDuckGoProvider(SearchProvider):
             # A 202 "anomaly" page parses to nothing: that is a failed answer, not "no hits".
             raise ProviderFailure(f"empty_http_{status}")
         return rows
+
+
+#: The most an own backend's answer may hold, and how long it may take in all.
+OWN_ANSWER_BYTES = 1024 * 1024
+OWN_ANSWER_SECONDS = 30.0
+
+
+class OwnSearchProvider(SearchProvider):
+    """A search backend the owner registered as data (H517): ``GET {url}?q=...&count=...`` answered
+    with ``{"results": [{"title", "url", "snippet", "published"?}]}``. It answers only while the
+    owner has it chosen by name. It dials its own address and follows no redirect."""
+
+    tier = TIER_FREE
+    explicit_only = True
+
+    def __init__(self, row: Any) -> None:
+        from ..media_backend_catalog import PLUGIN
+
+        self.name, self.url, self.plugin_id, self.version = row.name, row.url, PLUGIN, row.url
+
+    def configured(self, plugin: Any) -> bool:
+        return True
+
+    async def search(self, client, plugin, query, max_results):
+        async def ask():
+            async with asyncio.timeout(OWN_ANSWER_SECONDS):
+                async with client.stream(
+                        "GET", self.url, params={"q": query, "count": max_results},
+                        headers={"Accept": "application/json", "Accept-Encoding": "identity"}) as resp:
+                    if resp.status_code != 200:
+                        raise ProviderFailure(f"http_{resp.status_code}")
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        body.extend(chunk)
+                        if len(body) > OWN_ANSWER_BYTES:
+                            raise ProviderFailure("answer_too_large")
+                    return SimpleNamespace(status_code=200, json=lambda: json.loads(body))
+
+        rows = _json_body(await classified(ask())).get("results")
+        if not isinstance(rows, list):
+            raise ProviderFailure("bad_body")
+        return [row for row in map(self._row, rows) if row is not None][:max_results]
+
+    @staticmethod
+    def _row(raw: Any) -> dict | None:
+        """A result with the three texts and a web address, or None: the backend is not Nerva's."""
+        if not isinstance(raw, dict) or not isinstance(raw.get("url"), str):
+            return None
+        if not raw["url"].lower().startswith(("http://", "https://")):
+            return None
+        # Half of a surrogate pair cannot be written as UTF-8, and one such row would fail the whole search.
+        title, url, snippet = (raw[key].encode("utf-8", "replace").decode() if isinstance(raw.get(key), str) else ""
+                               for key in ("title", "url", "snippet"))
+        return {"title": title, "url": url, "snippet": snippet, "published": raw.get("published")}
+
+
+class PortalSearchProvider(SearchProvider):
+    """Search through the tool gateway of the owner's Nous Portal account (H041). It is another road to
+    a search service, not a source of its own, so it is not in the registry: it answers only while the
+    owner has it turned on (``nerva portal tools``) and named as the backend."""
+
+    name = plugin_id = "nous-gateway"
+    tier = TIER_PAID
+    explicit_only = True
+
+    def configured(self, plugin: Any) -> bool:
+        from ..llm import nous_gateway
+
+        return nous_gateway.turned_on(nous_gateway.SEARCH)
+
+    async def search(self, client, plugin, query, max_results):
+        from ..llm import nous_gateway
+
+        try:
+            return await nous_gateway.search(query, max_results)
+        except nous_gateway.GatewayRefused as exc:
+            raise PolicyBlock("portal_refused", str(exc)) from None
+        except nous_gateway.GatewayFailed as exc:
+            raise ProviderFailure("portal_failed", str(exc)) from None
+
+
+PORTAL_PROVIDER = PortalSearchProvider()
 
 
 # ── the registry ─────────────────────────────────────────────────────────────
@@ -339,8 +439,21 @@ def search_providers() -> tuple[str, ...]:
     return tuple(_REGISTRY)
 
 
+def own_search_providers() -> dict[str, SearchProvider]:
+    """The backends the owner registered as data, read now, with exactly their hosts reachable."""
+    from ..media_backend_catalog import PLUGIN, registry
+    from ..plugin_gate import set_dynamic_domains
+
+    own = {row.name: OwnSearchProvider(row) for row in registry().list("web") if row.name not in _REGISTRY}
+    set_dynamic_domains(PLUGIN, [provider.url for provider in own.values()])
+    return own
+
+
 def get_search_provider(name: str) -> SearchProvider | None:
-    return _REGISTRY.get(str(name or ""))
+    key = str(name or "")
+    if key == PORTAL_PROVIDER.name:
+        return PORTAL_PROVIDER
+    return _REGISTRY.get(key) or (own_search_providers().get(key) if key else None)
 
 
 _BUILTINS_LOCKED = False
@@ -540,7 +653,9 @@ class Selection:
     @property
     def key(self) -> str:
         """The cache-key part that changes when the answering backend changes."""
-        return f"{self.backend}|{self.tier}|{self.primary.name if self.primary else ''}"
+        version = getattr(self.primary, "version", "")
+        return (f"{self.backend}|{self.tier}|{self.primary.name if self.primary else ''}"
+                + (f"|{version}" if version else ""))
 
 
 def _configured(provider: SearchProvider, plugin: Any) -> bool:
@@ -599,7 +714,7 @@ def resolve(plugin: Any, *, backend: str | None = None, tier: str | None = None,
         rescuers = (_rescuers(candidates, primary, rescue_on=rescue_on,
                               allow_keyless=allow_keyless_rescue) if allow else ())
         return Selection(backend, tier, primary, rescuers)
-    provider = _REGISTRY.get(backend)
+    provider = get_search_provider(backend)
     if provider is None:
         return Selection(backend, tier, None, reason=REASON_UNKNOWN)
     if not _tier_ok(provider, tier):
@@ -609,8 +724,9 @@ def resolve(plugin: Any, *, backend: str | None = None, tier: str | None = None,
     missing = provider.missing()
     if missing:
         return Selection(backend, tier, None, reason=REASON_PARSER_MISSING, missing=missing)
-    rescuers = (_rescuers(candidates, provider, rescue_on=rescue_on,
-                          allow_keyless=allow_keyless_rescue) if rescue_on is True else ())
+    # The owner agreed that nobody steps in for his Nous Portal account (H041).
+    rescuers = (_rescuers(candidates, provider, rescue_on=rescue_on, allow_keyless=allow_keyless_rescue)
+                if rescue_on is True and provider is not PORTAL_PROVIDER else ())
     return Selection(backend, tier, provider, rescuers)
 
 
@@ -637,7 +753,7 @@ def describe(plugin: Any = None) -> dict:
     interactive = resolve(plugin, allow_keyless_rescue=True, **args)
     rescue = rescue_setting(getattr(plugin, "rescue", None))
     providers = []
-    for p in auto_order():
+    for p in [*auto_order(), PORTAL_PROVIDER, *own_search_providers().values()]:
         providers.append({
             "name": p.name, "plugin_id": p.plugin_id, "tier": p.tier, "keyless": p.keyless,
             "configured": _configured(p, plugin), "eligible": _tier_ok(p, selection.tier),
@@ -714,9 +830,9 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "AUTO", "BACKEND_ENV", "BLOCKED_DOMAINS_ENV", "DuckDuckGoProvider", "PolicyBlock",
-    "ProviderFailure", "RESCUE_ENV", "SearchProvider", "SearxngProvider", "Selection",
+    "PORTAL_PROVIDER", "ProviderFailure", "RESCUE_ENV", "SearchProvider", "SearxngProvider", "Selection",
     "TIER_ENV", "TavilyProvider", "auto_order", "blocked_host", "classified", "describe",
-    "get_search_provider", "main", "register_search_provider", "resolve",
+    "get_search_provider", "main", "own_search_providers", "register_search_provider", "resolve",
     "search_providers", "unregister_search_provider", "unusable_blocked_entries",
 ]
 

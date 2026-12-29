@@ -1,4 +1,4 @@
-"""Owner chat view and failed-channel controls (H083)."""
+"""Owner chat view and failed-channel controls (H083), and what is in force on a channel (H114)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from .security.types import SecurityEvent, SecurityEventType
 
 _MAX_ROWS = 12
 _MAX_NAME = 256
-_USAGE = "Usage: /platform [list|pause <name>|resume <name>]."
+_USAGE = "Usage: /platform [list|show <name>|pause <name>|resume <name>]."
 _AUDIT_UNAVAILABLE = " Audit record unavailable."
 _KNOWN_TARGETS = frozenset({"telegram", "web", "voice"})
 _PAUSE_OUTCOMES = frozenset({
@@ -81,14 +81,73 @@ def _target(manager, raw: str) -> str | None:
     return found[0] if len(found) == 1 else None
 
 
+_FROM = {"topic": "set for this topic", "chat": "set for this chat", "channel": "set for this channel",
+         "session": "chosen in the conversation", "once": "for the next message only", "global": "hub-wide",
+         "derived": "what the channel can do", "policy": "nothing is set", "verbose": "/verbose",
+         "platform": "display.platform_memory_notifications"}
+_WORKING = {"off": "says nothing", "quiet": "says that it still works", "tools": "names its tools",
+            "log": "says that it still works and logs its tools"}
+
+
+def _from(row: dict) -> str:
+    return f"({_FROM.get(row['from'], row['from'])})"
+
+
+def _profile_lines(row: dict) -> list[str]:
+    """What is in force in one place, in words."""
+    persona, skills, shows = row["personality"], row["skills"], row["shows"]
+    name = _label(persona["value"]) if persona["value"] else "none"
+    named = [_label(skill["name"]) + (f", not loaded: {skill['why']}" if skill["why"] else
+                                      f", for {_label(', '.join(skill['agents']))} only" if skill["agents"] else "")
+             for skill in skills["value"]]
+    lines = [f"{row['place']}",
+             f"  personality: {name} {_from(persona)}" + (f", not applied: {persona['problem']}" if persona["problem"] else ""),
+             f"  skills: {'; '.join(named) or 'none'} {_from(skills)}",
+             f"  verbosity: {row['verbosity']['value']} {_from(row['verbosity'])}"]
+    if not shows:
+        lines.append("    only the answer is given here")
+    if "in_place" in shows:
+        lines.append(f"    answer: {'written in place' if shows['in_place']['value'] else 'sent whole'} {_from(shows['in_place'])}")
+        lines.append(f"    a long turn {_WORKING[shows['working']['value']]} {_from(shows['working'])}")
+    if "learning" in shows:
+        said = {"held": "not told here", "off": "not told", "on": "told", "verbose": "told with each fact"}
+        lines.append(f"    what was learned: {said[shows['learning']['value']]} {_from(shows['learning'])}")
+    return lines
+
+
+def _show(ctx, raw: str) -> str:
+    from .channels import profile
+
+    channel = raw.casefold()
+    try:
+        profile.split_place(channel)
+        here = ctx.principal
+        also = (":".join(part for part in (channel, here.chat, here.thread) if part)
+                if here.channel == channel and here.chat and ":" not in channel else None)
+        found = profile.view(ctx.orch, also=also or (channel if ":" in channel else None))
+    except profile.ProfileError as exc:
+        return f"{sanitize_text(str(exc))}. {_USAGE}"
+    rows = [row for row in found["places"] if row["place"] == channel or row["place"].startswith(channel + ":")]
+    # The chat this is asked in is never among those left out.
+    rows.sort(key=lambda row: (row["place"] != channel, row["place"] != also))
+    lines = [f"{found['setting']} is not valid, so nothing of it is in force: {found['problem']}"] if found["problem"] else []
+    for row in rows[:_MAX_ROWS]:
+        lines += _profile_lines(row)
+    if len(rows) > _MAX_ROWS:
+        lines.append(f"+{len(rows) - _MAX_ROWS} more, in Channels")
+    return "\n".join(lines)
+
+
 async def platform_command(ctx) -> str:
     if not ctx.principal.admin:
         return "Only the owner can inspect or control gateway platforms."
+    parts = ctx.args.split()
+    if len(parts) == 2 and parts[0] == "show":
+        return await asyncio.to_thread(_show, ctx, parts[1])
     manager = getattr(ctx.orch, "channel_manager", None)
     if manager is None or not all(callable(getattr(manager, method, None)) for method in (
         "platform_snapshot", "pause_failed", "resume_paused")):
         return "Gateway platform manager unavailable."
-    parts = ctx.args.split()
     if not parts or parts == ["list"]:
         rows = await manager.platform_snapshot()
         lines = [f"Gateway platforms ({len(rows)} loaded):"]

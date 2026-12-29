@@ -181,10 +181,10 @@ _DAMAGED = {
 
 @pytest.mark.parametrize("damage", sorted(_DAMAGED))
 def test_without_a_live_kill_switch_a_damaged_or_unreadable_file_refuses_the_restart(stops, damage):
-    """The kill switch's own loader reads a file it cannot read or parse as no halt at all.
-    The owner's restart reads the file itself: only a missing file is no halt."""
+    """The owner's restart reads the file itself, by the rule of the kill switch's own loader:
+    only a missing file is no halt."""
     _DAMAGED[damage](stops.persisted)
-    assert KillSwitch(path=stops.persisted).is_halted() is False    # what the loader alone makes of it
+    assert KillSwitch(path=stops.persisted).is_halted() is True
     assert hub_update.restart_halt() == "kill_switch_engaged"
     assert hub_update.restart() == (None, "kill_switch_engaged")
     assert hub_update._ACTIONS == {}

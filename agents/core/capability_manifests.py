@@ -247,13 +247,15 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
     ),
     "mcp.mutating": _action(
         "mcp.mutating",
-        "Invoke an identity-checked mutating MCP route tool.",
+        "Make a change through MCP: a connected server's tool after its approval card, or a hub "
+        "route for an identified MCP client.",
         required=("tool", "args"),
         supports=("tool-rpc", "mutate"),
         rollback=RollbackContract(
             mode="implementation_specific",
             description="Use the adapter rollback declared by the route specification.",
-            limitations="Unavailable when the adapter declares no compensating operation.",
+            limitations=("Unavailable when the adapter declares no compensating operation, and for a "
+                         "connected server, whose own effects Nerva cannot undo."),
         ),
         implementation="agents.core.mcp.route_tools:MutatingRouteTool.call",
     ),
@@ -298,6 +300,32 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
             limitations="A wakeup already running finishes; what its tools did has their own rollback.",
         ),
         implementation="agents.core.session_loops:run_tick",
+    ),
+    "session.board_wake": _action(
+        "session.board_wake",
+        "Start one local turn in the conversation that asked to be woken when a board card ends or stops.",
+        required=("session_id", "tick"),
+        risk="reversible",
+        supports=("kanban",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="End the subscription (/kanban notify-unsubscribe) or engage the emergency stop.",
+            limitations="A turn already running finishes; what its tools did has their own rollback.",
+        ),
+        implementation="agents.core.kanban.chats:scan",
+    ),
+    "room.discussion_turn": _action(
+        "room.discussion_turn",
+        "Give an agent of a room its local turn in a discussion the owner started there.",
+        required=("session_id", "tick"),
+        risk="reversible",
+        supports=("rooms",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="Stop the discussion (Stop in the room, nerva rooms stop) or engage the emergency stop.",
+            limitations="What the tools of a turn already did has their own rollback.",
+        ),
+        implementation="agents.core.room_discussion:scan",
     ),
     "repo.sync": _action(
         "repo.sync",
@@ -350,6 +378,51 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
                         "nothing in the roster is ever deleted.",
         ),
         implementation="agents.core.routers.agents_api:_roster_change",
+    ),
+    # H372 — a provider's key pool. A removed key's value is gone from the hub, so only the
+    # owner, who holds the key, can put it back.
+    "admin.provider_key_pool": _action(
+        "admin.provider_key_pool",
+        "Add, remove, reset or reorder the API keys the hub uses for a model provider.",
+        required=("op", "target"),
+        supports=("add", "remove", "logout", "reset", "strategy"),
+        rollback=RollbackContract(
+            mode="compensate",
+            description="Remove an added key, add a removed key again, or choose the previous strategy.",
+            limitations="The hub keeps no copy of a removed key: the owner has to supply it again.",
+        ),
+        implementation="agents.core.routers.key_pools:_change",
+    ),
+    # H190 — maintenance the owner starts by hand. What can be undone differs by operation:
+    # the Command Center says it for each one before the press.
+    "admin.maintenance": _action(
+        "admin.maintenance",
+        "Close the open conversations, forget the owner's content, reset the long-term memory or "
+        "rebuild the code index.",
+        required=("op",),
+        risk="irreversible_or_money",
+        supports=("memory_clear", "forget", "memory_reset", "code_reindex"),
+        rollback=RollbackContract(
+            mode="implementation_specific",
+            description="A forget keeps one copy of the data beside the data folder, made before it "
+                        "erases anything. A rebuilt index is rebuilt again.",
+            limitations="A memory reset and what closing the conversations drops do not come back.",
+        ),
+        implementation="agents.core.routers._maintenance:refused_by_kernel",
+    ),
+    # H219 — where approved commands run. The choice is a setting, so the one before is set again.
+    "admin.execution_target": _action(
+        "admin.execution_target",
+        "Choose the execution target of terminal commands, switch one off or on, set its limits, or end its container session.",
+        required=("op", "target"),
+        supports=("choose", "switch", "limits", "end_session"),
+        rollback=RollbackContract(
+            mode="compensate",
+            description="Choose the target from before, switch it the other way, or set the limits from before.",
+            limitations="A command that ran on another target meanwhile is not undone, and the files of a session do not come "
+                        "back once they were removed with it.",
+        ),
+        implementation="agents.core.routers.environments:_change",
     ),
     "memory.forget": _action(
         "memory.forget",
@@ -650,7 +723,7 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
     ),
     "report.export": _action(
         "report.export",
-        "Write the redacted day report to the owner's reports directory as JSON or HTML.",
+        "Write the redacted day report, or a conversation saved with /save, to the owner's reports directory as JSON or HTML.",
         required=("date", "format", "path"),
         risk="sensitive",
         supports=("json", "html"),
@@ -815,6 +888,238 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.autonomy_coordinator:ack_learning_proposal",
     ),
+    **{
+        _kind: _action(
+            _kind,
+            f"Record {_notice} for the owner. Running it does nothing else.",
+            risk="read_only",
+            supports=("record",),
+            rollback=RollbackContract(
+                mode="none",
+                description="A notice changes nothing but its own row, so there is nothing to roll back.",
+            ),
+            implementation="agents.core.autonomy_coordinator:record_notice",
+        )
+        for _kind, _notice in (
+            ("monitor.alert", "a health or personal event alert"),
+            ("monitor.recovery", "that an alerted condition cleared"),
+            ("monitor.log_spike", "a burst of errors or a new error code in the log"),
+            ("monitor.log_trend", "the hourly log trend"),
+            ("monitor.log_daily", "the daily log digest"),
+            ("tech_scout.finding", "a web result found by the technology scout"),
+        )
+    },
+    "ambient.decision": _action(
+        "ambient.decision",
+        "Show the owner what an ambient monitor noticed. Running it does nothing else.",
+        risk="read_only",
+        supports=("record",),
+        rollback=RollbackContract(
+            mode="none",
+            description="The card changes nothing but its own row, so there is nothing to roll back.",
+        ),
+        implementation="agents.core.ambient.execution:register_ambient_refusal_handlers",
+    ),
+    "ambient.action": _action(
+        "ambient.action",
+        "Run the action the owner bound to an ambient monitor. The hub refuses it while none is bound.",
+        rollback=RollbackContract(
+            mode="none",
+            description="The hub binds no silent action, so an accepted row is refused and nothing changes.",
+        ),
+        implementation="agents.core.ambient.execution:register_ambient_refusal_handlers",
+    ),
+    "create_task": _action(
+        "create_task",
+        "Create one task from a meeting's action item in Todoist or Notion, after a person accepts.",
+        required=("system", "text"),
+        supports=("create",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="Reject the card to create nothing.",
+            limitations="A task already created is deleted by hand in Todoist or Notion.",
+        ),
+        implementation="agents.core.writeback:WriteBackBroker.execute",
+    ),
+    **{
+        _kind: _action(
+            _kind,
+            f"Ask for one cloud {_kind.partition('.')[2]}. No provider makes one from this card yet, "
+            "so an accepted card generates and pays nothing.",
+            required=("kind", "prompt"),
+            supports=("propose",),
+            rollback=RollbackContract(
+                mode="none",
+                description="An accepted card is refused with the reason, so there is nothing to roll back.",
+            ),
+            implementation="agents.core.media_gen:refuse_without_a_maker",
+        )
+        for _kind in ("media.image", "media.thumbnail")
+    },
+    "media.video": _action(
+        "media.video",
+        "Join the pictures and clips of a storyboard into one video on this computer. A card that asks a "
+        "cloud provider for a video is refused: no provider makes one from it, and nothing is paid.",
+        supports=("propose", "render"),
+        rollback=RollbackContract(
+            mode="none",
+            description="The video is a new local file beside its pictures and clips; none of them is changed.",
+        ),
+        implementation="agents.core.creative.render_job:RenderJobs.run",
+    ),
+    "a2a.task": _action(
+        "a2a.task",
+        "Let an agent of this hub answer a task that another agent sent, as a guest from outside.",
+        required=("inbox_id", "peer_id", "text"),
+        supports=("a2a",),
+        rollback=RollbackContract(
+            mode="none",
+            description="Stop the answer while it is written, or suspend the peer.",
+            limitations="An answer that the peer has fetched cannot be taken back.",
+        ),
+        implementation="agents.core.a2a_tasks:A2ATasks.execute",
+    ),
+    "roompeer.invite": _action(
+        "roompeer.invite",
+        "Let one member on another machine be invited into a room, with the listed tools.",
+        required=("invite_id", "room_id", "member_id", "policy", "target_url", "terms"),
+        supports=("invite",),
+        rollback=RollbackContract(
+            mode="revoke",
+            description="Revoke the member; its waiting cards are withdrawn.",
+            limitations="Calls that already ran keep their effects.",
+        ),
+        implementation="agents.core.room_peers:RoomPeerService.approve_invitation",
+    ),
+    "roompeer.confirm": _action(
+        "roompeer.confirm",
+        "Activate a room member after a person compared the fingerprint of its machine's key.",
+        required=("membership_id", "key_fingerprint"),
+        supports=("confirm",),
+        rollback=RollbackContract(
+            mode="revoke",
+            description="Revoke the member; its waiting cards are withdrawn.",
+            limitations="Calls that already ran keep their effects.",
+        ),
+        implementation="agents.core.room_peers:RoomPeerService.confirm_member",
+    ),
+    "roompeer.call": _action(
+        "roompeer.call",
+        "Run one tool for a room member on another machine, with that member's arguments.",
+        required=("membership_id", "tool", "args", "pd"),
+        supports=("tool-rpc",),
+        rollback=RollbackContract(
+            mode="implementation_specific",
+            description="Use the rollback declared by the selected tool.",
+            limitations="The action is not reversible when the tool declares no rollback.",
+        ),
+        implementation="agents.core.room_peers:RoomPeerService.execute",
+    ),
+    # DRA-59 — the owner's own requests that cannot be undone (``autonomy/irreversible.py``).
+    **{
+        _kind: CapabilityManifest(
+            id=f"action:{_kind}",
+            description=_what,
+            inputs={"type": "object", "required": [*_required, "preview"], "additionalProperties": True},
+            risk="irreversible_or_money",
+            requires=("action-kernel", "human-approval", "recorded-request"),
+            supports=(_verb,),
+            verification=action_verification_ref(_kind),
+            rollback=RollbackContract(mode=_mode, description=_undo),
+            confidence=0.0,
+            implementation=_apply,
+            action_kind=_kind,
+        )
+        for _kind, _verb, _apply, _required, _mode, _undo, _what in (
+            ("backup.restore", "restore", "agents.core.backup:apply_approved",
+             ("name", "bytes", "mtime", "sha256", "replace_credentials"), "restore",
+             "A rollback snapshot of the current state is taken first; restoring it needs a card of its own.",
+             "Stage one recorded backup over the live data after a person accepts; a hub restart applies it."),
+            ("extensions.install", "install", "agents.core.extensions.submission:apply_approved",
+             ("proposal_id", "package_hash", "receipt_hash", "source_sha256"), "revoke",
+             "An installed extension runs only with the owner's separate consent, which can be revoked.",
+             "Install one verified extension package after a person accepts it."),
+            ("extensions.source_add", "register", "agents.core.extensions.catalog:apply_approved",
+             ("source", "url", "commit", "index_sha256"), "revoke",
+             "Remove the source. Extensions already installed from it stay.",
+             "List the extensions of one repository at one commit after a person accepts."),
+            ("files.delete", "delete", "agents.core.file_browser:apply_approved",
+             ("op", "root_id", "root_path", "path", "target"), "none",
+             "Decline the card to keep the file. A completed delete has no undo.",
+             "Delete one unchanged file, link or empty folder from an approved folder after a person accepts."),
+            ("files.move", "move", "agents.core.file_browser:apply_approved",
+             ("op", "root_id", "root_path", "path", "source", "dest_root_id", "dest_root_path", "dest_path",
+              "new_name"), "compensate",
+             "Move it back; that needs a card of its own. A replaced file is in the trash until it is emptied.",
+             "Move one unchanged file or folder to another approved folder after a person accepts."),
+            ("files.rename", "rename", "agents.core.file_browser:apply_approved",
+             ("op", "root_id", "root_path", "path", "new_name", "target"), "compensate",
+             "Rename it back; that needs a card of its own.",
+             "Rename one unchanged file or folder in its approved folder after a person accepts."),
+            ("files.trash", "trash", "agents.core.file_browser:apply_approved",
+             ("op", "root_id", "root_path", "path", "source"), "restore",
+             "Put it back from the trash of the computer, until the trash is emptied.",
+             "Move one unchanged file or folder to the trash of the computer after a person accepts."),
+            ("hooks.define", "register", "agents.core.hooks.store:apply_approved",
+             ("hook_id", "event", "argv", "files"), "disable",
+             "Turn the hook off or remove it. What its past runs did is not undone.",
+             "Activate one owner hook with its exact command and files after a person accepts."),
+            ("hub.update_channel", "register", "agents.core.hub_update_apply:apply_approved",
+             ("remote", "branch"), "compensate",
+             "Choose the earlier branch again; that needs a card of its own.",
+             "Set which branch hub updates come from, after a person accepts. It changes no code by itself."),
+            ("hub.update_rollback", "rollback", "agents.core.hub_update_apply:apply_approved",
+             ("from", "to", "backup", "restore_data"), "none",
+             "Update again to return to the newer code. Data written since the update is not kept "
+             "when the card restores the earlier backup.",
+             "Move the hub back to the commit before its last verified update after a person accepts."),
+            ("hub.update_trust", "register", "agents.core.hub_update_apply:apply_approved",
+             ("trust", "trust_sha256"), "compensate",
+             "Pin the earlier trust again; that needs a card of its own.",
+             "Set which signing keys, or which one commit, a hub update may apply, after a person accepts."),
+            ("lsp.install", "install", "agents.core.codeintel.lsp.install:apply_approved",
+             ("server", "packages", "registry", "target", "commands"), "disable",
+             "Turn the language server off. The downloaded packages stay in the tools folder.",
+             "Install one language server at its pinned versions after a person accepts."),
+            ("session.purge", "delete", "agents.core.session_prune:apply_approved",
+             ("set_id", "copies", "copies_sha256"), "none",
+             "Decline the card to keep the copies. After they are erased the chats cannot come back.",
+             "Erase the kept copies of one delete of chats after a person accepts."),
+            ("settings.retention", "update", "agents.core.retention:apply_approved",
+             ("values", "before"), "none",
+             "Longer retention can be set again, but data a sweep has deleted does not come back.",
+             "Let retention delete deeper, as far as the card shows, after a person accepts."),
+            ("skills.publish", "publish", "agents.core.skills.remote_publish:apply_approved",
+             ("publication", "action", "repo", "base", "target"), "compensate",
+             "Take the publication back: close its pull request, or open one that restores the earlier "
+             "folder. Each needs a card of its own. Who has read the files keeps them.",
+             "Open or close one pull request with an approved skill package after a person accepts."),
+            ("skills.publish_target", "register", "agents.core.skills.publish_targets:apply_target",
+             ("target_id", "repo", "base", "path", "key_name"), "revoke",
+             "Remove the target. Pull requests already opened there stay.",
+             "Allow skills to be published to one GitHub repository after a person accepts."),
+            ("skills.tap_add", "register", "agents.core.skills.taps:apply_approved",
+             ("tap_id", "source_url", "trust"), "revoke",
+             "Remove the source. Skills already installed from it stay.",
+             "Trust one skill source (a repository at a commit, or a website or registry at the sha256 of what it "
+             "served) after a person accepts."),
+            ("system.uninstall", "delete", "agents.core.uninstall_app:apply_approved",
+             ("mode", "target", "removes", "list_id"), "none",
+             "Decline the card to keep Nerva. Afterwards it can only be installed again; erased data comes back "
+             "from the encrypted safety copy made first.",
+             "Remove the desktop app, or the installed program with or without the data, exactly as listed, "
+             "after a person accepts."),
+            ("ui_plugins.install", "install", "agents.core.ui_plugins.store:apply_approved",
+             ("plugin", "version", "package_sha256", "source", "reads", "actions", "replaces_sha256"), "revoke",
+             "Turn the plugin off or remove it with its files, at once.",
+             "Install the reviewed files of one UI plugin, shown in a sealed frame, after a person accepts."),
+            ("git.action", "git", "agents.core.git_actions:apply_approved",
+             ("action", "repo", "digest", "receipt"), "restore",
+             "Each action leaves a receipt whose undo restores the files, the branch or the remote's branch, or closes the "
+             "pull request, while nothing moved since.",
+             "Discard changes, commit, push or open a pull request exactly as shown, after a person accepts."),
+        )
+    },
     "restart_service": _action(
         "restart_service",
         "Run a governed RemediationRunner service restart for an allowlisted local service.",

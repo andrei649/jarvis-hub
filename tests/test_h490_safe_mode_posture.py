@@ -160,7 +160,7 @@ def test_in_safe_mode_each_loosening_setting_is_put_back(monkeypatch):
     assert out["llm.guest_tools"] == ["echo"]
     assert out["llm.cloud_fallback"] == "on-demand"
     assert out["product.posture"] == "off"
-    assert "learning.auto_promote" not in out
+    assert out["learning.auto_promote"] is False
     # H484: an override that is not a mode reads as ask, which asks more: it is kept.
     assert out["autonomy.agent_modes"] == {"jarvis": "ask"}
     assert out["llm.temperature"] == 1.3                                 # not a loosening key
@@ -185,17 +185,32 @@ def test_nothing_moved_is_not_reported(monkeypatch):
 #: messages or spend; a knob read only by a layer safe mode switches off; or one whose
 #: shipped default is already the loosest value.
 _NUMBERS_NOT_FORCED = {
+    # H608: a sub-agent's own dollar cap; the shipped 0 (only the daily limit) is the loosest value.
+    "autonomy.subagent_max_cost_usd",
     # the tool loop and the pre-turn recall are off in safe mode
     "llm.tool_loop_max_iterations", "llm.tool_loop_context_tokens", "llm.tool_loop_per_tool_cap",
     "llm.tool_loop_web_search_cap", "llm.tool_loop_subagent_spawn_cap",
     # G8: how many MCP schemas the tool loop sends directly (a context size, not authority)
     "llm.tool_search_threshold_pct", "llm.tool_search_max_tokens",
+    # ... how long a tool answer or an idle code session is kept, and the window its size is measured against
+    "llm.tool_result_context_window", "llm.tool_result_retention_seconds", "llm.tool_result_max_files",
+    "llm.execute_code_max_kernels", "llm.execute_code_idle_ttl",
+    # how long a question to the owner waits for the answer; no answer approves nothing
+    "agents.clarify_timeout_seconds",
+    # when the owner's desk counts as unreported, how often findings are looked for (each waits for a yes), how
+    # often company mode (off in safe mode) looks at its goals, and the port of a server the owner started
+    "autonomy.presence_ttl", "autonomy.learning_loop_interval_hours", "autonomy.company_tick_seconds",
+    "voice.wyoming_port",
+    # how often the conversations are saved, and what the nightly report counts as fading
+    "memory.checkpoint_every", "memory.decay_candidate_threshold",
     "memory.recall_top_k", "memory.recall_timeout_s",
     # the shipped default is already the loosest value (0 = no cap)
-    "llm.daily_cost_cap_usd",
+    "llm.daily_cost_cap_usd", "llm.turn_cost_cap_usd",
     # sizes, routing thresholds and timeouts of a model call
-    "llm.max_tokens", "llm.deep_max_tokens", "llm.ollama_num_ctx", "llm.hybrid_local_max",
+    "llm.max_tokens", "llm.deep_max_tokens", "llm.ollama_num_ctx", "llm.min_context_tokens", "llm.hybrid_local_max",
     "llm.hybrid_flash_max", "agents.agent_timeout_seconds", "agents.reasoning_timeout_seconds",
+    # how long a reply goes on after its page is gone: the page's own Stop still ends it
+    "channels.web_detached_seconds",
     # the conversation's own history, its compression and the owner's backups
     "memory.max_turns", "memory.auto_archive_days", "memory.context_window",
     "memory.compression_max_tokens", "memory.compression_keep_first",
@@ -218,6 +233,11 @@ _NUMBERS_NOT_FORCED = {
     # send in safe mode because outbound sends are disabled there.
     "sessions.idle_minutes", "sessions.daily_hour", "sessions.store_max_age_days",
     "sessions.stall_seconds",
+    # H061: two bounds on running turns, each read back into its range; neither is a permission.
+    "sessions.max_concurrent_sessions", "sessions.stale_turn_seconds",
+    # H065: when an unanswered request expires. An expired one does not run and can no longer
+    # be approved; 0 or an unreadable value lets it wait, so no value approves anything.
+    "autonomy.approval_expiry_minutes",
     # the size and cadence of one review (how many a day is forced)
     "learning.review_max_tokens", "learning.review_every_n", "learning.review_idle_gap_s",
     "learning.review_max_facts",
@@ -239,6 +259,8 @@ _NUMBERS_NOT_FORCED = {
     "autonomy.night_start", "autonomy.night_end", "autonomy.calendar_lead_time",
     "autonomy.tech_scout_interval_hours", "ambient.generation", "ambient.quiet_hours_start",
     "ambient.quiet_hours_end",
+    # when the board says that a card waits, is late or goes round in circles; it starts and moves none
+    "llm.kanban_diag_blocked_hours", "llm.kanban_diag_ready_minutes", "llm.kanban_diag_block_cycles",
     # the owner's own alert thresholds
     "autonomy.finance_min_ron", "autonomy.finance_min_eur", "autonomy.health_min_sleep",
     "autonomy.health_min_hrv",
@@ -254,6 +276,11 @@ _NUMBERS_NOT_FORCED = {
     # (agents/core/openai_api/policy.py:enabled), so no cap can widen anything there.
     "openai_api.rate_limit_per_min", "openai_api.max_concurrent", "openai_api.max_request_kb",
     "openai_api.max_input_chars",
+    # H282: the export itself is forced off (observability.trace_export_enabled), so its share and its
+    # length send nothing. The pause that ends a spoken sentence is timing only.
+    "observability.trace_export_sample_rate", "observability.trace_export_max_chars", "voice.silence_ms",
+    # how much of a reply that is being spoken anyway is read aloud (200..20000); it grants nothing
+    "voice.spoken_reply_max_chars",
 }
 
 
@@ -265,8 +292,14 @@ def test_every_seeded_number_is_forced_or_reviewed():
 
 
 #: Raw reads of a forced key that are reviewed: what the selected product posture
-#: forces, listed beside a settings reset, reads the stored choice on purpose.
-_REVIEWED_RAW_READS = {("agents/core/settings_db.py", "product.posture")}
+#: forces, listed beside a settings reset, reads the stored choice on purpose. So does a
+#: shared profile, which is what the owner chose and not what safe mode runs today, and the
+#: words that tell whether the owner or safe mode holds the cloud off.
+_REVIEWED_RAW_READS = {
+    ("agents/core/settings_db.py", "product.posture"), ("agents/core/llm/selection_proof.py", "llm.cloud_fallback"),
+    *(("agents/core/profile_bundle.py", key) for key in (
+        "product.posture", "ambient.enabled", "acquisition.enabled", "learning.review_daily_budget",
+        "oracle.watch_enabled", "plugins.stark_ga4_enabled"))}
 
 
 _SCOPES = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)
@@ -406,7 +439,7 @@ def test_the_runtime_settings_are_overridden_in_safe_mode(monkeypatch):
 
     settings_db.put_category("llm", {"tool_loop_enabled": True, "cloud_fallback": "always"})
     settings_db.put_category("product", {"posture": "design_partner"})
-    fake = SimpleNamespace()
+    fake = SimpleNamespace(_runtime_settings={})
     Orchestrator.load_runtime_settings(fake)
     assert fake._runtime_settings["llm.tool_loop_enabled"] is True
     _on(monkeypatch)
@@ -424,7 +457,7 @@ def test_no_plugin_is_built_in_safe_mode(monkeypatch):
 
     loads = []
     monkeypatch.setattr(env_provenance, "load_hub_env", lambda: loads.append(1))
-    fake = SimpleNamespace(plugin_manager=MagicMock())
+    fake = SimpleNamespace(plugin_manager=MagicMock(), _runtime_settings={"llm.tool_loop_enabled": True})
     Orchestrator._build_plugins(fake)
     fake.plugin_manager.build.assert_called_once_with(fake)
     assert loads == [] and safe_mode.status()["skipped"] == []

@@ -44,7 +44,8 @@ async def test_micro_view_absorbs_one_old_exchange_per_completed_turn(tmp_path, 
         "answer 1", append_receipt=_receipt(original, clock, 4))
     first = cp.load_micro_view("s")
     assert first["covered_count"] == 2
-    assert "ask 0" in first["summary"]
+    assert "answer 0" in first["summary"]
+    assert "ask 0" not in first["summary"]      # the prompt takes it from the saved conversation
     assert persistence.read_snapshot_for_rewind("s")[0]["turns"] == original
 
     more = _turns(3)
@@ -236,7 +237,8 @@ async def test_next_prompt_reads_only_accepted_micro_view(tmp_path, monkeypatch)
     }.get(key, default)
     rendered = await orch._history_for_prompt(10)
     assert "old exchange summary" in rendered
-    assert "ask 0" not in rendered
+    assert "answer 0" not in rendered           # the old reply is folded into the summary
+    assert "[user]: ask 0\n" in rendered        # the user's own words are not
     assert "ask 2" in rendered
     cp.close()
 
@@ -390,4 +392,43 @@ async def test_micro_view_is_not_committed_once_the_session_reaches_max_turns(tm
     # exchange 4 the session holds 8 turns and nothing is committed any more.
     assert committed == [False, True, True, False, False, False]
     assert loaded_at_prompt[2:4] == [True, True]
+    cp.close()
+
+
+async def test_a_failing_summarizer_is_asked_once_and_the_last_text_it_wrote_stays(tmp_path, monkeypatch):
+    """D43 on the rolling view: the digest is added to the good summary, never put in its place,
+    also when the view has grown past its threshold and is rebuilt."""
+    monkeypatch.setattr(persistence, "_memory_dir", lambda: tmp_path / "memory")
+    cp = CheckpointManager(str(tmp_path / "clock.db"))
+    cp.initialize()
+    cp.create_session_record("s")
+    clock = cp.clock_snapshot("s")
+    orch = Orchestrator.__new__(Orchestrator)
+    orch.session_id = "s"
+    orch.checkpoints = cp
+    orch.memory = SimpleNamespace(conversation=SimpleNamespace(persist=True))
+    orch.get_setting = lambda key, default=None: {
+        "memory.context_compression": True,
+        "memory.compression_micro_compact": True,
+        "memory.compression_summarizer": True,
+        "memory.compression_micro_defrag_threshold_tokens": 30,
+    }.get(key, default)
+    asked = []
+
+    async def summarize(prompt):
+        asked.append(prompt)
+        if len(asked) > 1:
+            raise RuntimeError("HTTP 503")
+        return "GOOD model summary"
+
+    orch._compression_summarizer = lambda: summarize
+    for exchanges in range(2, 8):
+        rows = _turns(exchanges)
+        persistence.save_memory("s", rows, instance_id=clock.instance_id,
+                                revision=2 * exchanges, checkpoint_mgr=cp)
+        assert await orch._maybe_micro_compact(
+            f"answer {exchanges - 1}", append_receipt=_receipt(rows, clock, 2 * exchanges))
+        assert "GOOD model summary" in cp.load_micro_view("s")["summary"]
+    assert len(asked) == 2, "after a failure the conversation waits before it asks again"
+    assert "[summary of earlier conversation]" in cp.load_micro_view("s")["summary"], "it was rebuilt meanwhile"
     cp.close()

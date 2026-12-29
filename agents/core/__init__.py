@@ -8,3 +8,17 @@
 from .env_alias import normalize_process_env as _normalize_process_env
 
 _normalize_process_env()
+
+# H272: a configuration value may name a stored secret, ``{{secret:NAME}}``. Installed here so
+# every reader (env_config's getters) can resolve one from the first read on; the code that
+# opens the store is imported when a value first holds a reference.
+from . import env_config as _env_config  # noqa: E402
+
+
+def _resolve_stored_secret(name: str, value: str) -> str | None:
+    from .secret_refs import resolve_env
+
+    return resolve_env(name, value)
+
+
+_env_config.install_secret_resolver(_resolve_stored_secret)

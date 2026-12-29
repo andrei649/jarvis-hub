@@ -44,7 +44,7 @@ from agents.core.autonomy.worker import AutonomyWorker
 from agents.core.autonomy_coordinator import AutonomyCoordinator
 from agents.core.channels import voice_mode
 from agents.core.channels.group_policy import GroupPolicy
-from agents.core.channels.spoken_reply import Audio
+from agents.core.channels.spoken_reply import Audio, Reading
 from agents.core.channels.telegram import TelegramChannel, _is_instant
 
 BOT = 999
@@ -412,14 +412,14 @@ def _speaking(channel, mode):
     spoken = []
     channel._voice_modes = SimpleNamespace(get=lambda _channel, _chat: mode)
 
-    async def speak(chat_id, text):
+    async def speak(chat_id, text, recording):
         spoken.append(text)
-        return Audio(True, data=b"ogg", mime="audio/ogg")
+        return Reading((Audio(True, data=b"ogg", mime="audio/ogg"),))
 
-    async def send_voice(chat_id, audio):
-        return True
+    async def send_speech(chat_id, speech):
+        return 1, 1
 
-    channel._speak, channel._send_voice = speak, send_voice
+    channel._speak, channel._send_speech = speak, send_speech
     return spoken
 
 

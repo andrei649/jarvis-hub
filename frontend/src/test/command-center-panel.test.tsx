@@ -251,7 +251,9 @@ describe('CommandCenterPanel — one screen: install health + model + first acti
     await waitFor(() => expect(screen.getByText(/hit an error/)).toBeTruthy());  // shows the failure
     const posts = fn.mock.calls.filter((c) => c[1] && c[1].method === 'POST').map((c) => String(c[0]));
     expect(posts.some((u) => u.includes('/chat'))).toBe(true);                    // the hello was attempted
-    expect(posts.some((u) => u.includes('/api/onboarding/funnel'))).toBe(false);  // but NOT recorded complete
+    const events = fn.mock.calls.filter((c) => String(c[0]).includes('/api/onboarding/funnel'))
+      .map((c) => JSON.parse(c[1].body).event);
+    expect(events).toEqual(['start']);                                            // but NOT recorded complete
   });
 
   it('cold start renders honestly (starting, no model, actions held)', async () => {
@@ -271,5 +273,115 @@ describe('CommandCenterPanel — one screen: install health + model + first acti
     await waitFor(() => expect(screen.getByText(/○ starting/)).toBeTruthy());
     expect(screen.queryByText('run')).toBeNull();
     expect(screen.getAllByText(/still starting/).length).toBeGreaterThan(0);
+  });
+
+  it('leads to the Channels page, where the bot is set up (H118)', async () => {
+    const bot = { key: 'connect_telegram', title: 'Talk to Nerva from your phone (Telegram)', kind: 'page', path: '/v2/console/channels-config',
+      ready: false, reason: 'no bot yet: set one up in Channels' };
+    mockFetch({ '/api/onboarding/command-center': { ...WARM, first_actions: [...WARM.first_actions, bot] } });
+    const aside = vi.fn();
+    render(<CommandCenterPanel onOpenStep={aside} />);
+    const link = await screen.findByRole('link', { name: 'open Channels' });
+    expect(screen.getByText('no bot yet: set one up in Channels')).toBeTruthy();
+    expect(link.getAttribute('href')).toMatch(/\/v2\/console\/channels-config$/);
+    fireEvent.click(link);
+    expect(aside).toHaveBeenCalled();
+    expect(window.location.pathname).toMatch(/\/v2\/console\/channels-config$/);
+    window.history.replaceState(null, '', '/');
+  });
+});
+
+describe('the first yes (GAP-0) — one harmless action, both answers, then the result', () => {
+  const ENTRY = { key: 'first_yes', title: 'Say yes to one harmless action', kind: 'decision', path: '/api/onboarding/first-yes',
+    admin: true, ready: true, reason: null, state: 'offered' };
+  const NOTHING = { state: 'unavailable', blocked: null, offer: null, job: null, run: null, running: false, audit: null, activation: null };
+  const OFFERED = { ...NOTHING, state: 'offered',
+    offer: { name: 'Morning brief', schedule_text: 'every day at 7:00', timezone: 'Europe/Bucharest', revision: 'rev-shown' } };
+  const JOB = { id: 'abc', name: 'Morning brief', schedule_text: 'every day at 7:00', timezone: 'Europe/Bucharest', paused_reason: null };
+  const DONE = { ...NOTHING, state: 'accepted', job: JOB,
+    run: { id: 1, status: 'ok', at: '2026-12-25T08:00:00+00:00', text: 'Morning brief: nothing waits for you.', cut: false },
+    audit: { seq: 3, action: 'job.suggestion.accepted', at: null, verified: true, reason: null },
+    activation: { activated: true, seconds: 545, inferred_start: false } };
+
+  /** A hub that holds one answer: `after` is what it says once it was answered. */
+  function hub(after, { first = OFFERED, refuse = null } = {}) {
+    let view = first;
+    const posts = [];
+    global.fetch = vi.fn().mockImplementation((url, opts) => {
+      const reply = (body, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body) });
+      if (String(url).includes('/api/onboarding/command-center')) return reply({ ...WARM, first_actions: [ENTRY, ...WARM.first_actions] });
+      if (!String(url).includes('/api/onboarding/first-yes')) return reply({});
+      if (opts?.method === 'POST') {
+        posts.push(JSON.parse(opts.body));
+        if (refuse) return reply({ error: refuse }, 409);
+        view = Array.isArray(after) ? after[0] : after;
+        return reply(view);
+      }
+      const now = view;
+      if (Array.isArray(after) && view !== first) view = after[1];
+      return reply(now);
+    });
+    return posts;
+  }
+
+  it('shows what it proposes with both answers, and after a yes the result, its audit entry and the time it took', async () => {
+    const posts = hub(DONE);
+    render(<CommandCenterPanel />);
+    const yes = await screen.findByRole('button', { name: 'Yes, run it now' });
+    expect(screen.getByRole('button', { name: 'No, do not offer it again' })).toBeTruthy();
+    const box = screen.getByRole('region', { name: 'Your first yes' });
+    expect(box.textContent).toMatch(/Morning brief, once now and then every day at 7:00 \(Europe\/Bucharest\)/);
+    expect(box.textContent).toMatch(/nothing is sent/);
+    expect(posts).toEqual([]);
+    fireEvent.click(yes); fireEvent.click(yes);
+    expect(await screen.findByLabelText('Result')).toHaveProperty('textContent', 'Morning brief: nothing waits for you.');
+    expect(posts).toEqual([{ decision: 'accept', revision: 'rev-shown' }]);     // the double click sent one
+    expect(box.textContent).toMatch(/Audit log entry #3 · job\.suggestion\.accepted · signature checked/);
+    expect(box.textContent).toMatch(/came 9 minutes after installation/);
+    expect(screen.queryByRole('button', { name: 'Yes, run it now' })).toBeNull();
+  });
+
+  it('a no says that nothing was scheduled and takes both answers away', async () => {
+    const posts = hub({ ...NOTHING, state: 'dismissed' });
+    render(<CommandCenterPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'No, do not offer it again' }));
+    expect(await screen.findByText(/You said no\. Nothing was scheduled\./)).toBeTruthy();
+    expect(posts).toEqual([{ decision: 'dismiss' }]);
+    expect(screen.queryByRole('button', { name: 'Yes, run it now' })).toBeNull();
+    expect(screen.queryByLabelText('Result')).toBeNull();
+  });
+
+  it('waits for a run that has not finished and then shows it', async () => {
+    hub([{ ...DONE, run: null, running: true }, DONE]);
+    render(<CommandCenterPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes, run it now' }));
+    expect(await screen.findByText(/first run is about to start/)).toBeTruthy();
+    expect(await screen.findByLabelText('Result', {}, { timeout: 4000 })).toBeTruthy();
+  });
+
+  it('a refused yes shows the reason of the hub and still asks', async () => {
+    hub(DONE, { refuse: 'The emergency stop is on, so no job runs. Lift it first. Nothing was scheduled.' });
+    render(<CommandCenterPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes, run it now' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/emergency stop is on.*Nothing was scheduled/);
+    expect(screen.getByRole('button', { name: 'Yes, run it now' })).toBeTruthy();
+  });
+
+  it('does not offer a yes that cannot run, and says why', async () => {
+    hub(DONE, { first: { ...OFFERED, blocked: 'Nerva is in safe mode, where no job runs.' } });
+    render(<CommandCenterPanel />);
+    expect(await screen.findByText(/safe mode, where no job runs/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Yes, run it now' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('says so when the run failed, the audit entry is missing or its check failed', async () => {
+    hub(DONE, { first: { ...DONE, run: { ...DONE.run, status: 'failed', text: 'made-up failure' }, audit: null } });
+    const one = render(<CommandCenterPanel />);
+    expect(await screen.findByText(/Morning brief did not run \(failed\)/)).toBeTruthy();
+    expect(screen.getByText('The audit log has no entry of a yes to this job.')).toBeTruthy();
+    one.unmount();
+    hub(DONE, { first: { ...DONE, audit: { ...DONE.audit, verified: false, reason: 'chain_broken:2' } } });
+    render(<CommandCenterPanel />);
+    expect(await screen.findByText(/the check failed \(chain_broken:2\)/)).toBeTruthy();
   });
 });

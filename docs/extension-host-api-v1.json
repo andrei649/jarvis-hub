@@ -1,0 +1,341 @@
+{
+  "api_version": 1,
+  "supported_api_versions": [
+    1
+  ],
+  "manifest_version": 1,
+  "files": [
+    "extension.json",
+    "main.py",
+    "test_extension.py"
+  ],
+  "descriptor": {
+    "required": [
+      "api_version",
+      "capabilities",
+      "commands",
+      "events",
+      "id",
+      "manifest_version",
+      "requires",
+      "tools",
+      "version"
+    ],
+    "optional": [
+      "channels",
+      "command_requires_args"
+    ],
+    "channel_fields": [
+      "api_host",
+      "dialect",
+      "id",
+      "label",
+      "max_message_length",
+      "poll_seconds",
+      "secrets",
+      "send_kinds"
+    ]
+  },
+  "capabilities": {
+    "channels": "channel",
+    "commands": "command",
+    "events.observe": "on_event",
+    "tools": "call"
+  },
+  "handlers": {
+    "register": {
+      "arguments": [],
+      "returns": "the declared tools, commands and events (and channels, when there are any)",
+      "when": "before every use of the package, in the same container"
+    },
+    "call": {
+      "arguments": [
+        "tool",
+        "payload"
+      ],
+      "returns": "any value that JSON can hold",
+      "when": "a tool of the extension is called; tool is <id>.<name>, payload is an object"
+    },
+    "command": {
+      "arguments": [
+        "name",
+        "args"
+      ],
+      "returns": "a text",
+      "when": "the owner types a command of the extension; args is the text behind it"
+    },
+    "on_event": {
+      "arguments": [
+        "event",
+        "payload"
+      ],
+      "returns": "nothing that is read",
+      "when": "a declared event happened"
+    },
+    "channel": {
+      "arguments": [
+        "name",
+        "step",
+        "data"
+      ],
+      "returns": "what the step asks for",
+      "when": "a messenger of the extension is turned on; step is poll, received, send or sent"
+    }
+  },
+  "events": {
+    "approval.smart.decided": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "request_id",
+      "surface",
+      "command",
+      "description",
+      "choice",
+      "decided_by"
+    ],
+    "approval.smart.requested": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "request_id",
+      "surface",
+      "command",
+      "description"
+    ],
+    "approval.waiting": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "task_id",
+      "kind",
+      "agent_id",
+      "risk_tier"
+    ],
+    "command.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "command",
+      "status"
+    ],
+    "command.started": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "command"
+    ],
+    "context.compacted": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "session_id",
+      "kind",
+      "method",
+      "messages_left_out"
+    ],
+    "job.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "job_id",
+      "run_id",
+      "status",
+      "duration_ms"
+    ],
+    "message.received": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "channel",
+      "session_id",
+      "turn_id",
+      "chars"
+    ],
+    "model.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "request_id",
+      "turn_id",
+      "session_id",
+      "agent_id",
+      "provider",
+      "model",
+      "http_status",
+      "duration_ms"
+    ],
+    "model.failed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "request_id",
+      "turn_id",
+      "session_id",
+      "agent_id",
+      "provider",
+      "model",
+      "reason",
+      "http_status",
+      "duration_ms"
+    ],
+    "model.requested": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "request_id",
+      "turn_id",
+      "session_id",
+      "agent_id",
+      "provider",
+      "model"
+    ],
+    "reaction.changed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "channel",
+      "chat_kind",
+      "chat_ref",
+      "message_ref",
+      "sender_ref",
+      "added",
+      "removed"
+    ],
+    "session.ended": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "session_id"
+    ],
+    "session.reset": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "session_id",
+      "previous_session_id"
+    ],
+    "session.started": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "session_id"
+    ],
+    "subagent.started": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "subagent_id",
+      "agent_id",
+      "session_id",
+      "child_session_id"
+    ],
+    "subagent.stopped": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "subagent_id",
+      "agent_id",
+      "session_id",
+      "child_session_id",
+      "status",
+      "duration_ms"
+    ],
+    "task.blocked": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "task_id",
+      "board",
+      "agent_id",
+      "run_id"
+    ],
+    "task.claimed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "task_id",
+      "board",
+      "agent_id",
+      "run_id"
+    ],
+    "task.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "task_id",
+      "board",
+      "agent_id",
+      "run_id"
+    ],
+    "tool.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "tool",
+      "status"
+    ],
+    "turn.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "channel",
+      "session_id",
+      "turn_id",
+      "status",
+      "duration_ms"
+    ]
+  },
+  "refusals": {
+    "92": "channel_handler_missing",
+    "93": "channel_not_declared",
+    "94": "command_handler_missing",
+    "95": "command_not_declared",
+    "96": "observer_missing",
+    "97": "tool_not_declared"
+  },
+  "imports": [
+    "collections",
+    "collections.abc",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "functools",
+    "hashlib",
+    "itertools",
+    "json",
+    "math",
+    "operator",
+    "re",
+    "statistics",
+    "string",
+    "typing",
+    "unicodedata",
+    "unittest",
+    "uuid"
+  ],
+  "limits": {
+    "descriptor_bytes": 65536,
+    "source_bytes": 65536,
+    "declarations_each": 64,
+    "channels": 1,
+    "input_bytes": 65536,
+    "output_bytes": 32768,
+    "channel_input_bytes": 8388608,
+    "channel_output_bytes": 1048576,
+    "event_field_characters": 200,
+    "event_seconds": 60,
+    "events_in_flight": 64,
+    "events_in_flight_each": 32,
+    "run_seconds": 30,
+    "memory_mb": 128,
+    "processes": 32
+  },
+  "withheld": [
+    "network",
+    "host files",
+    "keys",
+    "host context object",
+    "overriding a tool or command of Nerva"
+  ]
+}

@@ -31,6 +31,13 @@ def receipt_matches(action) -> bool:
             and receipt[0].enabled() is True and _owner_current(receipt[2]))
 
 
+def _option_scope(endpoint) -> list[str]:
+    """Nothing for an endpoint without options, so a proof from before options still holds."""
+    from .custom_endpoint_options import digest
+
+    return [digest(endpoint.options)] if endpoint.options else []
+
+
 def _message(endpoint: CustomEndpoint, home: str, epoch: int, generation: int,
              unknown_price_ack: bool, data_policy_ack: bool) -> bytes:
     if (type(endpoint) is not CustomEndpoint or type(home) is not str or not home
@@ -43,7 +50,7 @@ def _message(endpoint: CustomEndpoint, home: str, epoch: int, generation: int,
     fields = [home, endpoint.key, endpoint.base_url, endpoint.model,
               endpoint.auth_type, endpoint.data_policy, endpoint.config_revision,
               endpoint.destination_class, epoch, generation,
-              unknown_price_ack, data_policy_ack]
+              unknown_price_ack, data_policy_ack, *_option_scope(endpoint)]
     return _DOMAIN + json.dumps(fields, separators=(',', ':'), ensure_ascii=True).encode('ascii')
 
 
@@ -52,12 +59,14 @@ def _creation_message(endpoint: CustomEndpoint, home: str) -> bytes:
         raise ProviderPackageError('custom admission scope unavailable')
     fields = [home, endpoint.key, endpoint.base_url, endpoint.model,
               endpoint.auth_type, endpoint.data_policy, endpoint.config_revision,
-              endpoint.destination_class]
+              endpoint.destination_class, *_option_scope(endpoint)]
     return _CREATE_DOMAIN + json.dumps(fields, separators=(',', ':'), ensure_ascii=True).encode('ascii')
 
 
 def _issue_creation(service, actor, action, decision, endpoint):
     from agents.core.kernel import Decision, Verdict
+
+    from .custom_endpoint_options import digest
 
     receipt = _RECEIPT.get()
     payload = getattr(action, 'payload', {})
@@ -66,13 +75,14 @@ def _issue_creation(service, actor, action, decision, endpoint):
             or receipt[2] is not actor or not receipt_matches(action)
             or type(decision) is not Decision or decision.verdict is not Verdict.GRANT
             or decision.tier != 3 or action.kind != 'provider.custom_endpoint'
-            or payload.get('operation') != 'create'
+            or payload.get('operation') not in {'create', 'configure'}
             or payload.get('key') != endpoint.key
             or payload.get('base_url') != endpoint.base_url
             or payload.get('model') != endpoint.model
             or payload.get('auth_type') != endpoint.auth_type
             or payload.get('data_policy') != endpoint.data_policy
-            or payload.get('config_revision') != endpoint.config_revision):
+            or payload.get('config_revision') != endpoint.config_revision
+            or payload.get('options_sha256') != digest(endpoint.options)):
         raise ProviderPackageError('custom admission mint capability unavailable')
     capability = object()
     with _LOCK:
@@ -116,6 +126,8 @@ def _issue(service, actor, action, decision, endpoint, epoch, generation,
            unknown_price_ack, data_policy_ack):
     from agents.core.kernel import Decision, Verdict
 
+    from .custom_endpoint_options import digest
+
     receipt = _RECEIPT.get()
     payload = getattr(action, 'payload', {})
     if (receipt is None or _AUDITED.get() is not action
@@ -128,7 +140,8 @@ def _issue(service, actor, action, decision, endpoint, epoch, generation,
             or payload.get('choice_epoch') != epoch
             or payload.get('credential_generation') != generation
             or payload.get('unknown_price_ack') is not unknown_price_ack
-            or payload.get('data_policy_ack') is not data_policy_ack):
+            or payload.get('data_policy_ack') is not data_policy_ack
+            or payload.get('options_sha256') != digest(endpoint.options)):
         raise ProviderPackageError('custom consent mint capability unavailable')
     capability = object()
     with _LOCK:

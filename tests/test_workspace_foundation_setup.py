@@ -30,7 +30,7 @@ def _client(host: str = "testclient") -> TestClient:
 def test_session_before_setup(ws):
     r = _client().get("/api/workspace/session")
     assert r.status_code == 200
-    assert r.json() == {"enabled": True, "setup_required": True, "sso_available": False,
+    assert r.json() == {"enabled": True, "setup_required": True, "sign_in_available": True, "sso_available": False,
                         "authenticated": False}
     assert r.headers["cache-control"] == "no-store"
 

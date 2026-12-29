@@ -67,7 +67,7 @@ SECRET_KEYS = (
 #: Headers whose whole value is a credential.
 SECRET_HEADERS = (
     "x-api-key", "x-api-token", "x-auth-token", "x-access-token", "x-goog-api-key",
-    "x-user-token", "x-admin-token", "api-key", "x-webhook-token",
+    "x-user-token", "x-admin-token", "x-profile-token", "api-key", "x-webhook-token",
 )
 #: ``Authorization`` schemes; the credential is the word after the scheme.
 AUTH_SCHEMES = ("bearer", "basic", "token", "digest", "apikey", "api-key", "key", "hmac", "negotiate")

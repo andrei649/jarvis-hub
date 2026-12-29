@@ -252,13 +252,13 @@ describe('Personalisation — Classic themes', () => {
       }
     }
     expect(stuck).toEqual([]);
-  });
+  }, 20_000);      // every theme in every scheme: about a second, more on a loaded machine
 
   it('never offers the accent while a Nerva theme is in use', () => {
     renderPanel({ look: 'presence' });
     expect(screen.queryByRole('radiogroup', { name: 'Accent' })).toBeNull();
     expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent))
-      .toEqual(['Theme', 'Colour scheme', 'Density', 'Motion', 'Typeface', 'Language']);
+      .toEqual(['Theme', 'Colour scheme', 'Density', 'Layout', 'Motion', 'Typeface', 'Language', 'Tips', 'Notifications in this browser']);
   });
 });
 
@@ -297,7 +297,7 @@ describe('Personalisation — Romanian', () => {
   it('renders every heading, option and tagline in Romanian when lang is ro', () => {
     renderPanel({ lang: 'ro', look: 'graphite' });
     expect(screen.getAllByRole('heading', { level: 3 }).map((h) => h.textContent))
-      .toEqual(['Temă', 'Schemă de culori', 'Densitate', 'Mișcare', 'Font', 'Limbă', 'Accent']);
+      .toEqual(['Temă', 'Schemă de culori', 'Densitate', 'Așezare', 'Mișcare', 'Font', 'Limbă', 'Accent', 'Sfaturi', 'Notificări în acest browser']);
     const cards = within(screen.getByRole('list', { name: 'Temă' })).getAllByRole('button');
     expect(cards).toHaveLength(ORDER.length);
     cards.forEach((c, i) => expect(describedBy(c)[0]).toBe(ORDER[i].tagline.ro));

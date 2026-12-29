@@ -41,6 +41,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.workspace import audit, db, effects_api, identity, notifications
 from agents.core.workspace.effects_api import EffectSpec, ValidatedRequest
 from agents.core.workspace.errors import WorkspaceError
@@ -383,7 +384,7 @@ def create_request(conn: sqlite3.Connection, requester: WorkspaceUser, kind: str
         if duplicate is not None:
             raise WorkspaceError("already_requested", "the same request is already waiting",
                                  409, approval_id=int(duplicate["id"]))
-        summary = validated.summary[:MAX_SUMMARY]
+        summary = scrub_stored_text(validated.summary)[:MAX_SUMMARY]
         approval_id = int(conn.execute(
             "INSERT INTO approvals (kind, department_id, requester_id, summary, payload_json, "
             "status, decided_by, decided_at, decision_note, created_at, expires_at) "
@@ -454,8 +455,8 @@ async def decide(conn: sqlite3.Connection, user: WorkspaceUser, approval_id: int
             cursor = conn.execute(
                 "UPDATE approvals SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? "
                 "WHERE id = ? AND status = 'pending' AND expires_at > ?",
-                ("executing" if approve else "rejected", user.id, stamp, note or None, approval_id,
-                 stamp),
+                ("executing" if approve else "rejected", user.id, stamp, scrub_stored_text(note) or None,
+                 approval_id, stamp),
             )
             if cursor.rowcount != 1:
                 raise _already_decided(conn, approval_id, stamp)

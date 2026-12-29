@@ -51,7 +51,7 @@ async def test_review_expected_instance_rejects_stale_window_before_disclosure(s
     assert http.get(URL).status_code == 200
 
 
-async def test_independent_prefix_is_redacted_replayable_and_resumable(setup):
+async def test_the_review_is_redacted_and_the_copy_is_independent_replayable_and_resumable(setup):
     orch, http, project = setup
     secret = "sk-" + "A" * 44
     await seed(orch, text="Copy " + secret)
@@ -82,11 +82,12 @@ async def test_independent_prefix_is_redacted_replayable_and_resumable(setup):
     assert http.post(URL, json=dict(body, project_id=None)).status_code == 409
     assert http.post(URL, json=dict(body, request_id=str(uuid.uuid4()))).json()["session_id"] != sid
     assert orch.checkpoints.lineage_members(sid) == [sid]
-    assert status(orch.checkpoints, sid).tainted
+    # H195: a copy of a Nerva chat is one too, not an import (tests/test_h195_native_fork.py).
+    assert not status(orch.checkpoints, sid).tainted
     assert not status(orch.checkpoints, "chosen").tainted
     child = http.get(f"/sessions/{sid}/branch").json()
     assert child["branch_from"] == {"session_id": "chosen", "source": "native", "through_turn": 3}
-    assert child["project_id"] == project and child["source"] == "nerva"
+    assert child["project_id"] == project and child["source"] == "native"
     assert [r["content"] for r in child["turns"]] == [
         "Copy [REDACTED:openai_key]",
         "answer",
@@ -160,16 +161,35 @@ async def test_exact_retry_recovers_original_receipt_after_changes_and_source_re
     assert http.post(URL, json=dict(body, request_id=str(uuid.uuid4()))).status_code == 404
 
 
-async def test_refuse_editor_source_and_ineligible_prefix_without_copying(setup):
+async def test_refuse_an_editor_source_and_copy_a_message_of_any_length(setup):
     orch, http, _ = setup
     await seed(orch, "acp_example")
     assert http.get("/sessions/acp_example/branch").status_code == 409
     await seed(orch)
     await orch.memory.add_turn("chosen", "user", "a" * 32769)
     view = http.get(URL).json()
-    refused = http.post(URL, json=request(view, turn=2))
-    assert refused.status_code == 422 and refused.json()["error"] == "prefix_not_transferable"
-    assert http.post(URL, json=request(view, turn=1)).status_code == 201
+    made = http.post(URL, json=request(view, turn=2))
+    assert made.status_code == 201 and made.json()["turn_count"] == 3
+
+
+async def test_a_text_copy_from_an_earlier_version_still_answers_its_retry(setup):
+    from agents.core.session_branch import _digest
+    from agents.core.session_import import _canonical, _commit
+
+    orch, http, project = setup
+    await seed(orch)
+    body = request(http.get(URL).json(), project, 1)
+    turns = [{"role": "user", "content": "chosen text", "timestamp": "2026-01-02T03:04:05Z"}]
+    placement = {"archived": False, "pinned": False, "title": "Branch through message 1", "project_id": project}
+    old = _commit(orch.checkpoints, source="nerva", external_id="branch-" + _digest(["chosen", body]),
+                  request_id=body["request_id"], source_sha256=None, value=_canonical("nerva", turns), count=1,
+                  placement=placement)
+    with orch.checkpoints._conn as db:
+        db.execute("UPDATE sessions SET metadata=json_set(metadata,'$.branch_from',json(?)) WHERE id=?", (json.dumps(
+            {"session_id": "chosen", "source": "native", "through_turn": 1, "copied_turns": 1}), old["session_id"]))
+    again = http.post(URL, json=body)
+    assert again.status_code == 201
+    assert again.json()["session_id"] == old["session_id"] and again.json()["existing"] is True
 
 
 async def test_project_move_covers_split_import_and_continuation_atomically(setup):

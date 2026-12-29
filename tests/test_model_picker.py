@@ -61,6 +61,8 @@ class Hub:
         }
 
     def get(self, path):
+        if path not in self.data:
+            raise HubError(404, "not found")   # a hub older than this route
         return self.data[path]
 
     def request(self, method, path, body):

@@ -67,6 +67,16 @@ describe('SessionsPanel — H440 lineage and rename', () => {
     expect(badges[0].getAttribute('title')).toContain('2 other sessions in this conversation');
   });
 
+  it('names the process that holds a live session, and only there (D13)', async () => {
+    chats[0].holder = { pid: 4242, answering: true, surface: 'telegram' };
+    chats[1].holder = { pid: 4242, answering: false, surface: null };
+    chats.push({ id: 'rest-1', title: 'Resting', holder: null }, { id: 'odd-1', title: 'Odd', holder: { pid: '<b>1</b>' } });
+    render(<SessionsPanel />);
+    await screen.findByText('Trip plan');
+    expect(screen.getAllByTestId('holder-badge').map((badge) => badge.textContent))
+      .toEqual(['answering · process 4242', 'open · process 4242']);
+  });
+
   it('resumes the newest member of the lineage, not the root', async () => {
     render(<SessionsPanel />);
     fireEvent.click(await screen.findByRole('button', { name: 'resume root-1' }));

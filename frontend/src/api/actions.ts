@@ -32,8 +32,11 @@ export interface NorthStarMetrics {
   };
   night_shift?: { done: number; pct: number | null; window: [number, number] };
   proposal_funnel?: { proposed: number; surfaced: number; accepted: number; rejected: number;
-                      pending: number; surface_rate: number | null; accept_rate: number | null } | null;
+                      not_counted?: number; pending: number; surface_rate: number | null; accept_rate: number | null } | null;
   interrupt_budget?: { per_day: number; remaining: number } | null;
+  guardian?: { approved: number; denied: number };
+  activation?: { installed: boolean; activated: boolean; seconds: number | null; waiting_seconds?: number | null;
+                 inferred_start?: boolean; migration_required?: boolean };
   raw?: Record<string, number>;
 }
 
@@ -108,6 +111,20 @@ export async function queueChannelReply(threadId: string, text: string, agent = 
   });
 }
 
+/* GET /api/channels/inbox/{thread_id} → { thread, messages } — the messages themselves, oldest
+   first; the list only carries a preview of the last one. 200 is the most the route returns.
+   `automatic`: Nerva answered in the chat by itself. `unconfirmed`: the channel did not confirm the
+   answer. `answers_kept` false: stored before such answers were kept. */
+export type ChannelMessage = {
+  id: string; direction: string; text: string; ts: number; sender?: string; truncated?: boolean;
+  automatic?: boolean; unconfirmed?: boolean; answers_kept?: boolean;
+  /* H080: what a hook of the owner's made of a message before Nerva took it. */
+  hook?: { did: 'dropped' | 'failed' | 'rewritten'; by: string; text: string };
+};
+export async function getChannelThread(threadId: string): Promise<{ thread?: { count?: number; reply?: { chat_id?: number | string } }; messages?: ChannelMessage[] }> {
+  return apiGet('/api/channels/inbox/' + encodeURIComponent(threadId) + '?limit=200');
+}
+
 /* ── Dossier · agent soul + history (modes.tsx) ──────────────────
    GET /api/agents/{id}/soul             → { agent_id, soul }
    GET /api/agents/{id}/history          → { agent_id, runs:[...] } */
@@ -136,11 +153,16 @@ export async function getAutonomyMode(): Promise<AutonomyModeState> {
 }
 /* H484 — a mode or override write the hub refused is an ANSWER, not a thrown failure:
    503 `mode_not_saved` (nothing stored), 503 `mode_not_effective` (stored, but the live
-   policy runs `live`), 422 `invalid_agent`. The caller shows the mode in force and why. */
+   policy runs `live`), 409 `managed` (a floor or a pin asks for more; `detail` names it),
+   422 `invalid_agent`. The caller shows the mode in force and why. */
 const modeRefusal = (status: number, body: unknown) =>
-  (status === 503 || status === 422) && !!body && typeof body === 'object' && typeof (body as any).error === 'string';
+  (status === 503 || status === 422 || status === 409) && !!body && typeof body === 'object' && typeof (body as any).error === 'string';
 export async function setAutonomyMode(mode: string): Promise<unknown> {
   return apiPost('/autonomy/mode', { mode }, { admin: true, accept: modeRefusal });
+}
+/* POST /api/rooms/{id}/approval-mode {mode} (admin): the least that room asks. */
+export async function setRoomApprovalMode(room: string, mode: string): Promise<unknown> {
+  return apiPost('/api/rooms/' + encodeURIComponent(room) + '/approval-mode', { mode }, { admin: true, accept: modeRefusal });
 }
 export async function setAgentAutonomyMode(agent: string, mode: string): Promise<unknown> {
   return apiPost('/autonomy/policy', { agent, mode }, { admin: true, accept: modeRefusal });
@@ -156,6 +178,9 @@ export function modeRefusalNote(asked: string, r: any): { live: string | null; t
   if (r.error === 'mode_not_effective') {
     return { live, text: `${asked.toUpperCase()} did not take effect: the settings store holds another mode.${now}` };
   }
+  if (r.error === 'managed' && typeof r.detail === 'string') {
+    return { live, text: `${asked.toUpperCase()} was refused: ${r.detail}.${now}` };
+  }
   return { live, text: `${asked.toUpperCase()} was refused (${r.error}).${now}` };
 }
 /* The same for a per-agent override. */
@@ -167,6 +192,7 @@ export function agentModeRefusalNote(agent: string, asked: string, r: any): stri
     const runs = KNOWN_MODES.includes(r.live) ? ` — ${agent} runs ${r.live}` : '';
     return `${agent}: ${asked} did not take effect${runs} (safe mode serves no looser override, or the store could not be read back)`;
   }
+  if (r.error === 'managed' && typeof r.detail === 'string') return `${agent}: ${asked} was refused: ${r.detail}`;
   return `${agent}: ${asked} was refused (${r.error})`;
 }
 
@@ -188,8 +214,8 @@ export async function promoteBench(benchAgent: string): Promise<unknown> {
   return apiPost('/learning/promote', { bench_agent: benchAgent }, { admin: true });
 }
 
-export interface EstopState { engaged: boolean; state: { reason: string | null; engaged_at: string | null } | null }
-export interface EstopResumeResult { engaged: boolean; lifted: boolean }
+export interface EstopState { engaged: boolean; state: { reason: string | null; engaged_at: string | null } | null; other_stop?: string | null }
+export interface EstopResumeResult { engaged: boolean; lifted: boolean; other_stop?: string | null }
 
 /* ── Admin · global emergency stop (modes3.tsx, hermes v2026.8.27 port) ──
    GET  /api/ops/estop                → { engaged, state:{reason,engaged_at}|null }

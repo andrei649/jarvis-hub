@@ -171,7 +171,7 @@ def test_saturated_or_failed_sink_does_not_change_issuance(rig, monkeypatch, cap
     monkeypatch.setattr(auth_audit, "_active_sink", lambda: BlockedSink())
     try:
         for _ in range(64):
-            auth_audit.submit_auth_event("auth_failure", tier="admin", reason="missing")
+            auth_audit.submit_auth_event("auth_failure", tier="admin", reason="invalid")
         assert entered.wait(1)
         assert auth_audit._queue.unfinished_tasks == 64
         response = rig.client.post(

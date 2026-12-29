@@ -39,7 +39,8 @@ def test_lost_search_rows_do_not_block_writes_or_verified_restore(profile, tmp_p
         conn.execute("DELETE FROM turn_fts")
         conn.commit()
     persistence.save_memory("later", [{"role": "assistant", "content": "newplum"}])
-    assert not session_search.search_sessions("privatepear", directory=profile)["hits"]
+    found = session_search.search_sessions("privatepear", directory=profile)
+    assert len(found["hits"]) == 1 and found["index"] == "damaged", "read from the saved chat, and said"
     before = {p.name: digest(p) for p in profile.glob("*.json")}
     old = digest(db)
     assert run(profile, "check", capsys, 1)["state"] == "stale"

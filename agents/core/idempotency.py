@@ -53,6 +53,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.core.persistence.shared_file import one_writer, use_wal
+
 logger = logging.getLogger("jarvis.idempotency")
 
 HEADER = "Idempotency-Key"
@@ -114,7 +116,7 @@ class IdempotencyStore:
         self._lock = threading.Lock()
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with self._connect() as conn, one_writer(conn):
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS idempotency ("
                 " scope TEXT NOT NULL, key TEXT NOT NULL, fingerprint TEXT NOT NULL,"
@@ -139,7 +141,7 @@ class IdempotencyStore:
             return
         conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            use_wal(conn, BUSY_TIMEOUT_SECONDS)
             yield conn
         finally:
             conn.close()
@@ -337,20 +339,30 @@ def _json(status_code: int, error: str, detail: str, headers: dict | None = None
                         headers={"Cache-Control": "no-store", **(headers or {})})
 
 
-def check_header(request) -> Any:
+def _request_key(request, fallback: str | None) -> str | None:
+    """The request's key: its ``Idempotency-Key``, else the *fallback* header a route names
+    because its sender already gives every delivery an id there (H648: GitHub)."""
+    value = request.headers.get(HEADER)
+    if value is None and fallback:
+        value = request.headers.get(fallback)
+    return parse_key(value)
+
+
+def check_header(request, *, fallback: str | None = None) -> Any:
     """A 400 response for a malformed header, else ``None`` (checked before the body is read)."""
     try:
-        parse_key(request.headers.get(HEADER))
+        _request_key(request, fallback)
     except InvalidKey as exc:
         return _json(400, "invalid_idempotency_key", str(exc))
     return None
 
 
-def begin(request, scope: str, body: bytes, *, store: IdempotencyStore | None = None) -> Begin:
+def begin(request, scope: str, body: bytes, *, store: IdempotencyStore | None = None,
+          fallback: str | None = None) -> Begin:
     """Reserve the request's key in ``scope`` (the authenticated caller). No header: an empty
     :class:`Begin`, and the route runs as before."""
     try:
-        key = parse_key(request.headers.get(HEADER))
+        key = _request_key(request, fallback)
     except InvalidKey as exc:
         return Begin(refusal=_json(400, "invalid_idempotency_key", str(exc)))
     if key is None:

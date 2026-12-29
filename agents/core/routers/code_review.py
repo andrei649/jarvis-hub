@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess  # nosec B404 - only its exception classes
 import tempfile
 import threading
 import time
@@ -17,11 +18,12 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from agents.core import worktrees, writeback_connectors
+from agents.core import codeintel, git_actions, git_scopes, worktrees, writeback_connectors
 from agents.core.app_state import get_orch
-from agents.core.file_tools import FileScope, FileScopeError
+from agents.core.file_tools import FileScope
 from agents.core.paths import data_path
 from agents.core.routers._deps import admin_guard
+from agents.core.security.store_seal import open_text, seal_text
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["code-review"], dependencies=[Depends(admin_guard)])
@@ -36,17 +38,26 @@ _HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$"
 MAX_REVIEW_SESSIONS = 100
 MAX_COMMENTS_PER_SESSION = 200
 MAX_DIFF_BYTES = 256_000
+#: The changed Python files in full, old and new together, as one diff.
+MAX_SOURCE_BYTES = 4_000_000
+#: The same lines and names whatever the repository's or the owner's own diff settings are.
+_DIFF_ARGS = (
+    "-c", "core.quotePath=false", "-c", "diff.suppressBlankEmpty=false",
+    "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
+)
 
 
 class CodeReviewError(Exception):
-    def __init__(self, reason: str, status_code: int = 400) -> None:
+    def __init__(self, reason: str, status_code: int = 400, detail: str = "") -> None:
         super().__init__(reason)
         self.reason = reason
         self.status_code = status_code
+        self.detail = detail
 
 
 def _err(exc: CodeReviewError):
-    return nocache_json({"ok": False, "error": exc.reason}, status_code=exc.status_code)
+    return nocache_json({"ok": False, "error": exc.reason, **({"detail": exc.detail} if exc.detail else {})},
+                        status_code=exc.status_code)
 
 
 def _file_scope() -> FileScope:
@@ -82,7 +93,8 @@ def _atomic_write_json(target: Path, payload: dict[str, Any]) -> None:
     parent = _ensure_private_store_dir()
     if target.parent != parent or target.is_symlink():
         raise CodeReviewError("store_symlink_refused", 403)
-    raw = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    # H495: a reviewed diff may hold a credential; it is encrypted in the file.
+    raw = (seal_text(json.dumps(payload, ensure_ascii=False, indent=2)) + "\n").encode("utf-8")
     fd = -1
     tmp_name: str | None = None
     try:
@@ -113,21 +125,47 @@ def _validate_git_ref(ref: str) -> str:
 
 
 def _resolve_scoped_repo(repo_path: str | None) -> Path:
-    scope = _file_scope()
-    raw = (repo_path or "").strip()
     try:
-        resolved = scope.roots[0] if not raw else scope.resolve(raw)
-    except FileScopeError as exc:
-        code = str(exc)
-        status = 400 if code == "bad_path" else 403
-        raise CodeReviewError(f"file_scope_{code}", status) from None
-    if not resolved.is_dir() or not (resolved / ".git").exists():
-        raise CodeReviewError("not_a_git_repository", 400)
-    try:
-        worktrees.require_plain(resolved)
-    except worktrees.WorktreeRefused:
-        raise CodeReviewError("unsafe_git_config", 403) from None
-    return resolved
+        return git_actions.scoped_repo(repo_path, _file_scope())
+    except git_actions.GitActionRefused as exc:
+        raise CodeReviewError(exc.code, 400 if exc.code in ("file_scope_bad_path", "not_a_git_repository") else 403,
+                              exc.detail) from None
+
+
+_QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
+
+def _plain_name(name: str) -> str:
+    """A name as it is on disk: git writes one with a quote, a control character or, by its default, a letter
+    that is not ASCII between quotes, with C's escapes."""
+    found = _QUOTED.fullmatch(name)
+    if found is None:
+        return name
+    raw = bytearray()
+    for part in re.finditer(r"\\([0-7]{3}|.)|([^\\]+)", found[1]):
+        if part[2] is not None:
+            raw += part[2].encode("utf-8", "surrogateescape")
+        else:
+            raw.append(int(part[1], 8) & 0xFF if len(part[1]) == 3 else _ESCAPES.get(part[1], ord(part[1]) & 0xFF))
+    return raw.decode("utf-8", "replace")
+
+
+def _diff_names(names: str) -> tuple[str, str]:
+    """The two names of a ``diff --git`` line, without their ``a/`` and ``b/``."""
+    half = len(names) // 2
+    if names[:2] == "a/" and names[half : half + 3] == " b/" and names[2:half] == names[half + 3 :]:
+        return names[2:half], names[2:half]  # one name twice, spaces and all
+    if '"' in names:
+        first = _QUOTED.match(names)
+        left, _, right = (first[0], "", names[first.end() :].lstrip(" ")) if first else names.partition(' "')
+        if not first:
+            right = '"' + right
+        a, b = _plain_name(left), _plain_name(right)
+        return a.removeprefix("a/"), b.removeprefix("b/")
+    parts = names.split(" ")
+    a = parts[0][2:] if len(parts) >= 2 and parts[0].startswith("a/") else ""
+    return a, parts[1][2:] if len(parts) >= 2 and parts[1].startswith("b/") else a
 
 
 def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
@@ -139,11 +177,11 @@ def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
     total_add = 0
     total_del = 0
 
-    for line in (raw_diff or "").splitlines():
+    # Only "\n" ends a line of a diff: a form feed or U+2028 is part of the text.
+    for line in (raw_diff or "").split("\n"):
+        line = line.removesuffix("\r")
         if line.startswith("diff --git "):
-            parts = line.split(" ")
-            a_path = parts[2][2:] if len(parts) >= 4 and parts[2].startswith("a/") else ""
-            b_path = parts[3][2:] if len(parts) >= 4 and parts[3].startswith("b/") else a_path
+            a_path, b_path = _diff_names(line[len("diff --git ") :])
             current_file = {
                 "path": b_path or a_path,
                 "old_path": a_path or b_path,
@@ -165,13 +203,14 @@ def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
             continue
         if line.startswith("rename from "):
             current_file["status"] = "renamed"
-            current_file["old_path"] = line[len("rename from ") :].strip()
+            current_file["old_path"] = _plain_name(line[len("rename from ") :].strip())
             continue
         if line.startswith("rename to "):
             current_file["status"] = "renamed"
-            current_file["path"] = line[len("rename to ") :].strip()
+            current_file["path"] = _plain_name(line[len("rename to ") :].strip())
             continue
-        if line.startswith("--- ") or line.startswith("+++ ") or line.startswith("index "):
+        # Inside a hunk "--- x" is the removed line "-- x", not a header.
+        if current_hunk is None and line.startswith(("--- ", "+++ ", "index ")):
             continue
         hunk_match = _HUNK_HEADER_RE.match(line)
         if hunk_match:
@@ -233,33 +272,63 @@ def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
     }
 
 
-def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool) -> dict[str, Any]:
+#: What a review looks at: everything not committed, what the branch committed since it left its base,
+#: what the agent's last turn changed, or ("") what one plain ``git diff`` of the base ref shows.
+Scope = Literal["", "uncommitted", "branch", "last-turn"]
+
+
+def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool, scope: Scope = "") -> dict[str, Any]:
     clean_ref = _validate_git_ref(base_ref)
     repo_root = _resolve_scoped_repo(repo_path)
 
     head_proc = worktrees.run_git(repo_root, "rev-parse", "HEAD", limit=4096)
-    if head_proc.returncode != 0:
+    if head_proc.returncode != 0 and scope != "uncommitted":
         raise CodeReviewError("git_head_unavailable", 400)
-    head_sha = head_proc.stdout.strip()
+    head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
 
     branch_proc = worktrees.run_git(repo_root, "rev-parse", "--abbrev-ref", "HEAD", limit=4096)
     branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else "HEAD"
 
-    diff_args = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3"]
-    if staged:
-        diff_args.append("--cached")
-    else:
-        diff_args.append(clean_ref)
-    diff_args.append("--")
-
-    diff_proc = worktrees.run_git(repo_root, *diff_args, limit=MAX_DIFF_BYTES)
+    more: dict[str, Any] = {}
+    compared = ["--cached" if staged else clean_ref]
+    if scope == "uncommitted" or (staged and not scope):
+        # Read before the diff: when a file changes in between, an action on it is refused.
+        try:
+            more["seen"] = git_actions.seen(repo_root)
+        except git_actions.GitActionRefused as exc:
+            raise CodeReviewError(exc.code, 409, exc.detail) from None
+    if scope:
+        try:
+            if scope == "last-turn":
+                turn = git_scopes.last_turn(repo_root, parse_unified_diff)
+                return {"ok": True, "repo_path": str(repo_root), "branch": branch, "base_ref": "HEAD", "staged": False,
+                        "head_sha": head_sha, "scope": scope, **turn}
+            if scope == "branch":
+                clean_ref, left = git_scopes.branch_base(repo_root, "" if clean_ref == "HEAD" else clean_ref)
+                compared, more = [left, "HEAD"], {"merge_base": left}
+            else:
+                clean_ref, compared = "HEAD", ["HEAD" if head_sha else git_scopes.empty_tree(repo_root)]
+        except git_actions.GitActionRefused as exc:
+            raise CodeReviewError(exc.code, 409, exc.detail) from None
+        staged, more = False, {**more, "scope": scope}
+    diff_proc = worktrees.run_git(repo_root, *_DIFF_ARGS, "--unified=3", *compared, "--", limit=MAX_DIFF_BYTES)
     if diff_proc.returncode != 0:
         if diff_proc.stderr == "git output exceeded its bound":
             raise CodeReviewError("diff_too_large", 413)
         raise CodeReviewError("git_diff_failed", 400)
 
     parsed = parse_unified_diff(diff_proc.stdout)
+    if scope == "uncommitted":
+        try:
+            new = git_scopes.untracked(repo_root, parse_unified_diff, MAX_DIFF_BYTES - len(diff_proc.stdout))
+        except git_actions.GitActionRefused as exc:
+            raise CodeReviewError(exc.code, 409, exc.detail) from None
+        there = {item["path"] for item in new}       # git calls one that only left the index deleted
+        files = parsed["files"] = [item for item in parsed["files"] if item["path"] not in there] + new
+        parsed["stats"] = {"files_changed": len(files), **{key: sum(item[key] for item in files) for key in ("additions", "deletions")}}
+    more["compared"] = compared
     return {
+        **more,
         "ok": True,
         "repo_path": str(repo_root),
         "branch": branch,
@@ -269,6 +338,66 @@ def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool) -> di
         "files": parsed["files"],
         "stats": parsed["stats"],
     }
+
+
+def _full_versions(repo_root: Path, compared: list[str], renamed_from: list[str]) -> list[dict[str, str]] | str:
+    """Both versions of each changed Python file, or why they could not be read. *renamed_from*:
+    the old names that git needs to see a script renamed to a Python file as a rename.
+
+    They come from git, as one diff with every line in it: no file of the checkout is opened
+    here, so a link in it cannot lead the reader outside the approved folder."""
+    try:
+        proc = worktrees.run_git(
+            repo_root, *_DIFF_ARGS, "--unified=1000000", *compared, "--",
+            *(f"*{suffix}" for suffix in codeintel.PYTHON_SUFFIXES),
+            *(f":(literal){name}" for name in renamed_from), limit=MAX_SOURCE_BYTES,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+    if proc.returncode != 0:
+        return "too_large" if proc.stderr == "git output exceeded its bound" else "unavailable"
+    found = []
+    for item in parse_unified_diff(proc.stdout)["files"]:
+        old: list[str] = []
+        new: list[str] = []
+        for hunk in item["hunks"]:
+            for line in hunk["lines"]:
+                text = line["text"].replace("\r", " ")
+                if line["kind"] != "add":
+                    old.append(text)
+                if line["kind"] != "del":
+                    new.append(text)
+        found.append({"path": item["path"], "old_path": item["old_path"], "old": "\n".join(old), "new": "\n".join(new)})
+    return found
+
+
+def _read_reviewed_diff(repo_path: str | None, *, base_ref: str, staged: bool, scope: Scope = "") -> dict[str, Any]:
+    """The diff, with the functions each Python file changed and the calls between them. They are
+    read from git, so a file git does not know yet and what a turn changed have none."""
+    diff = _read_repo_diff(repo_path, base_ref=base_ref, staged=staged, scope=scope)
+    compared = diff.pop("compared", None)
+    diff["data_flow"] = []
+    python = [item for item in diff["files"]
+              if compared and not item.get("untracked") and item["path"].endswith(codeintel.PYTHON_SUFFIXES)]
+    for item in diff["files"]:
+        item["functions"] = None  # not a Python file
+    if not python:
+        return diff
+    versions = _full_versions(
+        Path(diff["repo_path"]), compared,
+        [item["old_path"] for item in python if not item["old_path"].endswith(codeintel.PYTHON_SUFFIXES)],
+    )
+    changes = codeintel.analyse_changes([] if isinstance(versions, str) else versions)
+    missing = {
+        "functions": [],
+        "outside_changed": False,
+        "unread": {"reason": versions if isinstance(versions, str) else "unavailable", "side": None, "line": None},
+    }
+    for item in python:
+        # A rename or a mode change without a changed line has no text to compare.
+        item.update(changes["files"].get(item["path"], missing) if item["hunks"] else {**missing, "unread": None})
+    diff["data_flow"] = changes["data_flow"]
+    return diff
 
 
 def _session_path(review_id: str) -> Path:
@@ -282,7 +411,7 @@ def _load_session_unlocked(review_id: str) -> dict[str, Any]:
     if not path.is_file() or path.is_symlink():
         raise CodeReviewError("review_not_found", 404)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(open_text(path.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         raise CodeReviewError("review_not_found", 404) from None
     if not isinstance(data, dict) or data.get("review_id") != review_id:
@@ -298,11 +427,28 @@ def _list_sessions_sync() -> list[dict[str, Any]]:
             if entry.is_symlink() or not _REVIEW_ID_RE.fullmatch(entry.stem):
                 continue
             with suppress(OSError, ValueError):
-                parsed = json.loads(entry.read_text(encoding="utf-8"))
+                parsed = json.loads(open_text(entry.read_text(encoding="utf-8")))
                 if isinstance(parsed, dict) and parsed.get("review_id") == entry.stem:
                     sessions.append(parsed)
         sessions.sort(key=lambda item: float(item.get("updated_at") or 0.0), reverse=True)
         return sessions
+
+
+def reviews_by_checkout() -> dict[str, list[dict[str, Any]]]:
+    """D05 — the saved reviews by the exact folder each was opened on, newest first."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    for review in _list_sessions_sync():
+        found.setdefault(str(review.get("repo_path") or ""), []).append(review)
+    return found
+
+
+def checkout_refusal(repo_path: str) -> str | None:
+    """D05 — why a review may not open *repo_path*, or None."""
+    try:
+        _resolve_scoped_repo(repo_path)
+    except CodeReviewError as exc:
+        return exc.reason
+    return None
 
 
 def _evict_oldest_unlocked(directory: Path) -> None:
@@ -325,6 +471,7 @@ class CreateReviewSessionBody(BaseModel):
     repo_path: str = Field(default="", max_length=512)
     base_ref: str = Field(default="HEAD", min_length=1, max_length=120)
     staged: bool = False
+    scope: Scope = ""
 
 
 class AddReviewCommentBody(BaseModel):
@@ -354,7 +501,7 @@ class PreparePrDraftBody(BaseModel):
 
 
 def _create_session_sync(body: CreateReviewSessionBody) -> dict[str, Any]:
-    diff_info = _read_repo_diff(body.repo_path, base_ref=body.base_ref, staged=body.staged)
+    diff_info = _read_repo_diff(body.repo_path, base_ref=body.base_ref, staged=body.staged, scope=body.scope)
     now = time.time()
     review_id = f"rev-{uuid.uuid4().hex[:12]}"
     session = {
@@ -364,6 +511,7 @@ def _create_session_sync(body: CreateReviewSessionBody) -> dict[str, Any]:
         "branch": diff_info["branch"],
         "base_ref": diff_info["base_ref"],
         "staged": diff_info["staged"],
+        "scope": body.scope,
         "head_sha": diff_info["head_sha"],
         "stats": diff_info["stats"],
         "comments": [],
@@ -535,14 +683,16 @@ async def code_review_diff(
     repo_path: str = Query("", max_length=512),
     base_ref: str = Query("HEAD", min_length=1, max_length=120),
     staged: bool = Query(False),
+    scope: Literal["", "uncommitted", "branch", "last-turn"] = Query(""),
 ):
     try:
         return nocache_json(
             await asyncio.to_thread(
-                _read_repo_diff,
+                _read_reviewed_diff,
                 repo_path,
                 base_ref=base_ref,
                 staged=staged,
+                scope=scope,
             )
         )
     except CodeReviewError as exc:

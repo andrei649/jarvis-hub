@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
 
 from agents.core.paths import data_path
+from agents.core.security.store_seal import open_text, seal_text
 
 _DEFAULT_FILE = data_path("market") / "watchlist.json"
 _DEFAULT_MAX_KEEP = 500
@@ -42,16 +44,18 @@ class WatchlistStore:
     # ── persistence (mirrors the 0.34/0.37/0.46 stores) ───────────────────────
     def _read(self) -> list[dict]:
         try:
-            data = json.loads(self._path.read_text(encoding="utf-8"))
+            data = json.loads(open_text(self._path.read_text(encoding="utf-8")))
         except (FileNotFoundError, ValueError, OSError):
             return []
-        return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+        rows = [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+        # A limit that is no number (an earlier version stored NaN) is no limit: no answer could carry it.
+        return [{**r, **{key: None for key in ("low", "high") if isinstance(r.get(key), float) and not math.isfinite(r[key])}} for r in rows]
 
     def _write_atomic(self, items: list[dict]) -> None:
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(items, fh, ensure_ascii=False)
+                fh.write(seal_text(json.dumps(items, ensure_ascii=False)))      # H495
             os.replace(tmp, self._path)
         except Exception:
             with contextlib.suppress(OSError):

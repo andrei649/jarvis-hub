@@ -15,7 +15,8 @@ The rules — Hermes', with Nerva's guards:
 * A value is expanded when it is loaded for use (``settings_db.get_value``,
   ``settings_db.read_setting`` and the orchestrator's runtime settings, which
   ``settings_db.interpolated`` expands), against the process environment as it is at that
-  moment. The stored row keeps the reference; the views the admin panel, ``nerva config``
+  moment; a key bound to an external secret source (H254) is what its source supplies, or
+  unset, and never the copy the environment may still hold. The stored row keeps the reference; the views the admin panel, ``nerva config``
   and an export read (``get_all``/``get_category``) show it as written.
 * Only strings, recursively inside lists and objects; keys, numbers and booleans are not
   touched. Whitespace inside the braces is ignored. One pass: what a variable holds is
@@ -70,6 +71,9 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from agents.core.env_config import external_value, in_use, names_secret
+from agents.core.secret_refs import is_reference, names, value_of
+
 logger = logging.getLogger("jarvis.settings")
 
 _REF = re.compile(r"\$\{([^}]+)\}")
@@ -97,6 +101,38 @@ _warned_unset: set[tuple[str, str]] = set()
 _warned_sources: set[str] = set()
 _warned_refused: set[tuple[str, str, str]] = set()
 _seen: OrderedDict[str, list[str]] = OrderedDict()
+
+
+class _HubEnviron(Mapping):
+    """``os.environ`` as the hub's own reads see it: a key bound to an external secret source
+    holds its source's value, or is not set, whatever copy the process environment has."""
+
+    def __getitem__(self, name: str) -> str:
+        if is_reference(name):                  # H272: a name of settings_db.env_ref_names
+            value = value_of(names(name)[0])
+        else:
+            claimed, value = external_value(name)
+            if not claimed:
+                value = in_use(name, os.environ[name])
+        if value is None:
+            raise KeyError(name)
+        return value
+
+    @staticmethod
+    def withheld(name: str) -> bool:
+        """H272 — *name* is set, to a stored secret that has no value now: it reads as blank."""
+        return names_secret(os.environ.get(name))
+
+    def __iter__(self):
+        return (name for name in os.environ if name in self)
+
+    def __len__(self) -> int:
+        return sum(1 for _name in self)
+
+
+def hub_environ() -> Mapping[str, str]:
+    """A live, read-only view for code that looks names up in a mapping it is given."""
+    return _HubEnviron()
 
 
 def _safe(text: object, limit: int = 120) -> str:
@@ -173,7 +209,7 @@ def references(value: Any, environ: Mapping[str, str] | None = None, *,
     """The environment variables *value* names, in order, each once: ``{"name", "set"}``
     (whether the environment holds it now), plus ``refused`` (why) for one *refuse* says
     the setting may not name. Names only, never a value."""
-    env = os.environ if environ is None else environ
+    env = hub_environ() if environ is None else environ
     out: list[dict[str, Any]] = []
     known: set[str] = set()
     for text in _strings(value):
@@ -281,6 +317,8 @@ def _expand_text(text: str, setting: str, env: Mapping[str, str], *, quiet: bool
                 if not quiet:
                     _warned_unset.discard((setting, name))   # warn again if it goes away
                 return env[name]
+            if name and isinstance(env, _HubEnviron) and env.withheld(name):
+                return ""                                # never the text of either reference
             if source == ENV and not quiet:
                 _warn_unset(setting, name)
             return match.group(0)
@@ -299,20 +337,20 @@ def expand(value: Any, *, setting: str, environ: Mapping[str, str] | None = None
     """*value* with every ``${NAME}`` / ``${env:NAME}`` the environment holds replaced, a
     copy (*value* is not changed). *setting* (``category.key``) names it in a warning; a
     variable *refuse* gives a reason for stays as written, and that reason is warned once."""
-    env = os.environ if environ is None else environ
+    env = hub_environ() if environ is None else environ
     return _walk(value, lambda text: _expand_text(text, setting, env, refuse=refuse))
 
 
 def snapshot(names: Iterable[str], environ: Mapping[str, str] | None = None) -> dict[str, str | None]:
     """What each variable in *names* holds now, as a digest (None when it is unset): the
     key a load cache compares with :func:`changed`. Never a value."""
-    env = os.environ if environ is None else environ
+    env = hub_environ() if environ is None else environ
     return {name: (_digest(env[name]) if name in env else None) for name in names}
 
 
 def changed(snap: Mapping[str, str | None], environ: Mapping[str, str] | None = None) -> bool:
     """Whether a variable in *snap* holds something else now (set, unset or rotated)."""
-    env = os.environ if environ is None else environ
+    env = hub_environ() if environ is None else environ
     for name, digest in snap.items():
         now = env.get(name)
         if (None if now is None else _digest(now)) != digest:
@@ -371,7 +409,7 @@ def preserve(new: Any, old: Any, *, setting: str, environ: Mapping[str, str] | N
     process) put back as the reference. An empty string is written as it is: it is never a
     secret, and it is how a reference is cleared. A reference *refuse* refuses never
     expands, so nothing is matched against what its variable holds."""
-    env = os.environ if environ is None else environ
+    env = hub_environ() if environ is None else environ
     if not has_refs(old):
         return new
     return _keep(new, old, setting, env, refuse)

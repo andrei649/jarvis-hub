@@ -41,7 +41,7 @@ it('attaches matching notes only to the chosen hub chat turn', async () => {
   const excerpt = { name: 'Inbox/Workshop.md', text: 'Synthetic workspace note' };
   const requests = [];
   dom.window.fetch = async (url, options = {}) => {
-    requests.push([url, options.body && JSON.parse(options.body)]);
+    requests.push([url, options.body && JSON.parse(options.body), options.headers]);
     return { ok: true, json: async () => url.includes('/retrieve')
       ? { ok: true, attachments: [excerpt] } : { reply: 'OK' } };
   };
@@ -55,6 +55,8 @@ it('attaches matching notes only to the chosen hub chat turn', async () => {
   expect(requests.filter(([url]) => url === '/chat').map(([, body]) => body)).toEqual([
     { message: 'workshop' }, { message: 'workshop', attachments: [excerpt] }, { message: 'workshop' },
   ]);
+  // H388: this window speaks the reply, and says so with every question.
+  expect(requests.filter(([url]) => url === '/chat').map(([, , headers]) => headers['X-Nerva-Spoken'])).toEqual(['1', '1', '1']);
 });
 
 it('masks OpenRouter and the later voice key, then preserves masks on save', async () => {

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .env_config import env_flag, env_json_object, env_str
 from .environment_probe import _build_probe_line
-from .environments.targets import default_targets
+from .environments.target_config import effective_targets
 
 _toolchain_cache: dict[tuple[str, str, str], str | None] = {}
 _toolchain_lock = threading.Lock()
@@ -24,7 +24,7 @@ _MAX_FACT = 4096
 def _targets_for(coordinator) -> list:
     registry = getattr(coordinator, '_targets', None)
     if registry is None:
-        return list(default_targets())
+        return list(effective_targets())
     return [registry.snapshot(name) for name in registry.names()]
 
 
@@ -130,7 +130,8 @@ def execution_guidance_context(coordinator, agent_id: str) -> dict:
             continue
         if target.backend == 'docker' and docker_active:
             lines.append(f'{target.name} (docker): shell commands in container; cwd /workspace; '
-                         'container OS/user unknown until selected. Other tools may use different machines.')
+                         'container OS/user unknown until selected. Other tools may use different machines.'
+                         + (' Files in /workspace stay from one command to the next.' if target.limits.session else ''))
         elif target.backend == 'local' and local_roots:
             local_available = True
             lines.append(f'{target.name} (local): one argv command, no shell operators; '

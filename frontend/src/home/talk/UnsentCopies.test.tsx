@@ -93,3 +93,16 @@ it('reports storage failure and never claims the latest draft is safe', async ()
   await screen.findByText(/Saving stopped/);
   expect(screen.queryByText('Unsent text saved')).toBeNull();
 });
+
+it('names the attachments a reload loses, also when nothing was typed', async () => {
+  const view = render(<UnsentCopies {...props} draft="" attached={['costs.txt', 'photo.png']} />);
+  start();
+  await screen.findByText('Unsent text saved');
+  view.unmount();
+  render(<UnsentCopies {...props} draft="" />);
+  fireEvent.change(screen.getByLabelText('Local passphrase'), {target:{value:'synthetic test phrase'}});
+  click('Unlock');
+  const lost = await screen.findByRole('note');
+  expect(lost.textContent).toContain('These attachments of the draft are lost.');
+  expect(Array.from(lost.querySelectorAll('li'), row => row.textContent)).toEqual(['costs.txt', 'photo.png']);
+});

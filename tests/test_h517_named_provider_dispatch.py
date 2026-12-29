@@ -46,7 +46,9 @@ async def approve(named, side, provider_id, *, transcript=None, failing=False):
         source += "\nraise SystemExit(3)\n"
     script.write_text(source)
     argv = [_py(), str(script)] + (["--out", "{output}"] if side == "tts" else ["--audio", "{audio}"])
-    code, result = await command_settings.request(named.rig.orch, side, argv, provider_id=provider_id)
+    code, result = await command_settings.request(
+        named.rig.orch, side, argv, provider_id=provider_id,
+        voice_capability="stock" if side == "tts" else None)        # H525: else it needs a consent of its own
     assert code == 202, result
     task_id = result["pending"]
     await named.rig.worker.apply_decision(task_id, "accept", decided_by="owner")
@@ -132,7 +134,8 @@ async def test_named_persona_and_local_only_gates_precede_execution(named, monke
     engine._speak_fish = AsyncMock(return_value="vendor")
     engine._speak_piper = AsyncMock(return_value="safe-local")
     result = await engine.speak("hello", voice="provider:fish_test", lang="en")
-    assert result == ("safe-local" if local_only else "safe-edge")
+    # H525: without a consent for the command's voice, a voice of this machine answers before Edge.
+    assert result == "safe-local"
     assert _records(named.tmp) == []
     engine._speak_fish.assert_not_awaited()
 
@@ -314,14 +317,14 @@ async def test_stt_whisper_handoff_cannot_retarget_named_provider(named, monkeyp
     await approve(named, "stt", "beta")
     settings_db.put_category("voice", {"stt_engine": "auto", "stt_command_provider": "alpha"})
     engine = stt_engine(model=object())
-    original = engine.transcribe
+    original = engine._hear_now
 
-    def delayed(audio, language):
+    def delayed(*recording):
         # The existing thread handoff reevaluates the engine choice. A change
         # may select a command, but must not borrow a different named identity.
         settings_db.put_category("voice", {"stt_engine": "command", "stt_command_provider": "beta"})
-        return original(audio, language)
+        return original(*recording)
 
-    monkeypatch.setattr(engine, "transcribe", delayed)
+    monkeypatch.setattr(engine, "_hear_now", delayed)
     assert await engine.transcribe_async(WAV, "en") == "alpha speech"
     assert len(_records(named.tmp)) == 1

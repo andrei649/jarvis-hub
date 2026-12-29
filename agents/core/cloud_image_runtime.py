@@ -15,13 +15,17 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import estop
+import httpx
+
+from . import estop, image_cancel, image_origin
 from .autonomy.executor import ExecutionGuardDeclined
 from .autonomy.queue import MediationStateUnavailable, TaskQueue
 from .env_config import env_flag, env_str
 from .http_client import PluginHTTPClient, PluginTimeouts
 from .image_generation_runtime import _task_binding
 from .kernel import Action, Verdict, kernel_enabled
+from .llm.key_pools import PoolKey
+from .llm.provider_routing import ProviderRoutingInvalid, image_provider_block
 from .media_backends import (
     codex_image,
     deepinfra_image,
@@ -93,11 +97,18 @@ _CODE_DIGESTS = {PLUGIN: _CODE_DIGEST, FAL_PLUGIN: _FAL_CODE_DIGEST,
                      + Path(xai_image.__file__).read_bytes() + Path(fal_image.__file__).read_bytes()).hexdigest(),
                  DEEPINFRA_PLUGIN: hashlib.sha256(Path(__file__).read_bytes()
                      + Path(deepinfra_image.__file__).read_bytes() + Path(fal_image.__file__).read_bytes()).hexdigest()}
+#: What each plugin's provider is called where a person chooses it.
+PROVIDER_NAMES = {PLUGIN: "openai", FAL_PLUGIN: "fal", CODEX_PLUGIN: "openai-codex", OPENROUTER_PLUGIN: "openrouter",
+                  KREA_PLUGIN: "krea", XAI_PLUGIN: "xai", DEEPINFRA_PLUGIN: "deepinfra"}
 _OPENROUTER_OPTIONS = {"backend", "model", "size", "references", "aspect_ratio_exact",
                       "resolution", "quality", "background", "output_compression", "seed", "n"}
 _KREA_OPTIONS = {"backend", "model", "size", "aspect_ratio", "creativity", "seed", "image_style_references"}
 _XAI_OPTIONS = {"backend", "model", "size", "references", "resolution", "quality", "n"}
 _DEEPINFRA_OPTIONS = {"backend", "model", "size", "aspect_ratio", "references", "n"}
+
+
+#: The provider could not be reached at all: the request was not sent.
+PROVIDER_UNREACHABLE = "cloud_image_provider_unreachable"
 
 
 class _Declined(ValueError):
@@ -320,13 +331,13 @@ class CloudImageRuntime:
         # switch those); without one, the module table is asked.
         self.gate = gate
         self.root = Path(root) if root is not None else data_root()
-        self.key = key or (lambda: env_str("OPENAI_API_KEY"))
+        self.key = key or PoolKey("openai-responses")
         self.fal_key = fal_key or (lambda: env_str("FAL_KEY"))
         self.codex_source = codex_source or codex_image.configured_source
-        self.openrouter_key = openrouter_key or (lambda: env_str("OPENROUTER_API_KEY"))
+        self.openrouter_key = openrouter_key or PoolKey("openrouter")
         self.krea_key = krea_key or (lambda: env_str("KREA_API_KEY"))
-        self.xai_key = xai_key or (lambda: env_str("XAI_API_KEY"))
-        self.deepinfra_key = deepinfra_key or (lambda: env_str("DEEPINFRA_API_KEY"))
+        self.xai_key = xai_key or PoolKey("xai")
+        self.deepinfra_key = deepinfra_key or PoolKey("deepinfra")
         self.poll_sleep = poll_sleep
         self.resolver, self.transport_factory = resolver, transport_factory
         self._claim = contextvars.ContextVar("cloud_image_claim", default=None)
@@ -336,10 +347,10 @@ class CloudImageRuntime:
         return _safe(self.root / "media" / "cloud-image")
 
     def _configuration(self, plugin=PLUGIN):
-        key = (codex_image.resolve_credential(self.codex_source) if plugin == CODEX_PLUGIN
-               else {FAL_PLUGIN: self.fal_key, OPENROUTER_PLUGIN: self.openrouter_key,
-                     KREA_PLUGIN: self.krea_key, XAI_PLUGIN: self.xai_key,
-                     DEEPINFRA_PLUGIN: self.deepinfra_key}.get(plugin, self.key)())
+        source = {FAL_PLUGIN: self.fal_key, OPENROUTER_PLUGIN: self.openrouter_key,
+                  KREA_PLUGIN: self.krea_key, XAI_PLUGIN: self.xai_key,
+                  DEEPINFRA_PLUGIN: self.deepinfra_key}.get(plugin, self.key)
+        key = codex_image.resolve_credential(self.codex_source) if plugin == CODEX_PLUGIN else source()
         if plugin != CODEX_PLUGIN and (not isinstance(key, str) or not key.strip()):
             raise _Declined("credential_not_configured", "cloud image credential unavailable")
         # Bind the sidecar publisher implementation before recording this configuration.
@@ -349,7 +360,7 @@ class CloudImageRuntime:
         version = _VERSIONS[plugin]
         code_digest = _CODE_DIGESTS[plugin]
         material = (key.access_token + "\0" + key.base_url + "\0" + key.account_id
-                    if plugin == CODEX_PLUGIN else key)
+                    if plugin == CODEX_PLUGIN else source.accounts() if isinstance(source, PoolKey) else key)
         digest = hashlib.sha256((version + code_digest + "\0" + material).encode()).hexdigest()
         name = {FAL_PLUGIN: "fal-configuration", CODEX_PLUGIN: "codex-configuration",
                 OPENROUTER_PLUGIN: "openrouter-configuration", KREA_PLUGIN: "krea-configuration",
@@ -415,6 +426,7 @@ class CloudImageRuntime:
         return task_id
 
     def status(self):
+        from .media_backends import image_controls
         from .media_backends.fal_catalog import DEFAULT_MODEL, FAL_MODELS
         from .media_backends.openai_image import MODEL, SIZES
         from .plugin_gate import BUILTIN_PLUGINS
@@ -510,7 +522,8 @@ class CloudImageRuntime:
             "model_capabilities": deepinfra_image.model_capabilities(deepinfra_models),
             "reachable": None, "reason": "not_probed" if deepinfra_models else "catalog_required",
         }
-        return {
+        controls = image_controls.cloud()
+        shown = {
             "configured": configured,
             "provider": "openai",
             "model": MODEL,
@@ -538,6 +551,22 @@ class CloudImageRuntime:
                 "reachable": None, "reason": "not_probed" if fal_configured else "unavailable",
             }, **extra_providers},
         }
+        for name, row in shown["providers"].items():
+            row["controls"] = controls[name]
+        return shown
+
+    def offer(self):
+        """H296 — the cloud providers a proposal may name now: ``{name: {"models", "references"}}``,
+        the default model first. DeepInfra is there without models until its catalog was read."""
+        found = {}
+        for name, row in self.status()["providers"].items():
+            if not row["configured"] and not row.get("catalog_refresh_available"):
+                continue
+            models = sorted(row["models"], key=lambda model, first=row["default_model"]: model != first)
+            caps = row["model_capabilities"].values()
+            found[name] = {"models": models,
+                           "references": max((c.get("max_reference_images") or 0 for c in caps), default=0)}
+        return found
 
     def _available(self, *, plugin=PLUGIN, probe_signing=True):
         from .plugin_gate import BUILTIN_PLUGINS
@@ -589,6 +618,8 @@ class CloudImageRuntime:
             fields.add("enhance")
         if plugin == DEEPINFRA_PLUGIN and not refresh:
             fields.add("catalog_digest")
+        if plugin == OPENROUTER_PLUGIN:
+            fields.add("provider_routing")
         if (not isinstance(value, dict) or set(value) != fields
                 or payload["method"] != ("GET" if continuation or refresh else "POST")):
             raise ValueError("invalid cloud image request")
@@ -619,6 +650,13 @@ class CloudImageRuntime:
                 if clean.get("surface") == "images":
                     options["aspect_ratio_exact"] = clean.get("aspect_ratio")
                 valid_version = value["version"] == OPENROUTER_VERSION
+                # H583: the constraints the owner approved are the ones in force, or nothing is sent.
+                try:
+                    in_force = image_provider_block(clean.get("surface"))
+                except ProviderRoutingInvalid:
+                    raise _Declined("provider_routing_invalid", "OpenRouter routing settings unusable") from None
+                if value["provider_routing"] != in_force:
+                    raise _Declined("provider_routing_changed", "OpenRouter routing settings changed")
             elif enhancement:
                 normalized = krea_enhance._checked_body(body)
                 valid_version = value["version"] == KREA_VERSION
@@ -769,6 +807,8 @@ class CloudImageRuntime:
                 or source.payload.get("method") != "POST" or "resume" in source.payload["image"]):
             raise ValueError("invalid Krea source")
         self._bound(source)
+        if image_cancel.marked(self._path(source, "cancel")) is not None:
+            raise _Declined(image_cancel.CANCELLED, "the owner cancelled this Krea job")
         original = source.payload["image"]
         binding = _task_binding(source)
         job = _json(self._path(source, "job"))
@@ -841,6 +881,22 @@ class CloudImageRuntime:
             raise ValueError("unsupported cloud image backend")
         catalog = self.catalog() if plugin == DEEPINFRA_PLUGIN else None
         body = _normalize_body(plugin, prompt, options, self.root, catalog=catalog)
+        return self._propose(plugin, body, origin, actor, catalog=catalog)
+
+    def again(self, task, origin, *, actor="jarvis"):
+        """Propose what *task* asked for once more: a new request, with an approval of its own."""
+        image, plugin = task.payload["image"], task.payload["plugin"]
+        self._bound(task)
+        if "resume" in image:
+            return self.resume(image["resume"]["task_id"], origin, actor=actor)
+        if "enhance" in image:
+            return self.enhance(image["enhance"]["task_id"], origin, actor=actor)
+        if task.payload["method"] == "GET":
+            return self.refresh_catalog(PROVIDER_NAMES[plugin], origin, actor=actor)
+        catalog = self.catalog() if plugin == DEEPINFRA_PLUGIN else None
+        return self._propose(plugin, dict(image["body"]), origin, actor, catalog=catalog)
+
+    def _propose(self, plugin, body, origin, actor, *, catalog=None):
         endpoint = _endpoint(plugin, body)
         self._available(plugin=plugin)
         _, generation = self._configuration(plugin)
@@ -857,6 +913,8 @@ class CloudImageRuntime:
         }
         if plugin == DEEPINFRA_PLUGIN:
             payload["image"]["catalog_digest"] = self._catalog_digest(catalog)
+        if plugin == OPENROUTER_PLUGIN:
+            payload["image"]["provider_routing"] = image_provider_block(body["surface"])
         self.validate(payload)
         task_id = self.worker.govern_enqueue(
             agent=actor,
@@ -893,6 +951,16 @@ class CloudImageRuntime:
         }:
             raise _Declined("approved_payload_changed", "cloud image approval changed")
 
+    @staticmethod
+    def write_new(path, row):
+        """Keep *row* in a record that is not there yet; FileExistsError when it is."""
+        _write(path, json.dumps(row).encode())
+
+    def _wanted(self, task):
+        """Refuse what the owner cancelled (H598): before it is sent, and again before it is kept."""
+        if image_cancel.marked(self._path(task, "cancel")) is not None:
+            raise _Declined(image_cancel.CANCELLED, "the owner cancelled this picture")
+
     def guard(self, task):
         self._claim.set(None)
         if not matches(task):
@@ -900,6 +968,7 @@ class CloudImageRuntime:
         try:
             self.validate(task.payload)
             self._bound(task)
+            self._wanted(task)
             if (
                 task.autonomy_level != "ask"
                 or task.decision not in {"accept", "edit"}
@@ -947,6 +1016,11 @@ class CloudImageRuntime:
             raise ValueError("cloud image artifact changed")
         if self._artifact_limit(task) == 4096:
             self._artifact_proof(task, done, data)
+        body = task.payload["image"]["body"]
+        image_origin.write(
+            artifact["artifact_id"], sha256=done["sha256"], task=task, where="cloud",
+            provider=PROVIDER_NAMES[task.payload["plugin"]], model=str(body.get("selected_model") or body["model"]),
+            sources=image_origin.asked_sources(task), made_at=done["created_at"], root=self.root)
         result = {"ok": True, "kind": "image", "result": artifact}
         warning = None
         if done.get("catalog_id"):
@@ -1064,7 +1138,7 @@ class CloudImageRuntime:
             view.state = "ready"
         except Exception:
             try:
-                if task.payload["plugin"] == KREA_PLUGIN:
+                if view.state != "cancelled" and task.payload["plugin"] == KREA_PLUGIN:
                     source = (self._resume_source(task.payload) if "resume" in task.payload["image"] else task)
                     if not self._path(source, "complete").exists():
                         job = _json(self._path(source, "job"))
@@ -1098,11 +1172,21 @@ class CloudImageRuntime:
         fingerprint = TaskQueue.execution_fingerprint(task)
         if not matches(task) or not isinstance(claim, _Claim) or not claim.consume(fingerprint):
             return {"status": "refused", "reason": "cloud image execution claim required"}
+
+        async def cancelled():
+            # The connection is closed. A request that was sent stays sent, and may be paid for.
+            return {"status": "refused", "reason": image_cancel.CANCELLED,
+                    "sent": self._path(task, "attempt").exists()}
+
+        return await image_cancel.stoppable(self._path(task, "cancel"), self._make(task, fingerprint), ended=cancelled)
+
+    async def _make(self, task, fingerprint):
         # How far this attempt got decides what an error means (review round 5, item 8):
         # "preflight" — nothing sent; "dialled" — the durable attempt marker is written
         # and the POST may be on the wire; "generated" — the provider answered with an
         # image; "published" — the recheck after the answer passed.
         phase = "preflight"
+        reached = False             # the provider was connected to, so the POST may be there
         job_id = None
         catalog_refresh = False
         resources = ExitStack()
@@ -1113,7 +1197,7 @@ class CloudImageRuntime:
             poll_url = None
             self.validate(task.payload)
             self._bound(task)
-            continuation = plugin == KREA_PLUGIN and "resume" in task.payload["image"]
+            continuation = reached = plugin == KREA_PLUGIN and "resume" in task.payload["image"]
             catalog_refresh = (plugin == DEEPINFRA_PLUGIN and task.payload["method"] == "GET")
             source = self._resume_source(task.payload) if continuation else task
             if plugin == KREA_PLUGIN:
@@ -1153,7 +1237,9 @@ class CloudImageRuntime:
                 request = {} if catalog_refresh else {"json": deepinfra_image.wire_body(approved_body)}
                 headers = deepinfra_image.auth_headers(key)
             elif plugin == OPENROUTER_PLUGIN:
-                request = {"json": openrouter_image.wire_body(_provider_body(plugin, approved_body), image_inputs)}
+                request = {"json": openrouter_image.wire_body(
+                    _provider_body(plugin, approved_body), image_inputs,
+                    task.payload["image"]["provider_routing"])}
                 headers = openrouter_image.auth_headers(key)
             elif plugin == KREA_PLUGIN:
                 request = {"json": (krea_enhance.wire_body(approved_body) if "enhance" in task.payload["image"]
@@ -1183,6 +1269,7 @@ class CloudImageRuntime:
             def live_check(method, url):
                 self.validate(task.payload)
                 self._bound(task)
+                self._wanted(task)
                 if estop.is_engaged():
                     raise _Declined("estop_engaged", "cloud image dispatch refused")
                 if not ((method == task.payload["method"] and url == endpoint) or
@@ -1258,6 +1345,7 @@ class CloudImageRuntime:
                                 "Accept": "application/json",
                             },
                         ) as response:
+                            reached = True
                             if (
                                 response.status_code not in ({200, 202} if plugin == KREA_PLUGIN else {200})
                                 or response.headers.get("content-encoding", "identity") != "identity"
@@ -1397,7 +1485,7 @@ class CloudImageRuntime:
             # fixed reason code ever leaves here.
             result = ({"status": "refused" if isinstance(exc, _Declined) else "failed",
                        "reason": exc.reason if isinstance(exc, _Declined) else "cloud_image_catalog_refresh_failed"}
-                      if catalog_refresh else _attempt_result(phase, exc))
+                      if catalog_refresh else _attempt_result(phase, exc, reached=reached))
             if job_id is not None:
                 result["job_id"] = job_id
                 result["submission_replayed"] = False
@@ -1408,7 +1496,7 @@ class CloudImageRuntime:
             resources.close()
 
 
-def _attempt_result(phase, exc):
+def _attempt_result(phase, exc, *, reached=True):
     """The executor's result for an attempt that stopped at *phase* with *exc* (review
     round 5, item 8). It was ``{"status": "unknown"}`` on every path, which the worker
     recorded as a SUCCESS."""
@@ -1428,6 +1516,12 @@ def _attempt_result(phase, exc):
     if phase == "dialled":
         if isinstance(exc, _ProviderFailed):
             return {"status": "failed", "reason": exc.reason}
+        if not reached and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+            # No connection was made, so the provider has no request and no payment.
+            return {"status": "failed", "reason": PROVIDER_UNREACHABLE}
+        if declined and exc.reason == image_cancel.CANCELLED:
+            # A stop from another process, seen before the picture was fetched from the provider's address.
+            return {"status": "refused", "reason": exc.reason, "sent": True}
         # A transport error after the dial: the POST may have been processed (and
         # paid). Never replayed; its result is not known.
         return {

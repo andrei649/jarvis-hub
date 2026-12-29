@@ -19,7 +19,7 @@ import { useAsync } from '../../app/hooks';
 import { useWorkspace } from '../../app/workspace';
 import { useI18n } from '../../i18n';
 import { navigate, useDocumentTitle } from '../../router';
-import { Button, ConfirmDialog, Dialog, Drawer, EmptyState, IconButton, LoadingBlock, Menu, PageHeader, TextField, useToast } from '../../ui';
+import { Button, ConfirmDialog, Dialog, Drawer, EmptyState, IconButton, LoadingBlock, Menu, Notice, PageHeader, TextField, useToast } from '../../ui';
 import { optionalRouteId } from '../shared/routeId';
 import type { PageProps } from '../types';
 import { ChatPane } from './ChatPane';
@@ -73,7 +73,7 @@ export function AssistantPage({ params }: PageProps) {
   const { t } = i18n;
   const toast = useToast();
   useDocumentTitle(t('nav.assistant'));
-  const { departments, departmentsLoaded, currentDepartment, setCurrentDepartmentId, posture } = useWorkspace();
+  const { departments, departmentsLoaded, departmentsError, refreshDepartments, currentDepartment, setCurrentDepartmentId, posture } = useWorkspace();
   const routeId = optionalRouteId(params.conversationId);
   const departmentId = currentDepartment?.id ?? null;
   const conversations = useAsync(
@@ -125,7 +125,11 @@ export function AssistantPage({ params }: PageProps) {
     return (
       <>
         <PageHeader title={t('nav.assistant')} />
-        <EmptyState icon="users" title={t('assistant.noDepartment')} body={t('shell.noDepartments')} />
+        {departmentsError ? (
+          <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void refreshDepartments()}>{t('common.retry')}</Button>}>
+            {describeError(i18n, departmentsError)}
+          </Notice>
+        ) : <EmptyState icon="users" title={t('assistant.noDepartment')} body={t('shell.noDepartments')} />}
       </>
     );
   }

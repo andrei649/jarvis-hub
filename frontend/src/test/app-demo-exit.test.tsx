@@ -60,6 +60,7 @@ vi.mock('../api/client', async importOriginal => ({
   ...await importOriginal<typeof import('../api/client')>(),
   apiGet: mocks.apiGet,
   postStream: vi.fn(),
+  postReconnectStream: vi.fn(),
 }));
 
 vi.mock('../api/live', () => ({
@@ -160,7 +161,7 @@ function dataSnapshot(label: string, demo: boolean) {
 }
 
 /** The demo's evidence: App's own seed, and what the demo loader committed. */
-const DEMO_EVIDENCE = ['Morning Jarvis', 'Raiffeisen quarterly review', 'Bucharest', 'SEEDED DEMO'];
+const DEMO_EVIDENCE = ['Morning Jarvis', 'Northwind quarterly review', 'Bucharest', 'SEEDED DEMO'];
 
 const latest = () => home.renders[home.renders.length - 1];
 const dataSignal = () => document.querySelector('[data-frame="runhead"] [data-signal="data"]')?.getAttribute('data-state') ?? null;

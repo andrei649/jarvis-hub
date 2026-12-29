@@ -43,7 +43,7 @@ def test_owner_can_page_tied_candidates_without_expanding_model_output(tmp_path,
         path = _write(tmp_path, sid, [_turn("user", f"needle {i}") for i in range(12)])
         os.utime(path, (1700000000, 1700000000))
     indexed = session_search.owner_candidates("needle")
-    monkeypatch.setattr(session_search, "_search_index", lambda *args: None)
+    monkeypatch.setattr(session_search, "_search_index", lambda *args: (None, "unavailable"))
     scanned = session_search.owner_candidates("needle")
     assert indexed["hits"] == scanned["hits"]
     assert len(scanned["hits"]) == 24
@@ -193,7 +193,7 @@ async def test_registers_as_an_ungated_tool_and_runs_through_tool_rpc(store):
     assert row["name"] == "session_search" and row["gated"] is False
     assert row["capability_id"] == "tool:session_search"
     assert row["input_schema"]["additionalProperties"] is False
-    assert row["input_schema"]["required"] == ["query"]
+    assert row["input_schema"]["properties"].keys() >= {"query", "session_id", "around_turn", "cursor"}
     out = await server.handle({"tool": "session_search", "args": {"query": "crown", "limit": 1}})
     assert out["ok"] is True and len(out["result"]["hits"]) == 1
     out = await server.handle({"tool": "session_search", "args": {"query": ""}})

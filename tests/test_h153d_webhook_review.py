@@ -414,7 +414,7 @@ def test_a_telegram_refusal_of_a_push_is_recorded_as_a_refusal(hub, monkeypatch,
     hook = _hook(client, deliver="telegram", deliver_only=True)
     reply = _post(client, hook, {"text": "hi"})
     assert len(telegram.client.posts) == 1
-    assert reply.json()["delivery"] == {"channel": "telegram", "ok": False, "reason": "telegram refused the message"}
+    assert reply.json()["delivery"] == {"channel": "telegram", "ok": False, "reason": "telegram refused the message: it does not let Nerva write to this chat"}
     assert _listed(client, hook["id"])["last_delivery"]["ok"] is False
 
 

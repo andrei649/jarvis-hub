@@ -18,12 +18,18 @@ the reviewed Nerva side of that seam:
   bound for the approval, recorded as the task's ``amount`` (the autonomy policy's money
   accounting); a price the provider reports after the run is recorded beside it.
 
+A backend the owner registered as data (H517, ``media_backend_catalog``) is a row too: it speaks
+the OpenAI videos protocol on this computer, reads no key and costs nothing. Text goes in and a
+video comes out: a still, a seed or a negative prompt is refused, not dropped.
+
 The OpenRouter video plugin is not adopted: it resolves its key through Hermes's runtime
 provider resolver (``hermes_cli.runtime_provider``) and uses ``requests`` directly.
 """
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import importlib
 import logging
 import math
@@ -33,6 +39,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agents.core.env_config import env_str
+from agents.core.llm import key_pools
 
 logger = logging.getLogger("jarvis.creative.video_providers")
 
@@ -53,6 +60,12 @@ class VideoProviderRow:
     host: str            # the API host the owner is told about
     media_hosts: tuple[str, ...]   # hosts whose media URLs it accepts as image inputs
     operations: tuple[str, ...] = ("generate",)
+    base_url: str = ""             # of the owner's own backend; "" for a provider of the table
+    models: tuple[str, ...] = ()   # what that backend serves
+
+    @property
+    def own(self) -> bool:
+        return bool(self.base_url)
 
 
 PROVIDERS: dict[str, VideoProviderRow] = {
@@ -67,6 +80,26 @@ PROVIDERS: dict[str, VideoProviderRow] = {
 
 #: Vendored plugin packages (``agents.vendor.hermes.plugins.video_gen.<name>``).
 ADOPTED_VIDEO_PLUGINS = ("fal", "xai", "deepinfra")
+
+
+#: The longest video asked of the owner's own backend, and the length when none is named.
+OWN_MAX_SECONDS, OWN_DEFAULT_SECONDS = 30, 5
+OWN_PRICE_BASIS = "your own backend on this computer"
+
+
+def own_rows() -> dict[str, VideoProviderRow]:
+    """The video backends the owner registered, read now."""
+    from agents.core.media_backend_catalog import PLUGIN, registry
+
+    return {row.name: VideoProviderRow(row.name, f"{row.name} (your own backend)", PLUGIN, "", row.host, (),
+                                       base_url=row.url, models=row.models)
+            for row in registry().list("video") if row.name not in PROVIDERS}
+
+
+def row_of(name: Any) -> VideoProviderRow | None:
+    if not isinstance(name, str):
+        return None
+    return PROVIDERS.get(name) or own_rows().get(name)
 
 
 # ── the vendored registry ────────────────────────────────────────────────────────
@@ -124,12 +157,35 @@ def plugin_module(name: str) -> Any:
 def chosen() -> str:
     """The provider the owner chose with consent (Integrations panel or ``.env``), or ""."""
     value = str(env_str(CHOICE_ENV, "") or "").strip().lower()
-    return value if value in PROVIDERS else ""
+    return value if value and row_of(value) else ""
 
 
 def key_set(name: str) -> bool:
-    row = PROVIDERS.get(name)
-    return bool(row and str(env_str(row.key, "") or "").strip())
+    """Whether this provider has what it needs: its key; the owner's own backend needs none."""
+    row = row_of(name)
+    return bool(row and (row.own or key_of(name)))
+
+
+#: The adopted video providers that are also model providers: their key is their pool's (H372).
+POOLED = frozenset({"xai", "deepinfra"})
+
+
+def key_of(name: str) -> str:
+    """The key a video request of this provider takes now, or ``""``: for a model provider the
+    first of its pool that does not rest (added keys count, removed ones do not)."""
+    if name in POOLED:
+        return key_pools.ready_key(name)
+    if name not in PROVIDERS:
+        return ""
+    return str(env_str(PROVIDERS[name].key, "") or "").strip()
+
+
+def accounts_of(name: str) -> str:
+    """What an approval is bound to: the provider's key, or every key of its pool; for the owner's
+    own backend its address and its models."""
+    if (row := row_of(name)) is not None and row.own:
+        return "\0".join((row.base_url, *row.models))
+    return key_pools.PoolKey(name).accounts() if name in POOLED else key_of(name)
 
 
 class VideoRequestError(ValueError):
@@ -224,6 +280,8 @@ def estimate(body: dict) -> dict:
     """``{"usd", "per_second", "seconds", "basis"}`` — an upper bound from verified prices.
 
     Raises :class:`VideoRequestError` ``price_unverified`` when Nerva has no verified price."""
+    if body["provider"] not in PROVIDERS:
+        return {"usd": 0.0, "per_second": 0.0, "seconds": int(body["billed_seconds"]), "basis": OWN_PRICE_BASIS}
     rate = _per_second(body)
     seconds = int(body["billed_seconds"])
     inputs = len(body.get("images", []))
@@ -265,7 +323,7 @@ def normalize_request(args: dict) -> dict:
     if set(args) - allowed:
         raise VideoRequestError("unsupported_video_option")
     name = args.get("provider") or chosen()
-    row = PROVIDERS.get(name) if isinstance(name, str) else None
+    row = row_of(name)
     if row is None:
         raise VideoRequestError("no_video_provider")
     operation = args.get("operation", "generate")
@@ -331,7 +389,14 @@ def normalize_request(args: dict) -> dict:
         images.append("reference:" + _image_ref(ref, row))
     body.update(aspect_ratio=aspect, resolution=resolution)
 
-    if name == "fal":
+    if row.own:
+        if images or negative is not None or seed is not None or audio is not None:
+            raise VideoRequestError("unsupported_video_option")
+        if model is not None and model not in row.models:
+            raise VideoRequestError("invalid_model")
+        seconds = duration or OWN_DEFAULT_SECONDS
+        body.update(model=model or row.models[0], duration=seconds, billed_seconds=seconds)
+    elif name == "fal":
         fal = plugin_module("fal")
         family_id = model or fal.DEFAULT_MODEL
         family = fal.FAL_FAMILIES.get(family_id)
@@ -392,6 +457,65 @@ def normalize_request(args: dict) -> dict:
     return body
 
 
+def size_of(body: dict) -> str:
+    """The OpenAI ``size`` of a body: its resolution is the short side, the aspect gives the long one."""
+    short = int(body["resolution"].rstrip("p"))
+    wide, high = (int(part) for part in body["aspect_ratio"].split(":"))
+    long = round(short * max(wide, high) / min(wide, high) / 2) * 2
+    return f"{long}x{short}" if wide >= high else f"{short}x{long}"
+
+
+def request_shape(name: str) -> dict[str, Any]:
+    """H296 — what one provider takes; see :func:`_table_shape`."""
+    if name in PROVIDERS:
+        return _table_shape(name)
+    return {"models": list(own_rows()[name].models), "resolutions": list(RESOLUTIONS),
+            "aspect_ratios": list(ASPECT_RATIOS), "operations": ["generate"], "required": ["prompt"],
+            "unused": ["image", "reference_images", "negative_prompt", "seed", "audio", "operation",
+                       "source_task_id"], "seconds": OWN_MAX_SECONDS}
+
+
+@functools.cache
+def _table_shape(name: str) -> dict[str, Any]:
+    """H296 — what :func:`normalize_request` takes for one provider, asked of it argument by
+    argument, so what a model is told and what is refused cannot drift apart: ``models``,
+    ``resolutions``, ``aspect_ratios``, ``operations``, ``seconds`` (the longest), ``required``
+    and ``unused`` (arguments it always refuses). Fixed for one release: nothing here is live."""
+    row = PROVIDERS[name]
+    models = sorted({"fal": FAL_PRICES, "xai": XAI_PRICES, "deepinfra": DEEPINFRA_PRICES}[name])
+    base = {"provider": name, "prompt": "x"}
+
+    def asked(**more: Any) -> list[dict]:
+        bodies = []
+        for model in models:
+            with contextlib.suppress(VideoRequestError):
+                bodies.append(normalize_request({**base, "model": model, "duration": 5, **more}))
+        return bodies
+
+    image = "0" * 32
+    samples = {"image": image, "reference_images": [image], "negative_prompt": "x", "seed": 1, "audio": True}
+    unused = [key for key, value in samples.items() if not asked(**{key: value})]
+    if row.operations == ("generate",):
+        unused += ["operation", "source_task_id"]
+    required = ["prompt"]
+    whole = {"model": models[0], "duration": 5}
+    for key in whole:
+        try:
+            normalize_request({**base, **{other: value for other, value in whole.items() if other != key}})
+        except VideoRequestError as exc:
+            if str(exc) == f"{key}_required":
+                required.append(key)
+    return {
+        "models": [m for m in models if any(b["model"] == m for more in ({}, {"image": image}, *(
+            {"resolution": r} for r in RESOLUTIONS)) for b in asked(**more))],
+        # A value the provider does not take falls back to its default: only one kept is offered.
+        "resolutions": [r for r in RESOLUTIONS if any(b["resolution"] == r for b in asked(resolution=r))],
+        "aspect_ratios": [a for a in ASPECT_RATIOS if any(b["aspect_ratio"] == a for b in asked(aspect_ratio=a))],
+        "operations": list(row.operations), "required": required, "unused": unused,
+        "seconds": max((b["billed_seconds"] for b in asked(duration=30)), default=30),
+    }
+
+
 __all__ = ["ADOPTED_VIDEO_PLUGINS", "ASPECT_RATIOS", "CHOICE_ENV", "DEEPINFRA_PRICES", "FAL_PRICES",
            "PRICE_SOURCE", "PROVIDERS", "RESOLUTIONS", "XAI_PRICES", "VideoProviderRow", "VideoRequestError", "chosen",
-           "estimate", "key_set", "normalize_request", "provider", "registry"]
+           "estimate", "key_set", "normalize_request", "own_rows", "provider", "registry", "request_shape", "row_of", "size_of"]

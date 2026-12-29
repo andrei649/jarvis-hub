@@ -378,6 +378,28 @@ describe('CompanyRoomPanel — proposing a goal and adding a criterion (H462)', 
     ].join('\n'));
   });
 
+  it('names the checks the hub can look at, sends the attempts, and shows a script as it will run', async () => {
+    const fn = mockFetch({
+      '/api/company/goals': ok({ ok: true, task_id: 13, title: 'Prepare the brief', card: [
+        'verify-1 runs exactly this source:', '  | if bad:', '  |     raise SystemExit(1)'] }),
+      '/api/company/runs': ok(BRIEF),
+    });
+    render(<CompanyRoomPanel />);
+    fireEvent.click(await screen.findByText('propose a goal'));
+    const forms = screen.getByRole('list', { name: 'checks the hub can look at' }).textContent;
+    for (const form of ['file exists:', 'file contains:', 'file sha256:', 'json value:', 'gate:']) expect(forms).toContain(form);
+    fireEvent.change(screen.getByLabelText('goal'), { target: { value: 'Prepare the brief' } });
+    fireEvent.change(screen.getByLabelText('verify'), { target: { value: 'gate: check.py' } });
+    fireEvent.change(screen.getByLabelText('steps'), { target: { value: 'draft: write it' } });
+    fireEvent.change(screen.getByLabelText('attempts'), { target: { value: '4' } });
+    fireEvent.click(screen.getByText('send for approval'));
+    const line = await screen.findByText((_t, el) => el?.children.length === 0 && el.textContent === '  |     raise SystemExit(1)');
+    expect(line.parentElement!.style.whiteSpace).toBe('pre-wrap');
+    const call = fn.mock.calls.find((c) => String(c[0]) === '/api/company/goals');
+    expect(JSON.parse(call[1].body).text).toBe(
+      'Prepare the brief\nverify: gate: check.py\nstep: draft: write it\nattempts: 4');
+  });
+
   it('composes the same text /goal takes, one prefixed line per line typed', () => {
     expect(composeGoalText({
       goal: '  Prepare the quarterly brief ', verify: 'the brief is in docs/\n\n a reviewer signs it ',
@@ -476,5 +498,30 @@ describe('CompanyRoomPanel — proposing a goal and adding a criterion (H462)', 
     await waitFor(() => expect(screen.getByText(/criteria you added: “the brief has a summary”/)).toBeTruthy());
     expect(screen.getByLabelText('criterion for run-1')).toBeTruthy();
     expect(screen.queryByLabelText('criterion for run-2')).toBeNull();
+  });
+
+  it('lists the goals that repeat, holds and releases one, and ends its repeating', async () => {
+    const goal = { id: 'a1b2c3d4e5f6', title: 'Weekly figures', paused: false, when: 'every Mon at 09:00 (Europe/Bucharest); no run yet' };
+    const fn = mockFetch({
+      '/api/jobs/': ok({ ok: true }),
+      '/api/company/runs': ok({ ...BRIEF, repeating: [goal, { ...goal, id: 'b2', title: 'Daily note', paused: true, when: 'paused' }] }),
+    });
+    localStorage.setItem('hud.admin_token', 'adm');
+    render(<CompanyRoomPanel />);
+    await waitFor(() => expect(screen.getByText('GOALS THAT REPEAT')).toBeTruthy());
+    expect(screen.getByText(/every Mon at 09:00/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('pause Weekly figures'));
+    await waitFor(() => expect(screen.getByText(/Weekly figures · paused · no new run opens/)).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('resume Daily note'));
+    await waitFor(() => expect(screen.getByText('Daily note · resumed')).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('stop repeating Weekly figures'));
+    await waitFor(() => expect(screen.getByText(/Weekly figures · ended · no new run opens/)).toBeTruthy());
+    expect(fn.mock.calls.filter((c) => String(c[0]).includes('/api/jobs/')).map((c) => [c[1].method, String(c[0])])).toEqual([
+      ['POST', '/api/jobs/a1b2c3d4e5f6/pause'], ['POST', '/api/jobs/b2/resume'], ['DELETE', '/api/jobs/a1b2c3d4e5f6']]);
+  });
+
+  it('writes the time a goal comes back into its text', () => {
+    expect(composeGoalText({ goal: 'Look', verify: '', scope: '', steps: 'draft: a note', mustNot: '', stopWhen: '', every: ' monday at 9 ' }))
+      .toBe('Look\nstep: draft: a note\nevery: monday at 9');
   });
 });

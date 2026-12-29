@@ -20,19 +20,25 @@ Both are **read-only**, and that is the whole design rather than an omission:
   would be the most sensitive store in the product for the least reason. Recall
   belongs in the browser, per viewer.
 
-The parser is offline, synchronous and deterministic, so there is nothing to
-thread off the loop and nothing that can fail slowly.
+A slash line is judged as the chat would judge it for the same person (H231,
+`agents/core/command_resolution.py`): that lookup reads the owner's stores and
+skill folders, so it runs off the loop. It never enters a handler.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+import asyncio
+import logging
+
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from agents.core.routers._deps import user_guard
+from agents.core.app_state import get_orch
+from agents.core.routers._deps import _web, user_guard
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["quickbar"])
+logger = logging.getLogger("jarvis.quickbar")
 
 # The parser caps input at 2000 chars itself. This cap is smaller and exists so a
 # request body that large is refused at the edge rather than parsed and trimmed —
@@ -42,18 +48,37 @@ MAX_INPUT = 2_000
 
 class QuickbarBody(BaseModel):
     text: str = Field(default="", max_length=MAX_INPUT)
+    # Whom the line would be sent to; a chat with nobody chosen is Jarvis's.
+    agent: str = Field(default="jarvis", min_length=1, max_length=64)
+
+
+def _plan(text: str, orch, principal, agent: str) -> dict:
+    from agents.core.command_resolution import resolve
+    from agents.core.commands import CommandRegistry
+    from agents.core.quickbar import parse_command
+
+    if isinstance(getattr(orch, "commands", None), CommandRegistry):
+        try:
+            return parse_command(text, lambda line: resolve(line, orch=orch, principal=principal, agent=agent))
+        except Exception as exc:
+            # The line is the owner's text: only that the lookup failed is written down.
+            logger.warning("quickbar: the chat's commands could not be read: %s", type(exc).__name__)
+    plan = parse_command(text)
+    if plan["kind"] == "unresolved" and text.lstrip().startswith("/"):
+        plan |= {"code": "commands_unavailable", "reason": f"{plan['reason']}: the chat's commands cannot be read right now"}
+    return plan
 
 
 @router.post("/api/quickbar/resolve", dependencies=[Depends(user_guard)])
-async def quickbar_resolve(body: QuickbarBody):
+async def quickbar_resolve(body: QuickbarBody, request: Request):
     """What one typed line means. Returns a plan; performs nothing.
 
     A POST rather than a GET because the line is user text that should not land
     in a URL, a proxy log or a browser history — not because anything changes.
     """
-    from agents.core.quickbar import parse_command
-
-    return nocache_json({"ok": True, "plan": parse_command(body.text)})
+    principal = _web()._web_principal(request)
+    plan = await asyncio.to_thread(_plan, body.text, get_orch(), principal, body.agent)
+    return nocache_json({"ok": True, "plan": plan})
 
 
 @router.get("/api/quickbar/help", dependencies=[Depends(user_guard)])

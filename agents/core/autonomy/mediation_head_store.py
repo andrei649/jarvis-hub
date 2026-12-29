@@ -83,27 +83,42 @@ class FileMediationHeadStore:
 
     # ── read ──────────────────────────────────────────────────────────────
 
+    def load(self) -> MediationHead:
+        """The stored head; raises ``FileNotFoundError`` when there is none and another
+        error when the file is not a head. For a caller that says which of the two it is."""
+        raw = json.loads(self.path.read_text(encoding="utf-8"))
+        # MediationHead.__post_init__ re-validates version, sequence, count
+        # and digest shape, so a hand-edited file fails here, not later.
+        return MediationHead(
+            version=raw["version"],
+            last_sequence=raw["last_sequence"],
+            last_event_hash=raw["last_event_hash"],
+            event_count=raw["event_count"],
+            signature=raw["signature"],
+        )
+
     def read(self) -> MediationHead | None:
         """The stored head, or ``None`` when it is absent or not trustworthy."""
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            if not isinstance(raw, dict):
-                return None
-            # MediationHead.__post_init__ re-validates version, sequence, count
-            # and digest shape, so a hand-edited file fails here, not later.
-            return MediationHead(
-                version=raw["version"],
-                last_sequence=raw["last_sequence"],
-                last_event_hash=raw["last_event_hash"],
-                event_count=raw["event_count"],
-                signature=raw["signature"],
-            )
+            return self.load()
         except FileNotFoundError:
             return None
         except Exception:
             logger.warning("mediation head is unreadable; treating as unavailable",
                            exc_info=True)
             return None
+
+    def accessible(self) -> bool:
+        """Whether this account can read the head and store a new one, judged without writing.
+        ``compare_and_swap`` needs the lock file beside it and a new file in the folder."""
+        if os.path.isdir(self.path) or os.path.isdir(self._lock_path):
+            return False
+        for path, need in ((self.path, os.R_OK), (self._lock_path, os.R_OK | os.W_OK)):
+            if os.path.exists(path) and not os.access(path, need):
+                return False
+        folders = (self.path.parent, *self.path.parent.parents)
+        nearest = next((folder for folder in folders if os.path.exists(folder)), None)
+        return nearest is not None and os.path.isdir(nearest) and os.access(nearest, os.W_OK | os.X_OK)
 
     # ── compare-and-swap ──────────────────────────────────────────────────
 
@@ -213,3 +228,30 @@ def resolve_task_mediation_mode() -> str:
         return mode
     logger.error("%s is not one of off|hold|enforce; refusing to start", _ENV_VAR)
     raise SystemExit(MALFORMED_MODE_MESSAGE)
+
+
+def refusal_warning(mode: str, *, kernel_on: bool) -> str | None:
+    """What to say when the hub starts in *mode* and the Action Kernel is off; None when that
+    pair refuses nothing. The kernel decides every signed admission, so without it ``enforce``
+    admits no classified task; ``hold`` admits none by design, and stays that way in ``enforce``."""
+    if kernel_on or mode not in {"enforce", "hold"}:
+        return None
+    refused = ("the hub refuses every new task that needs a signed record: approval cards, tasks "
+               "from scheduled jobs and the hub's own alerts")
+    if mode == "enforce":
+        text = (f"{_ENV_VAR}=enforce, but the Action Kernel is off, so {refused}. Set "
+                f"JARVIS_ACTION_KERNEL=1 and restart the hub, or set {_ENV_VAR}=off.")
+    else:
+        text = (f"{_ENV_VAR}=hold, so {refused}. The Action Kernel is off too: changing to enforce "
+                "would still refuse them until you set JARVIS_ACTION_KERNEL=1.")
+    return text + " `nerva doctor` (row task_mediation) lists everything enforce needs."
+
+
+def warn_if_starting_mode_refuses(mode: str) -> None:
+    """Log :func:`refusal_warning` as the hub starts: the refusals themselves come later, one
+    request at a time, and name a missing decision instead of the switch."""
+    from agents.core.kernel import kernel_enabled
+
+    warning = refusal_warning(mode, kernel_on=kernel_enabled())
+    if warning:
+        logger.warning("%s", warning)

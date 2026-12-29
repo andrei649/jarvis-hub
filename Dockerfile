@@ -51,12 +51,15 @@ COPY . .
 # The unprivileged user the hub runs as; the entrypoint remaps its ids at start.
 RUN useradd --uid 1000 --user-group --no-create-home --home-dir /data --shell /usr/sbin/nologin nerva
 
+# `docker exec … nerva …`: the command as the hub's user, with the hub's folders.
+RUN chmod 755 /app/deploy/docker/nerva.sh && ln -s /app/deploy/docker/nerva.sh /usr/local/bin/nerva
+
 # The data root is a volume. Declared here so a `docker run` without -v still
 # keeps state out of the writable layer rather than silently losing it on rm.
 VOLUME ["/data"]
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-  CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=3).status == 200 else 1)"
+  CMD python -c "import os,sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('JARVIS_PORT', '8080') + '/readyz', timeout=3).status == 200 else 1)"
 
 ENTRYPOINT ["sh", "/app/deploy/docker/entrypoint.sh"]
 CMD ["python", "serve.py"]

@@ -56,6 +56,14 @@ describe('describeCode', () => {
   });
 });
 
+describe('describeError', () => {
+  it('says what to do about a hidden value that is no longer in its place', () => {
+    const refused = new WorkspaceApiError('invalid_request', '', 422, { field: 'instructions', reason: 'masked_text' });
+    expect(describeError(ro, refused)).toContain('Scrie valoarea din nou');
+    expect(describeError(en, refused)).toContain('Type the value again');
+  });
+});
+
 describe('hintKey', () => {
   it('finds the chat\'s most precise next step: per code and reason, then per code, else none', () => {
     expect(hintKey(ro, 'chat.hint', 'model_policy_blocked', 'provider_may_train')).toBe('chat.hint.model_policy_blocked.provider_may_train');

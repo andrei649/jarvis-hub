@@ -1,6 +1,7 @@
 /* HUD v2 · NETWORK BRAIN — signature visualizer
    nodes orbit a core; collab edges; live packets; click=focus */
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { modelNow } from './agent-readiness';
 import { V2 } from './data';
 
 // Bolt Optimization: Pre-generate constant hexagon path at module level
@@ -298,7 +299,7 @@ function NetworkBrain({ agents, tasks = [], activeId, onSelect, focusId, setFocu
         <div className="net-tip" style={tipPos(tip)}>
           <div className="nt-name">{tip.a.name}</div>
           <div className="nt-role">{tip.a.role} · {tip.a.tier}</div>
-          <div className="nt-task">{tip.a.status==='active'?'● processing':tip.a.status==='busy'?'◐ working':'○ idle'} · {tip.a.model}</div>
+          <div className="nt-task">{tip.a.status==='active'?'● processing':tip.a.status==='busy'?'◐ working':'○ idle'} · {modelNow(tip.a) || '—'}</div>
         </div>
       )}
       <div className="net-hint">{t.focusHint}</div>

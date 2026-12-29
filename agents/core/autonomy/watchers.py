@@ -19,10 +19,12 @@ or mock data.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone, timedelta
 from typing import Callable, Optional
 
-from .observer import Signal, Severity, Finding, RiskTier
+from .observer import Signal, Severity, Finding, RiskTier, notice_title
+from ..kernel.budget import one_request
 from ..plugins.degradation import is_degraded
 from ..security.taint import TaintedStr
 
@@ -80,7 +82,7 @@ class EmailProbe:
 
                 # Determine if priority/urgent
                 is_urgent = any(kw in subject or kw in snippet for kw in ["urgent", "critical", "alerta", "atentie"])
-                is_priority_sender = any(s in sender for s in self.priority_senders)
+                is_priority_sender = any(s and s in sender for s in self.priority_senders)
 
                 if is_urgent or is_priority_sender:
                     severity = Severity.CRITICAL if "critical" in subject else Severity.WARN
@@ -184,6 +186,10 @@ class CalendarProbe:
             return None
 
 
+#: The probe's own words with the owner's figures in them; a brief lists them as titles.
+BANK_ALERT = re.compile(r"\bbalance on [\w-]+ \(|\bLow runway alert: only ", re.IGNORECASE)
+
+
 class FinanceProbe:
     """Monitors financial accounts for low balances or runway issues."""
 
@@ -230,7 +236,9 @@ class FinanceProbe:
                     balance = float(acct.get("balance", 0.0))
                     currency = acct.get("currency", "RON").upper()
                     
-                    threshold = self.min_ron if currency == "RON" else self.min_eur
+                    # A file may not state it; the higher limit, the one in lei, then warns early.
+                    threshold = self.min_ron if currency in {"RON", ""} else self.min_eur
+                    currency = currency or "(currency not stated)"
                     key = f"finance.balance.{acct_id}"
 
                     if balance < threshold:
@@ -306,6 +314,10 @@ class HealthProbe:
 
     async def __call__(self) -> list[Signal]:
         if self.plugin is None or not hasattr(self.plugin, "get_summary"):
+            return []
+        # The plugin starts with an example address: ask nothing on the network until one is set.
+        available = getattr(self.plugin, "available", None)
+        if callable(available) and not available():
             return []
 
         try:
@@ -431,19 +443,21 @@ class EventWatcher:
         signals = await self._gather()
         findings = self.evaluate(signals)
         submitted = 0
-        for finding in findings:
-            try:
-                if finding.is_alert and self._already_submitted(finding.signal.key):
-                    # Durable dedupe: a process restart wipes self._state, so every
-                    # still-due event would re-fire as a fresh "alert" transition.
-                    # The autonomy queue persists across restarts, so we suppress an
-                    # alert whose key was already submitted inside the debounce
-                    # window — no re-flood on boot.
-                    continue
-                await self._submit(finding)
-                submitted += 1
-            except Exception as e:
-                logger.warning(f"EventWatcher submit failed for {finding.signal.key}: {e}")
+        # One pass is one action per kind to the loop breaker, however many events are due.
+        with one_request():
+            for finding in findings:
+                try:
+                    if finding.is_alert and self._already_submitted(finding.signal.key):
+                        # Durable dedupe: a process restart wipes self._state, so every
+                        # still-due event would re-fire as a fresh "alert" transition.
+                        # The autonomy queue persists across restarts, so we suppress an
+                        # alert whose key was already submitted inside the debounce
+                        # window — no re-flood on boot.
+                        continue
+                    await self._submit(finding)
+                    submitted += 1
+                except Exception as e:
+                    logger.warning(f"EventWatcher submit failed for {finding.signal.key}: {e}")
         return {
             "sampled": len(signals),
             "findings": len(findings),
@@ -490,7 +504,7 @@ class EventWatcher:
             return await self.worker.submit(
                 agent=sig.agent,
                 kind="monitor.recovery",
-                title=f"✓ Resolved: {sig.detail if sig.detail else sig.key}",
+                title=notice_title(sig.detail, sig.key, prefix="✓ Resolved: "),
                 payload={"key": sig.key, "risk_tier": int(RiskTier.READ_ONLY)},
                 origin="generated",
             )
@@ -503,7 +517,7 @@ class EventWatcher:
         return await self.worker.submit(
             agent=sig.agent,
             kind="monitor.alert",
-            title=f"{prefix}{sig.detail}",
+            title=notice_title(sig.detail, sig.key, prefix=prefix),
             payload={"key": sig.key, "severity": sig.severity.name, "risk_tier": int(RiskTier.READ_ONLY)},
             origin="generated",
         )

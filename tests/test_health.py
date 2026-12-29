@@ -57,7 +57,7 @@ async def test_summary_bridge_down_graceful(skill, monkeypatch):
             raise ConnectionError("no bridge")
     monkeypatch.setattr(skill, "_plugin", _Down())
     msg = await skill.summary("7")
-    assert "nu răspunde" in msg.lower()
+    assert "nu răspunde" in msg.lower() and msg.no_answer is True, "a heartbeat does not count it as done"
 
 
 async def test_summary_ok(skill, monkeypatch):

@@ -21,12 +21,12 @@ from agents.core.kernel import Decision, Verdict
 OWNER = Principal(channel="web", admin=True)
 
 
-def fixture_runtime(tmp_path, monkeypatch, verdict=Verdict.QUEUE):
+def fixture_runtime(tmp_path, monkeypatch, verdict=Verdict.QUEUE, head=None):
     monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
     signer = DetachedHMACSigner(
         lambda b: hmac.new(b"synthetic-kanban-test-key-20261004", b, hashlib.sha256).hexdigest()
     )
-    head = [None]
+    head = [None] if head is None else head         # one kept in a file outlives the process
 
     def cas(old, new):
         if head[0] != old:

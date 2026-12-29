@@ -9,16 +9,18 @@ fail-closed by design:
   inbound request is HMAC-SHA256-signed over the raw body and verified
   constant-time (mirrors the H16.4 signed-webhook scheme). Unknown peer or bad
   signature → rejected.
-* **Never auto-executes.** A verified task lands in a pending inbox the owner
-  approves or rejects out-of-band — exactly like the H6.2 decision queue. A2A
-  cannot, by construction, run anything on its own.
+* **Never auto-executes.** A verified task lands in a pending inbox and as a card in
+  Approvals; the owner decides. What an approval starts, and the answer the peer then asks
+  for with a signed request (:meth:`A2ARegistry.admit_question`), is
+  ``agents/core/a2a_tasks.py`` (H246). This module runs nothing.
 * **Signed Agent Card.** Our advertised identity (name + capabilities) is
   HMAC-signed with an opt-in identity key (``JARVIS_A2A_KEY``) as a tamper-
   evidence marker; unsigned (advisory) when no key is set.
 * **Outbound (G14).** A peer may also carry an ``outbound`` address (URL, LAN flag, auth
-  kind, timeout, capability tags; its bearer token lives in the secret store) so this hub
-  can call it. Calling is ``agents/core/a2a_outbound.py`` (the adopted Hermes client tools,
-  governed); this module only keeps and validates the addresses.
+  kind, timeout, capability tags; its bearer token or shared secret lives in the secret
+  store) so this hub can call it. Calling is ``agents/core/a2a_outbound.py`` (the adopted
+  Hermes client tools, governed) and, for a peer that is another Nerva and gets signed tasks,
+  ``agents/core/a2a_sent.py``; this module only keeps and validates the addresses.
 
 **A hostile or runaway peer (H563).** An authenticated peer still meets, in order: the
 owner's allow switch (a credential is not permission — :meth:`A2ARegistry.set_peer_policy`
@@ -38,6 +40,12 @@ escape, a number that is not finite — is refused (400); a task the hub could n
 not kept in memory either. A malformed credential gets the answer an unknown peer gets
 (401), so a stranger cannot learn which peer ids exist.
 
+Which computers may reach the two peer routes, and A2A's own port, is
+``agents/core/a2a_listener.py``. An accepted request is remembered for as long as its
+signature could verify again, so one peer's traffic never makes the hub forget another's:
+a peer that signs the body alone may send :data:`MAX_SEEN` of those with one shared secret
+and is then asked for the timestamp and nonce (``timestamp_required``).
+
 File-backed (JSON under ``memory_logs/a2a.json``), pure-Python, offline-testable.
 """
 
@@ -49,7 +57,6 @@ import hmac
 import ipaddress
 import json
 import math
-import os
 import re
 import secrets
 import threading
@@ -59,6 +66,7 @@ from typing import Any, Optional, Union
 from urllib.parse import urlsplit
 
 from agents.core.automation_contracts import ContractTemplate, contract_denial, predicate
+from agents.core.env_config import env_plain, env_str, names_secret
 from agents.core.paths import data_path
 
 from .persistence import JsonStore
@@ -77,13 +85,16 @@ RATE_WINDOW_SECONDS = 60.0
 #: and the most the owner may allow (Hermes: a cap of 5, a hard ceiling of 20).
 DEFAULT_TURN_CAP = 5
 MAX_TURN_CAP = 20
-#: The most of a task's text kept for the inbox view.
-MAX_VIEW_CHARS = 4000
+#: The most of a task's text the owner is shown, and so the most an agent is given.
+MAX_VIEW_CHARS = 12_000
+#: The most tasks a peer may ask about in one request.
+MAX_ASKED = 10
 #: Pending tasks one peer may hold in the inbox (one peer never crowds out the others).
 MAX_PENDING_PER_PEER = 100
 #: A timestamped request is accepted this many seconds either side of the hub's clock.
 REPLAY_WINDOW_SECONDS = 300
-#: Signed requests remembered against a replay (oldest dropped past this).
+#: Body-only requests remembered for one peer against a replay. None is ever forgotten while
+#: the peer's shared secret still verifies it; past this the peer must send timestamp and nonce.
 MAX_SEEN = 2000
 #: The largest inbound request body, in bytes: the route stops reading past it (413).
 MAX_BODY_BYTES = 64_000
@@ -146,7 +157,8 @@ def inbound_view(peer_id: str, task: Any, *, fence: str | None = None) -> str:
         except (TypeError, ValueError):
             text = ""
     fence = fence or secrets.token_hex(6)
-    return (wrap_inbound(_visible(peer_id), _visible(text[:MAX_VIEW_CHARS]))
+    cut = f"\n[{len(text) - MAX_VIEW_CHARS} more characters were left out]" if len(text) > MAX_VIEW_CHARS else ""
+    return (wrap_inbound(_visible(peer_id), _visible(text[:MAX_VIEW_CHARS])) + cut
             + f"\n[end of the message from A2A peer {_visible(peer_id)!r} · {fence}]")
 
 
@@ -325,6 +337,27 @@ def sign_card(card: dict, secret: str) -> str:
     return _hmac(secret, _canonical(card))
 
 
+def signature_holds(secret: str, raw_body: Union[bytes, str], signature: str, *, timestamp: Optional[str],
+                    nonce: Optional[str]) -> bool:
+    """Whether *signature* over the body (and the moment, when both are given) was made with *secret*."""
+    if not secret or not isinstance(signature, str) or not signature.isascii():
+        return False
+    signed = _signed_bytes(raw_body, timestamp, nonce)
+    if signed is None:
+        return False
+    provided = signature.strip()
+    if "=" not in provided:                          # accept a bare hexdigest
+        provided = f"sha256={provided}"
+    return hmac.compare_digest(_hmac(secret, signed), provided)
+
+
+def signed_headers(known_as: str, secret: str, body: bytes) -> dict[str, str]:
+    """What a request to another hub carries: who this hub is there, the moment, and the signature over both and *body*."""
+    stamp, nonce = str(int(time.time())), secrets.token_urlsafe(18)
+    return {"X-A2A-Peer": known_as, "X-A2A-Timestamp": stamp, "X-A2A-Nonce": nonce, "Content-Type": "application/json",
+            "X-Signature-256": _hmac(secret, f"{stamp}.{nonce}.".encode() + body)}
+
+
 def _body_len(raw_body: Union[bytes, str]) -> int:
     if isinstance(raw_body, bytes):
         return len(raw_body)
@@ -374,7 +407,9 @@ class A2ARegistry(JsonStore):
         super().__init__(path)
         #: peer_id -> monotonic times of its recent verified requests (H563 rate limit).
         self._recent: dict[str, list[float]] = {}
-        self._identity_secret = identity_secret or os.environ.get("JARVIS_A2A_KEY", "").strip() or None
+        #: The signed questions of the last minutes (peer and nonce), so that none is answered twice.
+        self._questions: dict[tuple[str, str], float] = {}
+        self._identity_secret = identity_secret or env_plain("JARVIS_A2A_KEY").strip() or None
 
     def _serialize(self):
         return {"peers": self._peers, "inbox": self._inbox, "card": self._card, "seen": self._seen_list()}
@@ -385,7 +420,8 @@ class A2ARegistry(JsonStore):
         self._inbox = raw.get("inbox", [])
         self._card = raw.get("card", {})
         seen = raw.get("seen")
-        self._seen = [row for row in seen if isinstance(row, list) and len(row) == 3]\
+        # [key, when, timestamped, peer id]; a row from before H563's per-peer count has no peer.
+        self._seen = [row for row in seen if isinstance(row, list) and len(row) in (3, 4)]\
             if isinstance(seen, list) else []
 
     # ── Our Agent Card ───────────────────────────────────────────────────────
@@ -401,7 +437,8 @@ class A2ARegistry(JsonStore):
         """Return the (optionally HMAC-signed) Agent Card we advertise to peers."""
         base = dict(self._card) if self._card else {"name": "jarvis", "capabilities": [], "version": "1.0"}
         card = {k: base[k] for k in sorted(base) if k != "signature"}
-        card["signature"] = sign_card(card, self._identity_secret) if self._identity_secret else None
+        key = self._identity_secret or env_str("JARVIS_A2A_KEY").strip()    # a stored one, as it is now (H272)
+        card["signature"] = sign_card(card, key) if key else None
         return card
 
     # ── Peers (allowlist) ────────────────────────────────────────────────────
@@ -410,7 +447,12 @@ class A2ARegistry(JsonStore):
         """Allowlist a peer; the shared secret is returned ONCE."""
         if not peer_id:
             raise ValueError("peer_id is required")
-        secret = secret or secrets.token_urlsafe(32)
+        if not secret:
+            secret = secrets.token_urlsafe(32)
+            # Nothing this peer signed before verifies under the new one: its replay rows go.
+            with self._lock:
+                seen = self._seen_list()
+                seen[:] = [row for row in seen if row[3:] != [peer_id]]
         self._peers[peer_id] = {
             "peer_id": peer_id, "name": name or peer_id, "secret": secret, "added_at": time.time(),
         }
@@ -429,6 +471,13 @@ class A2ARegistry(JsonStore):
             return True
         return False
 
+    def has_usable_peer(self) -> bool:
+        """Whether any peer is allowed and could sign a request (H563: half of what A2A needs
+        before it answers a network address, ``a2a_listener.scope``)."""
+        return any(isinstance(rec, dict) and rec.get("allowed", True) is not False
+                   and isinstance(rec.get("secret"), str) and rec["secret"]
+                   for rec in list(self._peers.values()))
+
     def list_peers(self) -> list[dict]:
         """List peers with the secret masked (never re-exposed after creation).
 
@@ -442,6 +491,8 @@ class A2ARegistry(JsonStore):
                    "turn_cap": _turn_cap(p)}
             if isinstance(p.get("outbound"), dict):
                 row["outbound"] = dict(p["outbound"])
+            if isinstance(p.get("callback"), dict):
+                row["callback"] = {key: p["callback"].get(key) for key in ("url", "allow_lan")}
             rows.append(row)
         return rows
 
@@ -450,13 +501,15 @@ class A2ARegistry(JsonStore):
     def set_outbound(self, peer_id: str, url: str, *, token: Optional[str] = None,
                      allow_lan: bool = False, timeout: int = DEFAULT_OUTBOUND_TIMEOUT,
                      capabilities: Optional[list] = None, tenant: str = "",
-                     secret_broker: Any = None, keep_token: bool = False) -> dict:
+                     secret_broker: Any = None, keep_token: bool = False, known_as: str = "") -> dict:
         """Let this Nerva call an existing peer at *url*.
 
         The URL is checked by :func:`validate_outbound_url` (a LAN address only with
         ``allow_lan``). A bearer *token* goes to the secret store under
         :func:`peer_token_name`, never into ``a2a.json``; without a store a token is refused.
-        ``keep_token`` keeps a token stored earlier when none is given."""
+        ``keep_token`` keeps a token stored earlier when none is given. *known_as* makes the peer
+        another Nerva (H246): it is the id this hub has there, and *token* is the shared secret
+        its owner gave, which signs each task and is never sent."""
         rec = self._peers.get(peer_id)
         if rec is None:
             raise KeyError("unknown peer")
@@ -466,21 +519,31 @@ class A2ARegistry(JsonStore):
             timeout = max(5, min(int(timeout), MAX_OUTBOUND_TIMEOUT))
         except (TypeError, ValueError):
             raise ValueError("invalid_timeout") from None
+        known_as = str(known_as or "").strip()
+        if known_as and (not known_as.isascii() or len(known_as) > 128 or any(ord(c) < 33 for c in known_as)):
+            raise ValueError("invalid_known_as")
+        kind = "signed" if known_as else "bearer"
+        had = rec.get("outbound") or {}
         name = peer_token_name(peer_id)
         auth = "none"
         if token:
+            if names_secret(token):             # H272: the peer would be sent the name
+                raise ValueError("token_names_a_stored_secret")
             if secret_broker is None:
                 raise ValueError("secret_store_unavailable")
             secret_broker.put(name, str(token))
-            auth = "bearer"
-        elif keep_token and (rec.get("outbound") or {}).get("auth") == "bearer":
-            auth = "bearer"
+            auth = kind
+        elif keep_token and had.get("auth") == kind:
+            auth = kind
+        elif known_as:
+            raise ValueError("shared_secret_required")
         elif secret_broker is not None:
             with contextlib.suppress(Exception):
                 secret_broker.delete(name)
         rec["outbound"] = {"url": url, "allow_lan": bool(allow_lan), "auth": auth,
                            "timeout": timeout, "capabilities": caps,
-                           "tenant": str(tenant or "")[:128], "updated_at": time.time()}
+                           "tenant": str(tenant or "")[:128], "updated_at": time.time(),
+                           **({"known_as": known_as} if known_as else {})}
         with self._lock:
             self._save()
         return {"peer_id": peer_id, "outbound": dict(rec["outbound"])}
@@ -554,21 +617,67 @@ class A2ARegistry(JsonStore):
         if not isinstance(rec, dict) or not isinstance(signature, str) or not signature:
             return False
         secret = rec.get("secret")
-        if not isinstance(secret, str) or not secret or not signature.isascii():
-            return False
-        signed = _signed_bytes(raw_body, timestamp, nonce)
-        if signed is None:
-            return False
-        expected = _hmac(secret, signed)
-        provided = signature.strip()
-        if "=" not in provided:                          # accept a bare hexdigest
-            provided = f"sha256={provided}"
-        return hmac.compare_digest(expected, provided)
+        return isinstance(secret, str) and signature_holds(secret, raw_body, signature, timestamp=timestamp, nonce=nonce)
+
+    def set_callback(self, peer_id: str, url: str, *, allow_lan: bool = False) -> dict:
+        """Where this peer is told by itself what became of its tasks (H121), as its owner asked for; "" ends it.
+        The address is the owner's word, never one that came with a task."""
+        with self._lock:
+            rec = self._peers.get(peer_id)
+            if rec is None:
+                raise KeyError("unknown peer")
+            if not str(url or "").strip():
+                rec.pop("callback", None)
+            else:
+                url, _origin = validate_outbound_url(url, allow_lan=bool(allow_lan))
+                rec["callback"] = {"url": url, "allow_lan": bool(allow_lan), "since": time.time()}
+            self._save()
+            return {"peer_id": peer_id, "callback": {key: rec["callback"][key] for key in ("url", "allow_lan")}
+                    if "callback" in rec else None}
+
+    def callbacks(self) -> dict[str, dict]:
+        """``{peer id: {"url", "allow_lan", "since", "secret"}}`` of the allowed peers that are told by themselves."""
+        return {peer_id: {**rec["callback"], "secret": rec.get("secret")} for peer_id, rec in list(self._peers.items())
+                if isinstance(rec, dict) and isinstance(rec.get("callback"), dict) and self.peer_allowed(peer_id)}
+
+    def peer_name(self, peer_id: str) -> str:
+        rec = self._peers.get(peer_id)
+        return str((rec or {}).get("name") or peer_id)
+
+    def peer_allowed(self, peer_id: str) -> bool:
+        rec = self._peers.get(peer_id)
+        return isinstance(rec, dict) and rec.get("allowed", True) is not False
+
+    def admit_question(self, peer_id: str, raw_body: bytes, signature: str, *, timestamp: Optional[str],
+                       nonce: Optional[str]) -> list[str]:
+        """The tasks a peer asks about, or takes back (``{"tasks": [id, …]}``), once its signature, the moment and the
+        allow switch hold (H246). Always bound to a moment, and counted against the peer's rate limit like a task."""
+        if not a2a_enabled() or not nonce or not self.verify_peer(
+                peer_id, raw_body, signature, timestamp=timestamp, nonce=nonce):
+            raise PermissionError("rejected")
+        now = time.monotonic()
+        with self._lock:
+            for key in [key for key, at in self._questions.items() if now - at > 2 * REPLAY_WINDOW_SECONDS]:
+                self._questions.pop(key)
+            if (peer_id, nonce) in self._questions:
+                raise A2ARefused("replayed", 409)
+        self._admit(peer_id)                       # a peer over its limit adds nothing to what is remembered
+        with self._lock:
+            self._questions[peer_id, nonce] = now
+        try:
+            asked = json.loads(raw_body)["tasks"]
+        except (ValueError, TypeError, KeyError, RecursionError):
+            raise ValueError("invalid JSON body") from None
+        if (not isinstance(asked, list) or not 0 < len(asked) <= MAX_ASKED
+                or not all(isinstance(ident, str) and _CONTEXT_RE.fullmatch(ident) for ident in asked)):
+            raise ValueError("invalid tasks")
+        return list(dict.fromkeys(asked))
 
     # ── Inbound tasks (verified → pending; NEVER executed here) ───────────────
 
     def receive_task(self, peer_id: str, raw_body: Union[bytes, str], signature: str, *,
-                     timestamp: Optional[str] = None, nonce: Optional[str] = None) -> dict:
+                     timestamp: Optional[str] = None, nonce: Optional[str] = None,
+                     closed: bool = False) -> dict:
         """Accept a signed task from an allowlisted peer into the pending inbox.
 
         Fails closed: disabled service, unknown peer, or bad signature all raise.
@@ -579,6 +688,9 @@ class A2ARegistry(JsonStore):
         ``replayed`` before it can spend the peer's rate limit, turn cap or inbox room. A
         peer's own retry of the same task goes through ``Idempotency-Key``, which answers
         with the first receipt before this point.
+
+        *closed* (H676): the owner refuses what would wait for them from another agent
+        (``security.unattended_policy``), so an authenticated task is refused, not kept.
         """
         if not a2a_enabled():
             raise PermissionError("A2A is disabled (set JARVIS_A2A_ENABLED to enable)")
@@ -594,7 +706,11 @@ class A2ARegistry(JsonStore):
             seen = self._seen_list()
             if replay_key in {row[0] for row in seen}:
                 raise A2ARefused("replayed", 409)
+            if not nonce and sum(1 for row in seen if not row[2] and row[3:] == [peer_id]) >= MAX_SEEN:
+                raise A2ARefused("timestamp_required", 403)
         self._admit(peer_id)
+        if closed:
+            raise A2ARefused("unattended_origin_denied", 403)
         try:
             payload = json.loads(raw_body if isinstance(raw_body, str) else raw_body.decode("utf-8"))
         except (ValueError, TypeError, AttributeError, RecursionError) as exc:
@@ -638,13 +754,13 @@ class A2ARegistry(JsonStore):
             if len(self._inbox) >= _MAX_INBOX:
                 # Room is made from decided rows only: a pending task is never evicted for
                 # another peer's (H563 review m5).
-                decided = [r for r in self._inbox if r.get("status") != INBOUND_PENDING]
+                decided = [r for r in self._inbox if r.get("status") != INBOUND_PENDING and not _being_answered(r)]
                 if not decided:
                     raise A2ARefused("inbox_full", 429)
                 drop = {id(r) for r in decided[:len(self._inbox) - _MAX_INBOX + 1]}
                 self._inbox[:] = [r for r in self._inbox if id(r) not in drop]
             self._inbox.append(record)
-            seen.append([replay_key, time.time(), bool(nonce)])
+            seen.append([replay_key, time.time(), bool(nonce), peer_id])
             self._prune_seen(seen)
             try:
                 self._save()
@@ -665,9 +781,10 @@ class A2ARegistry(JsonStore):
     @staticmethod
     def _prune_seen(seen: list) -> None:
         """Timestamped requests are forgotten once outside the window (a replay of one is
-        then refused by its timestamp); body-only ones are kept up to :data:`MAX_SEEN`."""
+        then refused by its timestamp). A body-only one is never dropped to make room (H563):
+        :meth:`receive_task` refuses the next one instead."""
         horizon = time.time() - 2 * REPLAY_WINDOW_SECONDS
-        seen[:] = [row for row in seen if not (row[2] and row[1] < horizon)][-MAX_SEEN:]
+        seen[:] = [row for row in seen if not (row[2] and row[1] < horizon)]
 
     def list_inbox(self, status: Optional[str] = None, *, raw: bool = False) -> list[dict]:
         """Inbox rows, newest first, with the cleaned and framed ``view`` (computed for a row
@@ -683,6 +800,30 @@ class A2ARegistry(JsonStore):
                 row.pop("task", None)
             items.append(row)
         return items[::-1]
+
+    def row(self, task_id: str) -> Optional[dict]:
+        """One inbox row with the peer's own task in it, or None."""
+        return next((dict(r) for r in list(self._inbox) if r.get("id") == task_id), None)
+
+    def note(self, task_id: str, **fields: Any) -> Optional[dict]:
+        """Write down what became of a task (H246); a field that is None is taken away."""
+        with self._lock:
+            rec = next((r for r in self._inbox if r.get("id") == task_id), None)
+            if rec is None:
+                return None
+            for key, value in fields.items():
+                if value is None:
+                    rec.pop(key, None)
+                else:
+                    rec[key] = value
+            self._save()
+            return dict(rec)
+
+    def forget(self, task_id: str) -> None:
+        """Take a task out again that could not be put before the owner: its peer is told that it was not taken."""
+        with self._lock:
+            self._inbox[:] = [r for r in self._inbox if r.get("id") != task_id]
+            self._save()
 
     def decide(self, task_id: str, approve: bool) -> dict:
         """Approve or reject a pending inbound task. Approval does NOT execute it."""
@@ -712,6 +853,12 @@ def _signed_bytes(raw_body: Union[bytes, str], timestamp: Optional[str], nonce: 
     if abs(time.time() - int(timestamp)) > REPLAY_WINDOW_SECONDS:
         return None
     return f"{timestamp}.{nonce}.".encode() + body
+
+
+def _being_answered(row: dict) -> bool:
+    """An agent works on it, or the owner took it and has not sent an answer yet (H246)."""
+    state = (row.get("work") or {}).get("state")
+    return state == "working" or (bool(row.get("taken")) and state != "done" and row.get("status") == INBOUND_APPROVED)
 
 
 def _turn_cap(rec: dict) -> int:

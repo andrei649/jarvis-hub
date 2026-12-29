@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Markdown } from '../markdown';
 import { clearWorkshopImport, editWorkshopImport, readWorkshopImport } from '../workshop-import';
 import { onOwnerSession } from '../api/owner-session';
+import { dropNamedOnPage, namedOnPage, useNamedOnPage } from '../hud-routing';
 import type { WorkshopCardRef, WorkshopNodeCitation } from '../workshop-card-ref';
 import { fmt, pick, type Lang } from '../frame/strings';
 import {
@@ -62,6 +63,9 @@ function workshopError(err: any): string {
   return reason ? `${String(reason).replace(/_/g, ' ')} (${err.status || 'error'})`
     : String(err?.message || 'Request failed');
 }
+
+/** The address of one board: /v2/workshop#workshop-board=<id> (the Ctrl K search, H189). */
+const BOARD = 'workshop-board';
 
 const pendingStorageKey = 'nerva.workshop.pending-proposals';
 type PendingId = { cardId: string; proposalId: string };
@@ -201,6 +205,7 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard, returnChat }: 
   const loadBoardById = useCallback(async (id: string, returned?: WorkshopCardRef) => {
     const seq = ++requestId.current;
     activeBoardId.current = id;
+    if (namedOnPage(BOARD) !== id) dropNamedOnPage(BOARD);   // another board now
     setLoadErr(null);
     setBoard(null);
     setCreatedCardId(null);
@@ -258,6 +263,7 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard, returnChat }: 
     } catch (err: any) {
       if (seq === requestId.current) setLoadErr(returned
         ? { ro: 'Planșa cerută nu este disponibilă.', en: 'The requested board is unavailable.' }
+        : err?.status === 404 ? { ro: 'Planșa cerută nu mai există.', en: 'The requested board no longer exists.' }
         : String(err?.message || 'Unavailable'));
     }
   }, []);
@@ -295,8 +301,22 @@ export function WorkshopPage({ lang, demo = false, onDiscussCard, returnChat }: 
   }, [loadBoardById]);
 
   useEffect(() => {
-    refreshAll(undefined, initialCardReturn);
+    refreshAll(namedOnPage(BOARD) ?? undefined, initialCardReturn);
   }, [refreshAll, initialCardReturn]);
+
+  // Opened from the search while this page shows a board: the words typed here have no other copy.
+  const edited = board?.cards.find((c) => c.id === editingCardId)?.versions;
+  const unsaved = !!edited && editDraft !== edited[edited.length - 1]?.content
+    || !!sourceFile || [newBoardTitle, newBoardGoal, newCardTitle, newCardContent, ctxRef, instruction].some((words) => words.trim());
+  useNamedOnPage(BOARD, (id) => {
+    if (id === activeBoardId.current && board) return;
+    if (!unsaved && !busyRef.current) { void refreshAll(id); return; }
+    dropNamedOnPage(BOARD);
+    setCardReturnNotice({
+      ro: 'Cealaltă planșă nu a fost deschisă, fiindcă aici ai text nesalvat. Salvează-l sau șterge-l, apoi deschide planșa din nou.',
+      en: 'The other board was not opened, because you have unsaved text here. Save or clear it, then open the board again.',
+    });
+  });
 
   useEffect(() => {
     if (!focusCardId || !board) return;

@@ -47,14 +47,17 @@ import shlex
 import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
+from functools import partial
 from typing import Any
 
 from agents.core.env_config import env_flag
 
-from .targets import ALLOW, APPROVAL_REQUIRED, TargetDecision, TargetRegistry
+from .target_limits import TargetLimits, unsupported
+from .targets import ALLOW, APPROVAL_REQUIRED, TargetDecision, TargetRegistry, TerminalTarget
 from .terminal_contract import (
     TERMINAL_EXEC_CONTRACT,
     TERMINAL_EXEC_KIND,
+    argv_fingerprint,
     hardline_match,
     terminal_exec_payload,
 )
@@ -117,6 +120,9 @@ class GovernedTargetRunner:
         consent_kernel_check: Callable[..., Any] | None = None,
         legacy_kernel_check: Callable[..., Any] | None = None,
         checkpoint_origin_lookup: Callable[[int], tuple[str, str | None] | None] | None = None,
+        holds_key: Callable[[str], bool] | None = None,
+        processes: Any = None,
+        password: Callable[[], str | None] | None = None,
     ) -> None:
         if not isinstance(registry, TargetRegistry):
             raise ValueError("registry must be a TargetRegistry")
@@ -158,6 +164,11 @@ class GovernedTargetRunner:
         self._consent_kernel_check = consent_kernel_check
         self._legacy_kernel_check = legacy_kernel_check
         self._checkpoint_origin_lookup = checkpoint_origin_lookup
+        self._holds_key = holds_key
+        self._processes = processes
+        #: H226: the `sudo` password the owner typed for this very command, asked for as it starts.
+        self._password = password
+        self._target: TerminalTarget | None = None      # as it was when this command came
 
     async def run(
         self,
@@ -170,6 +181,10 @@ class GovernedTargetRunner:
         approved_task_id: int | None = None,
         cwd: str | None = None,
         timeout: int | None = None,
+        background_minutes: int | None = None,
+        ready_port: int | None = None,
+        ready_path: str | None = None,
+        background_output_mb: int | None = None,
     ) -> dict:
         target_label = str(target)[:64]
         if not isinstance(command, str) or not command.strip():
@@ -188,11 +203,20 @@ class GovernedTargetRunner:
                 "target": target_label,
             }
 
+        # H493: a command that spells out a key the hub holds would hand it to the child, on
+        # any target. Refused before policy and approval: an approved card does not change it.
+        if self._holds_key is not None and self._holds_key(f"{command}\n{cwd or ''}"):
+            return {"ok": False, "reason": "raw_credential_refused", "target": target_label}
+
         request = {"target": target, "command": command}
         if cwd is not None:
             request["cwd"] = cwd
         if timeout is not None:
             request["timeout"] = timeout
+        in_background = {key: value for key, value in (("background_minutes", background_minutes), ("ready_port", ready_port),
+                                                       ("ready_path", ready_path), ("background_output_mb", background_output_mb))
+                         if value is not None}
+        request.update(in_background)
         if not self._request_current(approved_task_id, request):
             return {"ok": False, "reason": "terminal_request_changed", "target": target_label}
 
@@ -209,6 +233,11 @@ class GovernedTargetRunner:
             "backend": decision.backend,
             "outcome": decision.outcome,
         }
+        permitted = decision.outcome in {APPROVAL_REQUIRED, ALLOW}
+        if in_background and permitted and (decision.backend not in ("local", "ssh") or background_minutes is None or timeout is not None
+                              or (decision.backend == "ssh" and ready_port is not None)
+                              or (ready_path is not None and ready_port is None) or self._processes is None):
+            return {"ok": False, "reason": "background_unsupported", **base}
         owner_marked = self._is_owner_approval(approved_task_id)
         consent_marked = self._is_consent_approval(approved_task_id)
         smart_marked = self._is_smart_approval(approved_task_id)
@@ -218,8 +247,16 @@ class GovernedTargetRunner:
                               or (decision.backend in {"local", "ssh"}
                                   and self._request_check is not None
                                   and self._legacy_kernel_check is not None)))
-        if decision.outcome not in {APPROVAL_REQUIRED, ALLOW}:
+        if not permitted:
             return {"ok": False, "reason": decision.reason, **base}
+        # H280: the limits in force now hold for all of this command. A change while it is on its way ends it
+        # (:meth:`_policy_current`); one that this target cannot hold is no reason to run without it.
+        self._target = self._registry.snapshot(decision.target)
+        if self._target is None:
+            return {"ok": False, "reason": "target_missing", **base}
+        limits = self._target.limits
+        if (cannot := unsupported(self._target.backend, limits)):
+            return {"ok": False, "reason": "limit_unsupported", "detail": f"{cannot} Nothing ran.", **base}
         if owner_marked and consent_marked:
             return {"ok": False, "reason": "mixed_approval_authority", **base}
         if (owner_marked or consent_marked) and self._request_check is None:
@@ -249,12 +286,13 @@ class GovernedTargetRunner:
                     "reason": f"docker_backend_unavailable:{active}",
                     **base,
                 }
+            own_timeout = getattr(self._sandbox, "timeout", None)
+            seconds = own_timeout if limits.timeout_s is None else limits.seconds(timeout)
             if smart_marked or owner_marked or consent_marked or legacy_manual:
                 # Sandbox executes sh -c in /workspace with its configured
                 # timeout. Do not approve options this transport cannot honor.
-                actual_timeout = getattr(self._sandbox, "timeout", None)
                 if (cwd is not None and cwd != "/workspace") or (
-                    timeout is not None and timeout != actual_timeout
+                    timeout is not None and limits.timeout_s is None and timeout != own_timeout
                 ):
                     return {"ok": False, "reason": "docker_runtime_options_unsupported", **base}
                 legacy_runtime_names = ('timeout', 'docker_image', 'max_memory_mb',
@@ -264,8 +302,8 @@ class GovernedTargetRunner:
                                   if legacy_manual else None)
                 payload = terminal_exec_payload(
                     target=base["target"], backend="docker", argv=["sh", "-c", command],
-                    cwd="/workspace", roots=["/workspace"], timeout=actual_timeout,
-                    approved_task_id=approved_task_id, max_timeout=600,
+                    cwd="/workspace", roots=["/workspace"], timeout=seconds,
+                    approved_task_id=approved_task_id, max_timeout=600, limits=limits.shown(),
                 )
                 verdict = TERMINAL_EXEC_CONTRACT.evaluate(payload)
                 if not verdict.admissible:
@@ -283,7 +321,7 @@ class GovernedTargetRunner:
                     return {"ok": False, **kernel_refusal, **base}
                 if not self._kernel_live():
                     return {"ok": False, "reason": "action_kernel_disabled", **base}
-                if getattr(self._sandbox, 'timeout', None) != actual_timeout:
+                if getattr(self._sandbox, 'timeout', None) != own_timeout:
                     return {"ok": False, "reason": "docker_runtime_changed", **base}
                 if (legacy_manual and tuple(getattr(self._sandbox, name, None)
                                             for name in legacy_runtime_names) != legacy_runtime):
@@ -312,7 +350,7 @@ class GovernedTargetRunner:
 
                 scope = ConsentDispatchScope(
                     approved_task_id, "docker", base["target"], ("sh", "-c", command),
-                    "/workspace", self._sandbox.timeout, self._sandbox, dict(request), current,
+                    "/workspace", seconds, self._sandbox, dict(request), current,
                 )
                 context = bind_consent_dispatch(scope)
             elif owner_marked:
@@ -334,7 +372,7 @@ class GovernedTargetRunner:
 
                 scope = OwnerOnceDispatchScope(
                     approved_task_id, "docker", base["target"], ("sh", "-c", command),
-                    "/workspace", self._sandbox.timeout, self._sandbox, dict(request), current,
+                    "/workspace", seconds, self._sandbox, dict(request), current,
                 )
                 context = bind_owner_once_dispatch(scope)
             elif legacy_manual:
@@ -356,21 +394,13 @@ class GovernedTargetRunner:
                     return {"ok": False, "reason": "legacy_terminal_dispatch_unavailable", **base}
                 scope = LegacyTerminalDispatchScope(
                     approved_task_id, 'docker', base['target'], ('sh', '-c', command),
-                    '/workspace', actual_timeout, self._sandbox, dict(request), current,
+                    '/workspace', seconds, self._sandbox, dict(request), current,
                 )
                 context = bind_legacy_terminal_dispatch(scope)
             else:
                 context = nullcontext()
             with context:
-                result = await self._sandbox.execute_shell(command)
-            return {
-                "ok": result.exit_code == 0,
-                "exit_code": result.exit_code,
-                "stdout": result.stdout[:_MAX_OUTPUT_CHARS],
-                "stderr": result.stderr[:_MAX_OUTPUT_CHARS],
-                "duration": result.duration,
-                **base,
-            }
+                return {**await self._in_a_container(base["target"], command, limits, seconds), **base}
         if decision.backend == "local":
             if not env_flag(LOCAL_HOST_FLAG):
                 return {"ok": False, "reason": "local_transport_not_implemented", **base}
@@ -386,6 +416,7 @@ class GovernedTargetRunner:
                 consent_marked=consent_marked,
                 legacy_manual=legacy_manual,
                 expected_decision=decision,
+                **in_background,
             )
         if decision.backend == "ssh":
             if not env_flag(SSH_HOST_FLAG):
@@ -402,8 +433,36 @@ class GovernedTargetRunner:
                 consent_marked=consent_marked,
                 legacy_manual=legacy_manual,
                 expected_decision=decision,
+                background_minutes=background_minutes,
+                background_output_mb=background_output_mb,
             )
         return {"ok": False, "reason": "backend_unknown", **base}
+
+    async def _in_a_container(self, target: str, command: str, limits: TargetLimits, seconds: int) -> dict:
+        """What the container answered: the one of this command, or the one that stays (H280)."""
+        if limits.session:
+            from .docker_session import of
+
+            sessions = of(self._processes)
+            if sessions is None:
+                return {"ok": False, "reason": "session_unavailable", "detail": "This hub keeps no containers. Nothing ran."}
+            result = await sessions.run(self._sandbox, target=target, command=command, limits=limits, seconds=seconds)
+            return {**result, **{key: result[key][:_MAX_OUTPUT_CHARS] for key in ("stdout", "stderr") if key in result}}
+        own = limits.shown()
+        result = await (self._sandbox.execute_shell(command, limits=limits, seconds=seconds) if own else
+                        self._sandbox.execute_shell(command))
+        ended = {} if not own else (
+            {"reason": "timeout", "timeout": seconds} if result.timed_out else
+            {"reason": "killed", "detail": "It was killed, most likely because it used all the memory of its container."}
+            if result.exit_code == 137 else {})
+        return {
+            "ok": result.exit_code == 0,
+            "exit_code": result.exit_code,
+            "stdout": result.stdout[:_MAX_OUTPUT_CHARS],
+            "stderr": result.stderr[:_MAX_OUTPUT_CHARS],
+            "duration": result.duration,
+            **ended,
+        }
 
     def _request_current(self, task_id: int | None, request: dict) -> bool:
         if self._request_check is None:
@@ -484,7 +543,8 @@ class GovernedTargetRunner:
             )
         except Exception:
             return False
-        return current == expected and current.outcome in {ALLOW, APPROVAL_REQUIRED}
+        return (current == expected and current.outcome in {ALLOW, APPROVAL_REQUIRED}
+                and self._registry.snapshot(expected.target) == self._target)
 
     @staticmethod
     def _kernel_live() -> bool:
@@ -521,6 +581,10 @@ class GovernedTargetRunner:
         consent_marked: bool = False,
         legacy_manual: bool = False,
         expected_decision: TargetDecision | None = None,
+        background_minutes: int | None = None,
+        ready_port: int | None = None,
+        ready_path: str | None = None,
+        background_output_mb: int | None = None,
     ) -> dict:
         argv, refusal = parse_argv(command)
         if refusal is not None:
@@ -543,9 +607,12 @@ class GovernedTargetRunner:
                           "legacy_transport_unsupported")
                 return {"ok": False, "reason": reason, **base}
 
+        limits = self._target.limits
         bounded = transport.bound_timeout(timeout)
         if bounded is None:
             return {"ok": False, "reason": "invalid_timeout", **base}
+        bounded = limits.seconds(bounded)
+        background_minutes = limits.minutes(background_minutes)
         workdir = transport.resolve_cwd(cwd)
         if workdir is None:
             return {"ok": False, "reason": "cwd_outside_roots", **base}
@@ -565,6 +632,9 @@ class GovernedTargetRunner:
             timeout=bounded,
             approved_task_id=approved_task_id,
             max_timeout=transport.max_timeout,
+            background_minutes=background_minutes,
+            background_output_mb=background_output_mb,
+            limits=limits.shown(),
         )
         verdict = TERMINAL_EXEC_CONTRACT.evaluate(payload)
         if not verdict.admissible:
@@ -581,6 +651,24 @@ class GovernedTargetRunner:
         )
         if kernel_refusal is not None:
             return {"ok": False, **kernel_refusal, **base}
+        background = None
+        if background_minutes is not None:
+            from .processes import ProcessRefused, port_taken
+
+            try:
+                self._processes.room(ready_port)
+            except ProcessRefused as refused:
+                return {"ok": False, "reason": refused.reason, "detail": str(refused), **base}
+            if ready_port is not None and await port_taken(ready_port):
+                return {"ok": False, "reason": "port_in_use",
+                        "detail": f"Something answers on port {ready_port} already, so this program could not. Nothing ran.", **base}
+            keep = partial(self._processes.adopt, command=command, target=base["target"], minutes=background_minutes,
+                           task_id=approved_task_id, agent=agent, ready_port=ready_port, ready_path=ready_path,
+                           output_mb=background_output_mb)
+
+            async def background(proc, **more):
+                record = await keep(proc, **more)
+                return {"process_id": record["id"], **{key: record[key] for key in ("status", "pid", "ends_at", "said")}}
         if not self._kernel_live() or not env_flag(LOCAL_HOST_FLAG):
             return {"ok": False, "reason": "terminal_transport_revoked", **base}
 
@@ -685,60 +773,81 @@ class GovernedTargetRunner:
 
         if (env_flag("JARVIS_TERMINAL_CHECKPOINTS") and destructive_argv(argv)
                 and type(transport) is LocalHostTransport):
+            if background is not None:       # what it changed could only be compared once it ended
+                return {"ok": False, "reason": "background_unsupported", **base}
             from agents.core.file_checkpoint_history import HISTORY_SUPPORTED, FileCheckpointHistory
             from agents.core.file_tools import FileScope, SnapshotStore
 
             if not HISTORY_SUPPORTED:
                 return {"ok": False, "reason": "terminal_checkpoint_unsupported", **base}
             history = FileCheckpointHistory(SnapshotStore(), FileScope([workdir]))
-            source_kind, source_key = "terminal_invocation", secrets.token_hex(16)
-            if approved_task_id is not None and self._checkpoint_origin_lookup is not None:
-                try:
-                    observed = self._checkpoint_origin_lookup(approved_task_id)
-                except Exception:
-                    observed = None
-                if (isinstance(observed, tuple) and len(observed) == 2
-                        and isinstance(observed[0], str)
-                        and 1 <= len(observed[0]) <= 128
-                        and observed[0] == observed[0].strip()
-                        and not any(ord(char) < 32 or ord(char) == 127
-                                    for char in observed[0])):
-                    try:
-                        birth = observed[0]
-                        turn = None
-                        if observed[1] is not None:
-                            if not isinstance(observed[1], str):
-                                raise ValueError("origin turn is not a string")
-                            parsed = uuid.UUID(observed[1])
-                            if parsed.version != 4 or str(parsed) != observed[1]:
-                                raise ValueError("origin turn is not a canonical UUID v4")
-                            turn = observed[1]
-                    except (ValueError, TypeError):
-                        pass
-                    else:
-                        source_kind = "terminal_turn" if turn else "terminal_task"
-                        source_key = turn or f"{approved_task_id}:{birth}"
-                        previous_current = checkpoint_current
-
-                        def checkpoint_current():
-                            try:
-                                return (previous_current() and
-                                        self._checkpoint_origin_lookup(approved_task_id)
-                                        == observed)
-                            except Exception:
-                                return False
-
+            source_kind, source_key, checkpoint_current = self._checkpoint_source(
+                approved_task_id, checkpoint_current)
             checkpoint_intent = TerminalCheckpointIntent(
                 history, tuple(argv), str(workdir), bounded, checkpoint_current,
                 source_kind, source_key, base["target"],
             )
-        with context:
+        held = {"limits": limits} if limits.watched else {}
+        password = (self._password() if callable(self._password) and background is None
+                    and type(transport) is LocalHostTransport else None)
+        from .sudo_password import answering
+
+        with context, answering(argv, password) as asking:
+            if password is not None:
+                held["asking"] = asking
             if checkpoint_intent is not None:
                 result = await transport.run(argv, cwd=str(workdir), timeout=bounded,
-                                             checkpoint_intent=checkpoint_intent)
+                                             checkpoint_intent=checkpoint_intent, **held)
+            elif background is not None:
+                try:
+                    result = await transport.run(argv, cwd=str(workdir), timeout=bounded, background=background, **held)
+                except ProcessRefused as refused:
+                    result = {"ok": False, "reason": refused.reason, "detail": str(refused)}
             else:
-                result = await transport.run(argv, cwd=str(workdir), timeout=bounded)
+                result = await transport.run(argv, cwd=str(workdir), timeout=bounded, **held)
         return {**result, **base, "approved_task_id": approved_task_id}
+
+    def _checkpoint_source(self, approved_task_id: int | None, current: Callable[[], bool],
+                           ) -> tuple[str, str, Callable[[], bool]]:
+        """The turn or task a command's checkpoint belongs to, and *current* with that still holding."""
+        still_current = current
+        source_kind, source_key = "terminal_invocation", secrets.token_hex(16)
+        if approved_task_id is not None and self._checkpoint_origin_lookup is not None:
+            try:
+                observed = self._checkpoint_origin_lookup(approved_task_id)
+            except Exception:
+                observed = None
+            if (isinstance(observed, tuple) and len(observed) == 2
+                    and isinstance(observed[0], str)
+                    and 1 <= len(observed[0]) <= 128
+                    and observed[0] == observed[0].strip()
+                    and not any(ord(char) < 32 or ord(char) == 127
+                                for char in observed[0])):
+                try:
+                    birth = observed[0]
+                    turn = None
+                    if observed[1] is not None:
+                        if not isinstance(observed[1], str):
+                            raise ValueError("origin turn is not a string")
+                        parsed = uuid.UUID(observed[1])
+                        if parsed.version != 4 or str(parsed) != observed[1]:
+                            raise ValueError("origin turn is not a canonical UUID v4")
+                        turn = observed[1]
+                except (ValueError, TypeError):
+                    pass
+                else:
+                    source_kind = "terminal_turn" if turn else "terminal_task"
+                    source_key = turn or f"{approved_task_id}:{birth}"
+
+                    def still_current():
+                        try:
+                            return (current() and
+                                    self._checkpoint_origin_lookup(approved_task_id)
+                                    == observed)
+                        except Exception:
+                            return False
+
+        return source_kind, source_key, still_current
 
     async def _run_ssh(
         self,
@@ -754,6 +863,8 @@ class GovernedTargetRunner:
         consent_marked: bool = False,
         legacy_manual: bool = False,
         expected_decision: TargetDecision | None = None,
+        background_minutes: int | None = None,
+        background_output_mb: int | None = None,
     ) -> dict:
         """Same gate order as the local host; only the wire at the end differs."""
         argv, refusal = parse_argv(command)
@@ -780,9 +891,12 @@ class GovernedTargetRunner:
         host = transport.host_for(base["target"])
         if host is None:
             return {"ok": False, "reason": "ssh_target_not_declared", **base}
+        limits = self._target.limits
         bounded = transport.bound_timeout(timeout)
         if bounded is None:
             return {"ok": False, "reason": "invalid_timeout", **base}
+        bounded = limits.seconds(bounded)
+        background_minutes = limits.minutes(background_minutes)
         workdir = transport.resolve_cwd(host.target, cwd)
         if workdir is None:
             return {"ok": False, "reason": "cwd_outside_roots", **base}
@@ -796,6 +910,9 @@ class GovernedTargetRunner:
             timeout=bounded,
             approved_task_id=approved_task_id,
             max_timeout=transport.max_timeout,
+            background_minutes=background_minutes,
+            background_output_mb=background_output_mb,
+            limits=limits.shown(),
         )
         verdict = TERMINAL_EXEC_CONTRACT.evaluate(payload)
         if not verdict.admissible:
@@ -918,8 +1035,53 @@ class GovernedTargetRunner:
             context = bind_legacy_terminal_dispatch(scope)
         else:
             context = nullcontext()
+
+            def current():
+                return (self._request_current(approved_task_id, request)
+                        and (approved_task_id is None or self._durable_approval(approved_task_id) is None)
+                        and expected_decision is not None
+                        and self._policy_current(expected_decision)
+                        and self._kernel_live() and env_flag(SSH_HOST_FLAG)
+                        and transport.host_for(host.target) == host
+                        and transport.resolve_cwd(host.target, cwd) == workdir)
+
+        async def start(words: list[str], folder: str) -> dict:
+            """H588: it stays there; the hub follows it and may go."""
+            from .processes import ProcessRefused
+
+            try:
+                record = await self._processes.start_elsewhere(
+                    transport, words, folder, command=command, target=base["target"], minutes=background_minutes,
+                    task_id=approved_task_id, agent=agent, output_mb=background_output_mb)
+            except ProcessRefused as refused:
+                return {"ok": False, "reason": refused.reason, "detail": str(refused)}
+            return {"ok": record["began"], "process_id": record["id"], **{key: record[key] for key in ("status", "ends_at", "said")},
+                    **({} if record["began"] else {"reason": "start_unconfirmed", "detail": record["said"]})}
+
+        def run():
+            return transport.run(argv, target=host.target, cwd=workdir, timeout=bounded,
+                                 **({} if background_minutes is None else {"background": start}))
+
+        dispatch = run
+        if env_flag("JARVIS_TERMINAL_CHECKPOINTS"):
+            from agents.core.file_checkpoint_history import HISTORY_SUPPORTED
+            from agents.core.remote_checkpoint import replaces_files, run_kept
+
+            if replaces_files(argv):        # H442: no copy of its files, no command
+                if background_minutes is not None:       # what it changed could only be compared once it ended
+                    return {"ok": False, "reason": "background_unsupported", "detail": (
+                        "Its files are kept before a command that can replace them, and that does not go together with one "
+                        "that stays in the background. Nothing ran."), **base}
+                from .ssh_transport import SshTransport
+
+                if not HISTORY_SUPPORTED or type(transport) is not SshTransport:
+                    return {"ok": False, "reason": "terminal_checkpoint_unsupported", **base}
+                kind, key, still_current = self._checkpoint_source(approved_task_id, current)
+                dispatch = partial(run_kept, transport, host, argv, workdir, seconds=bounded,
+                                   argv_sha256=argv_fingerprint(argv), source=(kind, key),
+                                   current=still_current, run=run)
         with context:
-            result = await transport.run(argv, target=host.target, cwd=workdir, timeout=bounded)
+            result = await dispatch()
         return {**result, **base, "approved_task_id": approved_task_id}
 
     async def _kernel_grant(

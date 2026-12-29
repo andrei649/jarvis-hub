@@ -90,14 +90,14 @@ BAD_ACKS = (
 @pytest.mark.parametrize("plain", [False, True])
 async def test_ordinary_send_requires_exact_positive_message_id(body, plain):
     channel = _channel(_Response(body))
-    assert await channel.send("hello", chat_id=7, plain=plain, voice=False) is False
+    assert bool(await channel.send("hello", chat_id=7, plain=plain, voice=False)) is False
     assert len(channel.client.posts) == 1
 
 
 @pytest.mark.parametrize("plain", [False, True])
 async def test_ordinary_send_accepts_confirmed_ack(plain):
     channel = _channel(_Response(ACK))
-    assert await channel.send("hello", chat_id=7, plain=plain, voice=False) is True
+    assert bool(await channel.send("hello", chat_id=7, plain=plain, voice=False)) is True
 
 
 @pytest.mark.parametrize("body", BAD_ACKS)
@@ -105,7 +105,7 @@ async def test_ephemeral_invalid_ack_schedules_no_deletion(body):
     from agents.core.channels.ephemeral import EphemeralReply
 
     channel = _channel(_Response(body))
-    assert await channel.send(EphemeralReply("notice", ttl_seconds=30), chat_id=7) is False
+    assert bool(await channel.send(EphemeralReply("notice", ttl_seconds=30), chat_id=7)) is False
     assert len(channel.client.posts) == 1
     assert not channel._ephemeral_deletes._tasks
 
@@ -113,7 +113,7 @@ async def test_ephemeral_invalid_ack_schedules_no_deletion(body):
 @pytest.mark.parametrize("body", BAD_ACKS)
 async def test_card_send_requires_a_confirmed_message(body):
     channel = _channel(_Response(body))
-    assert await channel.send_card(7, {"text": "approve?"}) is False
+    assert bool(await channel.send_card(7, {"text": "approve?"})) is False
     assert len(channel.client.posts) == 1
 
 
@@ -133,7 +133,7 @@ async def test_first_draft_send_uncertain_never_sends_again(first, monkeypatch):
     await draft.push("hello ")
     assert draft.started is True
     await draft.push("again ")
-    assert await draft.finish("hello again") is False
+    assert bool(await draft.finish("hello again")) is False
     assert len(channel.client.posts) == 1 and effects == []
 
 
@@ -161,7 +161,7 @@ async def test_cancelled_first_post_latches_uncertainty_and_propagates(monkeypat
         await pushing
     assert draft.started is True
     await asyncio.wait_for(draft.push("again "), 1)
-    assert await asyncio.wait_for(draft.finish("hello again"), 1) is False
+    assert bool(await asyncio.wait_for(draft.finish("hello again"), 1)) is False
     assert len(channel.client.posts) == 1 and effects == []
 
 
@@ -177,7 +177,7 @@ async def test_cancelled_edit_latches_and_blocks_final_send():
         await pushing
     assert draft.started is True
     await draft.push("later ")
-    assert await asyncio.wait_for(draft.finish("final"), 1) is False
+    assert bool(await asyncio.wait_for(draft.finish("final"), 1)) is False
     assert len(channel.client.posts) == 2
 
 
@@ -191,7 +191,7 @@ async def test_cancelled_no_id_final_send_marks_draft_started():
     with pytest.raises(asyncio.CancelledError):
         await finishing
     assert draft.started is True and draft.finished is True
-    assert await draft.finish("retry") is False
+    assert bool(await draft.finish("retry")) is False
     assert len(channel.client.posts) == 1
 
 
@@ -214,7 +214,7 @@ async def test_cancelled_final_edit_propagates_and_never_replays(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await finishing
     assert draft.started is True and draft.finished is True
-    assert await draft.finish("retry") is False
+    assert bool(await draft.finish("retry")) is False
     assert len(channel.client.posts) == 2 and effects == []
 
 
@@ -235,7 +235,7 @@ async def test_uncertain_edit_never_falls_back_to_fresh_send(edit, monkeypatch):
     await draft.push("hello ")
     await draft.push("there ")
     assert draft.started is True
-    assert await draft.finish("hello there and more") is False
+    assert bool(await draft.finish("hello there and more")) is False
     assert [method for method, _ in channel.client.posts] == ["sendMessage", "editMessageText"]
     assert effects == []
 
@@ -256,7 +256,7 @@ async def test_final_uncertain_edit_never_falls_back_or_sends_overflow(monkeypat
     monkeypatch.setattr(channel, "_deliver_media", deliver)
     monkeypatch.setattr(channel, "_after_reply", lambda *_a, **_k: effects.append("voice"))
     await draft.push("hello ")
-    assert await draft.finish("final " * 2000) is False
+    assert bool(await draft.finish("final " * 2000)) is False
     assert [method for method, _ in channel.client.posts] == ["sendMessage", "editMessageText"]
     assert effects == []
 
@@ -274,7 +274,7 @@ async def test_failed_final_fallback_stops_before_overflow_media_or_voice(monkey
     monkeypatch.setattr(channel, "_deliver_media", deliver)
     monkeypatch.setattr(channel, "_after_reply", lambda *_a, **_k: effects.append("voice"))
     await draft.push("hello ")
-    assert await draft.finish("final " * 2000) is False
+    assert bool(await draft.finish("final " * 2000)) is False
     assert [method for method, _ in channel.client.posts] == [
         "sendMessage", "editMessageText", "editMessageText", "sendMessage"]
     assert effects == []
@@ -290,12 +290,12 @@ async def test_no_id_final_text_failure_does_not_send_media(monkeypatch):
         effects.append("media")
 
     monkeypatch.setattr(channel, "_deliver_media", deliver)
-    assert await draft.finish("final text") is False
+    assert bool(await draft.finish("final text")) is False
     assert effects == [] and len(channel.client.posts) == 1
 
 
 @pytest.mark.parametrize("plain", [False, True])
 async def test_multiple_chunks_stop_after_unconfirmed_ack(plain):
     channel = _channel(_Response(ACK), _Response({"ok": True, "result": {}}))
-    assert await channel.send("word " * 2000, chat_id=7, plain=plain, voice=False) is False
+    assert bool(await channel.send("word " * 2000, chat_id=7, plain=plain, voice=False)) is False
     assert len(channel.client.posts) == 2

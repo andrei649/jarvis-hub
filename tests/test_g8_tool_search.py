@@ -598,9 +598,9 @@ def test_planning_hundreds_of_tools_is_cheap_and_schemas_are_cleaned_lazily(monk
     monkeypatch.setattr(tool_search, "clean_schema", lambda s: cleaned.append(1) or real(s))
     plan_disclosure(rows, ToolSearchConfig.from_raw({"mode": "auto"}), window_tokens=32000)
     assert cleaned == []
-    started = time.perf_counter()
+    started = time.process_time()       # the plan's own cost, whatever else the machine runs
     disclosure = plan_disclosure(rows, ToolSearchConfig.from_raw({"mode": "auto"}), window_tokens=32000)
-    assert time.perf_counter() - started < 0.25
+    assert time.process_time() - started < 0.25
     lookup(_call(TOOL_DESCRIBE_NAME, {"name": "mcp__s1__tool_1"}), disclosure)
     assert cleaned == [1]
 

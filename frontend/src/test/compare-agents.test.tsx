@@ -66,6 +66,16 @@ it('reviews an editable text-only question and sends exactly once only after Com
   view.opener.remove();
 });
 
+it('shows the note of a Howard who answered with another model than his own', async () => {
+  vi.mocked(apiFetchOnce).mockResolvedValue(new Response(JSON.stringify({ opinions: [
+    { agent: 'jarvis', ok: true, text: 'First answer', model: 'm1', route: 'local', note: 'His model is not installed.' },
+  ] }), { status: 200 }));
+  const view = open();
+  fireEvent.click(screen.getByRole('button', { name: 'Compare answers' }));
+  await waitFor(() => expect(screen.getByText(/His model is not installed\./)).toBeTruthy());
+  view.unmount(); view.opener.remove();
+});
+
 it('requires fresh cloud consent per changed question and never sends on a choice change', async () => {
   vi.mocked(apiFetchOnce).mockResolvedValue(new Response(JSON.stringify({ opinions: [] }), { status: 200 }));
   const view = open('ro');

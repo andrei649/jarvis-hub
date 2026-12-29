@@ -34,6 +34,7 @@ import { CitedMarkdown, SourcesList } from '../shared/CitedMarkdown';
 import { LocalityChip } from '../shared/LocalityChip';
 import { RUN_STATUS } from '../shared/labels';
 import { SourceDrawer } from '../shared/SourceDrawer';
+import { scanLines } from '../shared/sourceLine';
 import { useApprovalReadiness } from '../shared/useApprovalReadiness';
 import { isDeliveryPending, isRunActive, runDurationMs } from './schedule';
 import { consumeStartedRun, startRun } from './startRun';
@@ -125,7 +126,7 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
   const exportCaption = `ws-export-${useId().replace(/:/g, '')}`;
 
   // The run is followed until it is written AND its email has an outcome (NWS-20).
-  usePolling(() => run.reload(), RUN_POLL_MS, active || delivering);
+  usePolling(() => run.reload(true), RUN_POLL_MS, active || delivering);
 
   const deliveryFailed = data?.status === 'succeeded' && data.error === 'delivery_failed';
   const deliveryUnknown = deliveryFailed && data?.error_code === DELIVERY_INTERRUPTED;
@@ -188,6 +189,8 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
   const departmentName = ownDepartment?.name ?? '';
   const chatDepartmentId = ownDepartment?.id ?? (data?.shared_company ? currentDepartment?.id : null);
   const content = data?.content_md?.trim() ? data.content_md : '';
+  // The report's own text names no source: printed or emailed, it says which ones were scans.
+  const scans = scanLines({ t }, data?.citations ?? []);
   const canEmail = Boolean(data?.can_email && data.status === 'succeeded' && content);
   const email = useApprovalReadiness('email.send', departmentId, canEmail);
   const when = data?.finished_at ?? data?.started_at ?? data?.created_at;
@@ -269,6 +272,9 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
           ? <EmptyState icon="chart" title={t('error.not_found')} action={<ButtonLink to={shared ? '/shared-reports' : '/reports'} variant="primary">{t(shared ? 'nav.sharedReports' : 'reports.back')}</ButtonLink>} />
           : <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void run.reload()}>{t('common.retry')}</Button>}>{describeError(i18n, run.error)}</Notice>)
         : <LoadingBlock label={t('common.loading')} lines={6} />)}
+      {data && run.error ? (
+        <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void run.reload()}>{t('common.retry')}</Button>}>{describeError(i18n, run.error)}</Notice>
+      ) : null}
       {data && active && (
         <Notice tone="accent" title={t(data.status === 'queued' ? 'run.live.queued' : 'run.live.running')}>
           <span className="ws-run-live"><Spinner size={16} /> {t('run.live.note')}</span>
@@ -303,7 +309,7 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
         <div className="ws-grid ws-grid--main-aside ws-run">
           <Card className="ws-run__doc">
             {data.status === 'succeeded' && content
-              ? <article className="ws-report"><CitedMarkdown text={content} citations={data.citations ?? []} onCite={setCitation} headingOffset={1} /></article>
+              ? <article className="ws-report"><CitedMarkdown text={content} citations={data.citations ?? []} onCite={setCitation} headingOffset={1} />{scans.length > 0 && <ul className="ws-print-only">{scans.map((line) => <li key={line}>{line}</li>)}</ul>}</article>
               : data.status === 'succeeded' ? <p className="ws-muted">{t('run.empty')}</p>
                 : data.status === 'failed' ? <p className="ws-muted">{t('run.failed.noReport')}</p> : <ReportPlaceholder />}
           </Card>
@@ -319,7 +325,7 @@ export function RunView({ runId, shared = false }: { runId: number; shared?: boo
           onClose={() => setEmailing(false)} departmentId={departmentId} departmentName={departmentName}
           source={{ type: 'report_run', id: data.id }}
           defaultSubject={when ? `${name} — ${fmt.date(when)}` : name}
-          defaultBody={content}
+          defaultBody={[content, ...scans].join('\n\n')}
         />
       )}
       {data && sharing && (

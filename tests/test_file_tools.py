@@ -430,6 +430,8 @@ async def test_gated_write_out_of_scope_refused_before_enqueue(tools):
     assert out["reason"] == "too_large" and queue.calls == []
     out = await server.handle({"tool": "file_write",
                                "args": {"path": "a.txt", "content": "x", "mode": "0777"}})
+    assert out["reason"] == "bad_args" and queue.calls == []     # no card for a call the tool cannot take
+    out = await server.handle({"tool": "file_write", "args": {"path": "a.txt", "content": "x"}})
     assert out["reason"] == "approval_required" and queue.calls[0]["payload"]["args"] == {
         "path": str(tools.scope.roots[0] / "a.txt"), "content": "x",   # G11 B1: absolute
     }

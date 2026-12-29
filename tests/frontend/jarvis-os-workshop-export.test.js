@@ -309,3 +309,118 @@ it('honors absolute roof visibility during exploded edits and reports a no-op', 
   house.applyEdit({ explodedHouse: false, showRoof: false });
   expect(house.stepGroups.roof.visible).toBe(false);
 });
+
+it('moves the room labels with an enlarged room on screen, in the SVG and in the Illustrator script', async () => {
+  dom.window.THREE = THREE;
+  dom.window.HTMLCanvasElement.prototype.getContext = () => ({
+    fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, arc() {},
+  });
+  const load = (file, exports) => dom.window.eval(
+    `${fs.readFileSync(path.join(appRoot, 'js', file), 'utf8').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '')}
+    Object.assign(window, { ${exports} });`);
+  load('workshop-house.js', 'HouseWorkshop');
+  load('workshop-export.js', 'houseFloorPlanSVG, houseFloorPlanIllustratorScript');
+  const document = dom.window.document;
+  // The real workshop without WebGL: only the renderer and the orbit controls are stand-ins.
+  const house = Object.create(dom.window.HouseWorkshop.prototype);
+  Object.assign(house, {
+    active: true, phase: 0, viewMode: '3d', scene: { background: null },
+    houseRoot: new THREE.Group(), miniatureEnvGroup: new THREE.Group(),
+    hemiLight: new THREE.HemisphereLight(), sunLight: new THREE.DirectionalLight(),
+    calloutSvg: document.getElementById('exploded-svg'), calloutLabelsEl: document.getElementById('exploded-labels'),
+    camera: new THREE.PerspectiveCamera(38, dom.window.innerWidth / dom.window.innerHeight, 0.2, 240),
+    controls: { target: new THREE.Vector3(0.2, 0.2, 0.2), update() {} },
+    state: { livingRoomExtraMeters: 0, kitchenExtraMeters: 0, showRoof: false, roofVisibilityOverride: null,
+      showRoomLabels: false, centeredDoorNoStairs: false, garageCars: false,
+      poolBackPalmsAndFlowers: false, poolLoungeChairs: false, explodedLayers: false },
+  });
+  house.renderer = { toneMappingExposure: 1, render: () => house.camera.updateMatrixWorld() };
+  app.activeView = 'house';
+  app.houseWorkshop = house;
+  app.hud.setStatus = vi.fn();
+  app._showBuildChecklist = vi.fn();
+  dom.window.importWorkshopExport = async () => dom.window;
+  let blob;
+  dom.window.URL.createObjectURL = made => { blob = made; return 'blob:workshop'; };
+  const read = made => new Promise(resolve => {
+    const reader = new dom.window.FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.readAsText(made);
+  });
+
+  /* Where the two labels are, in metres, on each of the three surfaces a person sees. The camera is
+     put back to one place first, so only the room can move a label on screen. */
+  const surfaces = async () => {
+    house.cameraGoal = null;
+    house.camera.position.set(0, 22.5, 16.2);
+    house.camera.lookAt(house.controls.target);
+    house.tick(0.016);
+    const screen = Object.fromEntries([...document.querySelectorAll('#exploded-labels .exploded-pill')]
+      .map(pill => [pill.textContent, [parseFloat(pill.style.left), parseFloat(pill.style.top)]]));
+    expect(await app.exportHouseFloorPlan()).toBe(true);
+    const plan = new dom.window.DOMParser().parseFromString(await read(blob), 'image/svg+xml');
+    const num = (node, name) => Number(node.getAttribute(name));
+    const svg = Object.fromEntries([...plan.querySelectorAll('#labels text')]
+      .map(text => [text.textContent, [num(text, 'x'), num(text, 'y')]]));
+    const walls = [...plan.querySelectorAll('#walls rect')]
+      .map(r => ({ x: num(r, 'x'), z: num(r, 'y'), w: num(r, 'width'), d: num(r, 'height') }));
+    expect(await app.exportWorkshopModel('jsx')).toBe(true);
+    const data = JSON.parse((await read(blob)).match(/var data = (.*);/)[1]);
+    const metre = 72 / 25.4 * 10;
+    const [floorX, floorTop] = data.groups[0][1][0];
+    const script = Object.fromEntries(data.labels
+      .map(([name, x, y]) => [name, [(x - floorX) / metre, (floorTop - y) / metre]]));
+    return { screen, svg, walls, script };
+  };
+  // The first wall a person meets walking east or south from the label, and the one to the north.
+  const east = (walls, [x, z]) => Math.min(...walls.filter(w => w.x > x && w.z <= z && z <= w.z + w.d).map(w => w.x));
+  const south = (walls, [x, z]) => Math.min(...walls.filter(w => w.z > z && w.x <= x && x <= w.x + w.w).map(w => w.z));
+  const north = (walls, [x, z]) => Math.max(...walls.filter(w => w.z + w.d < z && w.x <= x && x <= w.x + w.w).map(w => w.z + w.d));
+
+  house._rebuildArchitecture();
+  house.tick(0.016);
+  expect(document.getElementById('exploded-callout-layer').classList.contains('hidden')).toBe(true);
+  app.editHouse({ showLabels: true });
+  const before = await surfaces();
+  expect(document.getElementById('exploded-callout-layer').classList.contains('hidden')).toBe(false);
+  expect(Object.keys(before.screen)).toEqual(Object.keys(before.svg));
+
+  app.editHouse({ enlargeKitchen: 1.25 });
+  const wider = await surfaces();
+  app.editHouse({ enlargeLivingRoom: 2 });
+  const after = await surfaces();
+
+  const kitchen = 'Kitchen & Dining', great = 'Great Room';
+  const moved = (a, b, name) => [b[name][0] - a[name][0], b[name][1] - a[name][1]];
+  for (const surface of ['svg', 'script']) {
+    const [kx, kz] = moved(before[surface], wider[surface], kitchen);
+    expect(kx).toBeCloseTo(0.625, 2);
+    expect(kz).toBeCloseTo(0, 2);
+    const [gx, gz] = moved(wider[surface], after[surface], great);
+    expect(gx).toBeCloseTo(0, 2);
+    expect(gz).toBeCloseTo(1, 2);
+    // Only the enlarged room's label moves.
+    for (const name of Object.keys(before.svg)) {
+      const still = [...(name === kitchen ? [] : moved(before[surface], wider[surface], name)),
+        ...(name === great ? [] : moved(wider[surface], after[surface], name))];
+      for (const shift of still) expect(shift, `${surface} ${name}`).toBeCloseTo(0, 3);
+    }
+  }
+  // The walls moved by the whole extension and each label is still inside its room.
+  expect(east(after.walls, after.svg[kitchen]) - east(before.walls, before.svg[kitchen])).toBeCloseTo(1.25);
+  expect(south(after.walls, after.svg[great]) - south(before.walls, before.svg[great])).toBeCloseTo(2);
+  for (const name of [kitchen, great]) {
+    for (const wall of [east, south, north]) expect(Number.isFinite(wall(after.walls, after.svg[name]))).toBe(true);
+  }
+  // On screen east is right and south is down, by exactly the projection of the moved room centre.
+  expect(wider.screen[kitchen][0]).toBeGreaterThan(before.screen[kitchen][0] + 5);
+  expect(after.screen[great][1]).toBeGreaterThan(wider.screen[great][1] + 5);
+  expect(wider.screen[great]).toEqual(before.screen[great]);
+  for (const { screen, svg } of [before, wider, after]) {
+    for (const [name, y] of [[kitchen, 1.4], [great, 1.4]]) {
+      const at = new THREE.Vector3(svg[name][0], y, svg[name][1]).project(house.camera);
+      expect(screen[name][0]).toBeCloseTo((at.x * 0.5 + 0.5) * dom.window.innerWidth, 0);
+      expect(screen[name][1]).toBeCloseTo((0.5 - at.y * 0.5) * dom.window.innerHeight, 0);
+    }
+  }
+});

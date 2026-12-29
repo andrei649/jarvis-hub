@@ -140,7 +140,8 @@ def test_nerva_cli_forwards_fix_acl_flag(monkeypatch):
     supplied = {"NERVA_HOME": "other-root", "NERVA_PROFILE": "work"}
     rc = nerva.cmd_doctor(ns, nerva.Context(environ=supplied))
     assert rc == 0
-    assert captured == [(["--json", "--fix-acl"], supplied)]
+    # No hub of that profile answers, so the doctor is told to ask none.
+    assert captured == [(["--json", "--fix-acl"], {**supplied, doctor.PROFILE_HUB: ""})]
 
 
 def test_nerva_cli_profile_reaches_doctor_environment(monkeypatch):
@@ -148,4 +149,4 @@ def test_nerva_cli_profile_reaches_doctor_environment(monkeypatch):
     monkeypatch.setattr(doctor, "main", lambda argv=None, *, env=None: captured.append(env) or 0)
     assert nerva.main(["-p", "walkthrough", "doctor", "--fix-acl"],
                       context=nerva.Context(environ={"NERVA_HOME": "other-root"})) == 0
-    assert captured == [{"NERVA_HOME": "other-root", "JARVIS_PROFILE": "walkthrough"}]
+    assert captured == [{"NERVA_HOME": "other-root", "JARVIS_PROFILE": "walkthrough", doctor.PROFILE_HUB: ""}]

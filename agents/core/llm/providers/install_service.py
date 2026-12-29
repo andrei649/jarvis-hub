@@ -5,6 +5,7 @@ actor string or ambient principal can become permanent approval authority.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -17,14 +18,24 @@ from copy import deepcopy
 from dataclasses import replace
 from urllib.parse import urlsplit
 
+from agents.core.acquisition.first_key import key_lost, make_first_key
 from agents.core.autonomy.consent_types import OwnerConsentActor
 from agents.core.env_config import env_flag, env_str
 from agents.core.kernel import Action, Decision, Verdict
 
+from . import ProviderProfile
 from .admitted_registry import AdmittedProviderRegistry
-from .candidates import Candidate
-from .hook_runtime import ProviderHookRuntime
-from .packages import ProviderPackageError, ProviderPackageStore, _secure_root
+from .candidates import Candidate, installed, installed_package, waiting
+from .hook_runtime import _KNOWN_HOOKS, _REQUIRED_HOOKS, ProviderHookRuntime
+from .packages import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    MAX_PACKAGE_BYTES,
+    ProviderPackageError,
+    ProviderPackageStore,
+    _profile_payload,
+    _secure_root,
+)
 
 _NAME = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}\Z')
 _SOURCES = {'user', 'legacy', 'bundled'}
@@ -43,6 +54,12 @@ _CREDENTIAL_RECEIPT: ContextVar[tuple | None] = ContextVar(
     'signed_provider_credential_receipt', default=None)
 _SELECTION_RECEIPT: ContextVar[tuple | None] = ContextVar(
     'signed_provider_selection_receipt', default=None)
+#: What the review of a package spells out; any other field that was set is named there.
+_SHOWN = {'id', 'display_name', 'backend_kind', 'api_mode', 'auth_type', 'default_base_url', 'capabilities',
+          'fallback_models', 'data_policy', 'aliases', 'default_headers', 'supports_health_check',
+          'supports_model_listing', 'is_user_defined'}
+_NO_IMAGE = ('no sandbox image is set: give NERVA_ACQUISITION_SANDBOX_IMAGE an image pinned by its digest '
+             '(name@sha256:...) and restart the hub')
 _SELECTION_AUDIT_DONE: ContextVar[Action | None] = ContextVar(
     'signed_provider_selection_audit_done', default=None)
 
@@ -188,16 +205,138 @@ class ProviderInstallService:
         self._owner(actor)
         if type(name) is not str or _NAME.fullmatch(name) is None or name in {'.', '..'}:
             raise ProviderPackageError('invalid server-managed candidate reference')
+        if _REQUIRED_HOOKS - set(hooks) or set(hooks) - _KNOWN_HOOKS:
+            raise ProviderPackageError(
+                'a provider package needs the hooks ' + ', '.join(sorted(_REQUIRED_HOOKS))
+                + ' and may add ' + ', '.join(sorted(_KNOWN_HOOKS - _REQUIRED_HOOKS)))
         # Package metadata may not choose host credential/environment owners.
         if profile.auth_env or profile.env_vars or profile.base_url_env:
             raise ProviderPackageError('provider credential binding must be host owned')
         from agents.core.llm.provider_request import profile_headers
         profile_headers(profile)
         self._preview_profile(profile)
-        record = self._store().stage(self.incoming(source) / name, profile=profile,
-            hooks=hooks, source=source, home=self.home if source == 'user' else None,
-            replacement_target=replacement_target, sandbox_profile=self.profile)
-        return self.preview(record)
+        from agents.core.llm.backend_factory import package_problem
+        if problem := package_problem(profile):
+            raise ProviderPackageError(problem)
+
+        def store(directory, origin):
+            return self.preview(self._store().stage(directory, profile=profile, hooks=hooks,
+                source=origin, home=self.home if origin == 'user' else None,
+                replacement_target=replacement_target, sandbox_profile=self._sandbox()))
+
+        if source != 'pip':
+            return store(self.incoming(source) / name, source)
+        try:
+            members = installed_package(name, max_files=MAX_FILES, max_file_bytes=MAX_FILE_BYTES,
+                                        max_bytes=MAX_PACKAGE_BYTES)
+        except ValueError as exc:
+            raise ProviderPackageError(f'this package cannot be taken from pip: {exc}') from exc
+        # From here on it is one more package the owner dropped in: same copy, same signature.
+        with tempfile.TemporaryDirectory(dir=_secure_root(self.root / 'incoming')[0], prefix='.pip-') as copy:
+            from pathlib import Path
+
+            for relative, raw in members.items():
+                target = Path(copy, *relative.split('/'))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(raw)
+            return store(Path(copy), 'user')
+
+    def _sandbox(self):
+        if self.profile is None:
+            raise ProviderPackageError(_NO_IMAGE)
+        return self.profile
+
+    def overview(self, *, actor):
+        """What the owner can do next: packages waiting in the drop directories or installed
+        with pip, and every signed copy with its proposals and where it stands."""
+        self._owner(actor)
+        places = {source: self.incoming(source) for source in ('user', 'legacy', 'bundled')}
+        found = [row for source, root in places.items() for row in waiting(root, source)]
+        packages = []
+        for row in self._store().overview():
+            record = row.pop('record')
+            packages.append({**row, **({} if record is None else self.preview(record)
+                                       | {'declared': self._declared(record.profile)})})
+        packages.sort(key=lambda row: (row.get('provider_id', ''), row['artifact_id']))
+        return {'drop_directories': {name: str(root) for name, root in places.items()},
+                'candidates': found + installed(), 'packages': packages}
+
+    @staticmethod
+    def _declared(profile):
+        """What the owner declared when they staged it, for the review before they approve.
+        Header values are left out: only their names are shown, and the names of any other
+        field that is not at its default."""
+        def line(value):
+            return ''.join(char if char.isprintable() else ' ' for char in str(value))[:2048]
+
+        plain = _profile_payload(ProviderProfile(profile.id, profile.display_name, profile.backend_kind))
+        return {'display_name': line(profile.display_name), 'address': line(profile.default_base_url),
+                'models': [line(model) for model in profile.fallback_models],
+                'aliases': list(profile.aliases), 'header_names': sorted(profile.default_headers),
+                'also_set': sorted(name for name, value in _profile_payload(profile).items()
+                                   if name not in _SHOWN and value != plain[name])}
+
+    def key_lost(self):
+        """Why the signing key cannot be used, and the way back; None when it can or none was made yet."""
+        return key_lost(self.signing, self._store().root)
+
+    def create_signing_key(self, *, actor):
+        """The first key this hub signs packages with. One that exists, or that signed something
+        before it was lost, is never replaced: that would make every signed package unreadable."""
+        from agents.core.acquisition.managed_signing import SigningError
+        from agents.core.security.types import SecurityEvent, SecurityEventType
+
+        self._owner(actor)
+        if not callable(getattr(self.audit, 'log', None)):
+            raise ProviderPackageError('the audit log is unavailable, so no signing key was made')
+        try:
+            made = make_first_key(self.signing, providers=self._store().root, record=lambda: self.audit.log(
+                SecurityEvent(event_type=SecurityEventType.SETTINGS_CHANGE, timestamp=time.time(),
+                              action_taken='provider_package_signing_created', content_preview='first version')))
+        except SigningError as exc:
+            raise ProviderPackageError(str(exc)) from exc
+        if not made:
+            raise ProviderPackageError('this hub already has its signing key')
+        return {'created': True}
+
+    def discard(self, artifact_id, *, actor):
+        """Forget a signed copy that is not in use, with the key saved for it."""
+        self._owner(actor)
+        store = self._store()
+        rows = {row['artifact_id']: row for row in store.overview()}
+        if (row := rows.get(artifact_id)) is None or row['state'] == 'active':
+            store.discard(artifact_id)       # refuses, and says why
+        record = row['record']
+        if record is not None and self._forget_key(record) == 'left':
+            raise ProviderPackageError('the key saved for this package could not be deleted; nothing was discarded')
+        store.discard(artifact_id)
+        return {'artifact_id': artifact_id, 'status': 'discarded'}
+
+    def _forget_key(self, record):
+        """Delete the key saved for a signed copy that can never run again: ``deleted``,
+        ``none`` when there was none, ``left`` when it is still there."""
+        from .credentials import credential_binding
+
+        if record.profile.auth_type == 'none' or record.source == 'user' and record.home != self.home:
+            return 'none'
+        try:
+            binding = credential_binding(record, self.home)
+            vault = self._credentials()
+            if not vault.path(binding).exists() or vault.status(binding)['configured'] is not True:
+                return 'none'
+            vault.delete(binding)
+            return 'deleted'
+        except (ProviderPackageError, OSError, ValueError):
+            return 'left'
+
+    def _active_copies(self, provider_id):
+        return [row['record'] for row in self._store().overview() if row['state'] == 'active'
+                and row['record'] is not None and row['record'].provider_id == provider_id]
+
+    def _revoked(self, provider_id, copies):
+        ends = {self._forget_key(record) for record in copies}
+        return {'provider_id': provider_id, 'status': 'revoked',
+                'key': next((end for end in ('left', 'deleted') if end in ends), 'none')}
 
     def inspect(self, artifact_id, *, actor):
         self._owner(actor)
@@ -266,8 +405,9 @@ class ProviderInstallService:
         self._owner(actor)
         with lifecycle_gates.exclusive(self.root, provider_id):
             self._owner(actor)
+            copies = self._active_copies(provider_id)
             self._store().revoke(provider_id)
-        return {'provider_id': provider_id, 'status': 'revoked'}
+            return self._revoked(provider_id, copies)
 
     async def revoke_async(self, provider_id, *, actor):
         from . import lifecycle_gates
@@ -276,8 +416,9 @@ class ProviderInstallService:
         await lifecycle_gates.quiesce(self.root, provider_id, self._store(actor=actor))
         with lifecycle_gates.exclusive(self.root, provider_id):
             self._owner(actor)
+            copies = await asyncio.to_thread(self._active_copies, provider_id)
             await self._store().revoke_async(provider_id)
-        return {'provider_id': provider_id, 'status': 'revoked'}
+            return await asyncio.to_thread(self._revoked, provider_id, copies)
 
     def _credentials(self):
         from .credentials import ProviderCredentialStore
@@ -373,16 +514,18 @@ class ProviderInstallService:
                                          actor=actor, operation='delete')
 
     def selection_status(self, *, actor):
+        from agents.core.llm.provider_selection import current_revision, read_selection
+
         from .selected_runtime import SelectedProviderRuntime
 
         self._owner(actor)
         try:
             selected = self._current_selection()
         except ProviderPackageError:
-            from agents.core.llm.provider_selection import read_selection
             selected = read_selection()
         if selected is None:
-            return {'status': 'unselected'}
+            # The next choice has to name it, and nothing else tells the console.
+            return {'status': 'unselected', 'revision': current_revision()}
         b = selected.binding
         try:
             SelectedProviderRuntime(self, selected)
@@ -728,7 +871,7 @@ class ProviderInstallService:
         for record in records:
             if record.provider_id not in chosen or rank[record.source] > rank[chosen[record.provider_id].source]:
                 chosen[record.provider_id] = record
-        runtime = ProviderHookRuntime(store, self.profile, self.root / 'runs',
+        runtime = ProviderHookRuntime(store, self._sandbox(), self.root / 'runs',
                                       runner=self.runner, enabled=self.enabled)
         candidates = []
         for record in chosen.values():
@@ -755,6 +898,31 @@ class ProviderInstallService:
             bindings={identity:record.package_hash for identity,record in chosen.items()})
 
 
+def readiness(orch):
+    """What a provider package needs from this hub before one can be installed and answer,
+    each with what to do about it. With the switch off nothing is read or created."""
+    import shutil
+
+    from agents.core.kernel import kernel_enabled
+
+    on = env_flag('JARVIS_PROVIDER_PLUGINS')
+    rows = [('switch', on, 'set NERVA_PROVIDER_PLUGINS=1 and restart the hub')]
+    if on:
+        service = get_install_service(orch)
+        lost = service.key_lost() if service is not None else None
+        rows += [
+            ('action_kernel', kernel_enabled(), 'set NERVA_ACTION_KERNEL=1 and restart the hub'),
+            ('sandbox_image', service is not None and service.profile is not None, _NO_IMAGE),
+            ('container_program', bool(service is not None and service.runner or shutil.which('docker')),
+             'install Docker on the hub\'s computer: the code of a package runs only in a container'),
+            # Another name when it is lost: the one below comes with the button and command that make a key.
+            ('signing_key_lost', False, lost) if lost else
+            ('signing_key', service is not None and service.signing.path.exists(),
+             'create the key this hub signs packages with'),
+        ]
+    return [{'id': name, 'ok': bool(ok), 'fix': '' if ok else fix} for name, ok, fix in rows]
+
+
 def get_install_service(orch):
     """Lazy production composition; disabled status creates no state or runtime."""
     def enabled():
@@ -765,13 +933,20 @@ def get_install_service(orch):
     if existing is not None:
         return existing
     from agents.core.acquisition.managed_signing import ManagedSigningKeyStore
-    from agents.core.acquisition.sandbox_profile import AcquisitionSandboxProfile
+    from agents.core.acquisition.sandbox_profile import (
+        AcquisitionSandboxProfile,
+        SandboxProfileError,
+    )
     from agents.core.kernel.binding import make_action_kernel
     from agents.core.paths import data_path
     root = data_path('provider-plugins')
+    try:
+        profile = AcquisitionSandboxProfile(image=env_str('JARVIS_ACQUISITION_SANDBOX_IMAGE'))
+    except SandboxProfileError:
+        profile = None       # the hub starts; staging and answering refuse and name the setting
     service = ProviderInstallService(root=root,
         signing=ManagedSigningKeyStore(data_path('acquisition') / 'signing'),
-        profile=AcquisitionSandboxProfile(image=env_str('JARVIS_ACQUISITION_SANDBOX_IMAGE')),
+        profile=profile,
         kernel=lambda: make_action_kernel(orch), enabled=enabled, home=str(root),
         audit=getattr(orch, 'audit', None))
     orch.provider_install_service = service

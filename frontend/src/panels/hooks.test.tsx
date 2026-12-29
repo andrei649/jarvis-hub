@@ -6,8 +6,10 @@ import { HooksPanel, splitArgv } from './hooks';
 import { CONSOLE_PANELS } from '../console-routes';
 
 const EVENTS = [
-  { event: 'tool.before', blocking: true, hermes: 'pre_tool_call', matcher: true, doc: 'Before a tool call runs.' },
-  { event: 'session.started', blocking: false, hermes: 'on_session_start', matcher: false, doc: 'A session started.' },
+  { event: 'tool.before', effect: 'decide', blocking: true, hermes: 'pre_tool_call', matcher: true, doc: 'Before a tool call runs.' },
+  { event: 'message.before', effect: 'decide', blocking: true, hermes: 'pre_gateway_dispatch', matcher: true, matches: 'channel',
+    answers: ['block', 'rewrite'], doc: 'Before Nerva takes a message.' },
+  { event: 'session.started', effect: 'observe', blocking: false, hermes: 'on_session_start', matcher: false, doc: 'A session started.' },
 ];
 const HOOK = { id: 'hk-0123456789', name: 'guard', event: 'tool.before', command: '/usr/bin/python3 /opt/guard.py',
   matcher: 'terminal_*', guard: true, timeout_s: 10, status: 'active', task_id: 4, binding_current: true,
@@ -37,6 +39,30 @@ describe('Hooks panel', () => {
 
   it('splits a command line into argv without a shell', () => {
     expect(splitArgv('/usr/bin/python3 "/opt/my hooks/g.py" --x')).toEqual(['/usr/bin/python3', '/opt/my hooks/g.py', '--x']);
+  });
+
+  it('says what a hook may do at an event, and which hook loses events', async () => {
+    hub(() => ({ status: 200, body: listing({ hooks: [{ ...HOOK, dropped: 3 }] }) }));
+    render(<HooksPanel />);
+    await screen.findByText('too slow · 3 events lost');
+    expect(screen.getByText(/^May stop it\. Before a tool call runs\./)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('event'), { target: { value: 'session.started' } });
+    expect(screen.getByText(/^Only watches: its answer is not used\. A session started\./)).toBeTruthy();
+  });
+
+  it('says that a hook on messages may change them, and asks for channels instead of tools', async () => {
+    const calls = hub((url, method) => (method === 'POST' ? { status: 202, body: { ok: true, task_id: 9 } }
+      : { status: 200, body: listing({ hooks: [{ ...HOOK, event: 'message.before', matcher: 'telegram' }] }) }));
+    render(<HooksPanel />);
+    await screen.findByText('channels telegram');
+    fireEvent.change(screen.getByLabelText('event'), { target: { value: 'message.before' } });
+    expect(screen.getByText(/^May stop it or change its words\. Before Nerva takes a message\./)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('channel matcher'), { target: { value: 'telegram' } });
+    fireEvent.click(screen.getByLabelText(/guard/));
+    fireEvent.change(screen.getByLabelText('command'), { target: { value: '/opt/check' } });
+    fireEvent.click(screen.getByText('ask to add'));
+    await waitFor(() => expect(calls.find((c) => c.method === 'POST')?.body).toMatchObject({
+      event: 'message.before', matcher: 'telegram', guard: true, argv: ['/opt/check'] }));
   });
 
   it('lists hooks and asks for a card when adding one', async () => {

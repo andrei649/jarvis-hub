@@ -11,6 +11,8 @@
  * aggregator, so no line of it is spoken; an unclosed one at the end is dropped.
  */
 
+import { defineCatalog } from './frame/strings';
+
 const THINK_TAGS = 'think|thinking|reasoning';
 const THINK_CLOSED = new RegExp(`<(${THINK_TAGS})\\b[^>]*>[\\s\\S]*?</\\1\\s*>`, 'gi');
 const THINK_OPEN = new RegExp(`<(?:${THINK_TAGS})\\b[^>]*>[\\s\\S]*$`, 'i');
@@ -51,10 +53,10 @@ const SAYABLE = /[\p{L}\p{N}]/u;          // a letter or a digit, in any script
 type Words = { and: string; percent: string; to: string; degrees: string };
 
 /** The words for each symbol, per language (anything not Romanian reads English). */
-export const WORDS: Record<'en' | 'ro', Words> = {
+export const WORDS = defineCatalog<Words, 'en' | 'ro'>({
   en: { and: 'and', percent: 'percent', to: 'to', degrees: 'degrees' },
   ro: { and: 'și', percent: 'la sută', to: 'spre', degrees: 'grade' },
-};
+});
 
 /** "ro" or "en": the request's language, else the voice's ("ro-RO-…"), else the default. */
 export function speechLang(lang?: unknown, voice?: unknown, fallback = 'en'): 'ro' | 'en' {

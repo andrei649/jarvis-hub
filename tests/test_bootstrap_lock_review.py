@@ -48,7 +48,11 @@ def test_explicit_unlocked_remains_only_opt_in(root):
 def test_cli_json_reports_named_lock_refusal_and_failure_status(root, monkeypatch, capsys):
     original = bootstrap.bootstrap
     def run(root_, **kwargs):
-        return original(root_, **kwargs, run=lambda *a, **k: pytest.fail('pip reached'),
+        def only_the_start_probe(argv, **kw):
+            if list(argv[1:]) != ['-I', '-S', '-c', 'pass']:
+                pytest.fail('pip reached')
+            return SimpleNamespace(returncode=0)
+        return original(root_, **kwargs, run=only_the_start_probe,
                         opener=lambda *a, **k: pytest.fail('network reached'))
     monkeypatch.setattr(bootstrap, 'bootstrap', run)
     assert bootstrap.main(['--root', str(root), '--json']) == 1

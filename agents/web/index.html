@@ -322,7 +322,7 @@ async function send() {
   let full = '';
   try {
     const r = await fetch('/chat/stream', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Nerva-Pending': 'none' },
       body: JSON.stringify({ message: text }),
     });
     const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';

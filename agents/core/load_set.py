@@ -82,7 +82,8 @@ def declared(kind: str) -> dict[str, list[str]]:
 
 
 def _plugin_switches_off() -> list[str]:
-    """The settings page's ``plugins.<id>`` switches that are off."""
+    """The settings page's ``plugins.<id>`` switches that are off. A key that ends in ``_enabled`` switches
+    something inside a plugin (``stark_ga4_enabled``), not a plugin."""
     try:
         from .settings_db import get_category
 
@@ -90,7 +91,7 @@ def _plugin_switches_off() -> list[str]:
     except Exception:  # noqa: BLE001
         return []
     return [str(row["key"]) for row in rows
-            if row.get("kind") == "toggle" and row.get("value") is False]
+            if row.get("kind") == "toggle" and row.get("value") is False and not str(row["key"]).endswith("_enabled")]
 
 
 def permits(kind: str, *names: str, lists: dict | None = None) -> bool:

@@ -154,6 +154,23 @@ class SkillApprovalStore(JsonStore):
             self._save()
         return True
 
+    def revoke_under(self, folder: Path) -> int:
+        """Drop every row for a path inside ``folder``, also one that is gone from disk now
+        (H343). Returns how many. A bad registry is refused, as :meth:`revoke` does."""
+        inside = Path(self._canonical_path(folder))
+        with self._registry_lock, _process_registry_lock(self.path):
+            if not self._reload_locked():
+                raise SkillApprovalStoreError(
+                    "cannot revoke against a corrupt or unknown skill approval registry"
+                )
+            gone = [key for key, record in self._records.items() if isinstance(record, dict)
+                    and inside in Path(str(record.get("canonical_path") or "")).parents]
+            for key in gone:
+                del self._records[key]
+            if gone:
+                self._save()
+        return len(gone)
+
     def prune_missing(self) -> list[str]:
         """Drop rows whose approved path is gone (or unreadable). Returns them.
 

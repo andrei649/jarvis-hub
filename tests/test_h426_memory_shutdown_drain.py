@@ -202,7 +202,7 @@ async def test_channels_that_start_again_on_the_same_hub_index_turns_again(profi
     hub.channel_manager = SimpleNamespace(channels={}, stop_all=_noop, start_all=_noop)
     hub.heartbeat_scheduler = SimpleNamespace(stop=lambda: None, start=lambda _orch: None)
     hub._settings_watcher_loop = AsyncMock()
-    hub._autonomy = SimpleNamespace(wire=lambda: None, loop=AsyncMock())
+    hub._autonomy = SimpleNamespace(wire=lambda: None, loop=AsyncMock(), watch_boards=AsyncMock())
     hub._scheduler = SimpleNamespace(schedule_all=lambda: None)
     hub._runtime_settings = {}
     hub.components = SimpleNamespace(summary=lambda: {})

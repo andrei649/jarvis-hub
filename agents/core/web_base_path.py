@@ -43,6 +43,12 @@ def render_ui_html(html: str, prefix: str) -> str:
     bootstrap = '<script>window.__NERVA_BASE_PATH__=' + encoded + ';' + (
         'window.nervaAppUrl=function(path){return window.__NERVA_BASE_PATH__+path;};</script>'
     )
+    from agents.core.hub_gateways import launches_elsewhere
+
+    if launches_elsewhere():
+        # H175: a new window asks this hub which gateway to open. The page itself is served
+        # without sign-in, so it says only that there is a question, never which gateway.
+        bootstrap += '<script>window.__NERVA_ASK_GATEWAY__=true;</script>'
     return html.replace('<head>', '<head>\n' + bootstrap, 1)
 
 

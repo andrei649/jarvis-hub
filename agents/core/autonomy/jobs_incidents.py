@@ -6,6 +6,8 @@ import hashlib
 import re
 from datetime import UTC, datetime
 
+from agents.core.persistence.shared_file import one_writer
+
 MAX_ERROR = 512
 REDACTION_UNAVAILABLE = "[diagnostic unavailable]"
 _SPACE = re.compile(r"\s+")
@@ -46,12 +48,20 @@ _FAILURE_RULES = (
 )
 # A guard refusal is the job's configuration being refused, whatever words it quotes.
 _CONFIG_CODES = frozenset({"JobGuardBlocked", "SelectionError", "SettingsUnreadable"})
+# A readiness code (jobs_health.BLOCKING) names its cause; the reason beside it may quote anything.
+_CODE_TYPES = {
+    "config_invalid": "config", "workdir_unavailable": "config", "toolsets_unavailable": "config",
+    "intake_unavailable": "config", "script_required": "script", "script_unavailable": "script",
+    "model_unavailable": "agent", "delivery_unavailable": "delivery",
+}
 
 
 def classify_failure(error_code: object, error: object) -> str:
     """One of :data:`FAILURE_TYPES` for a failure's code and redacted diagnostic."""
     if str(error_code) in _CONFIG_CODES:
         return "config"
+    if str(error_code) in _CODE_TYPES:
+        return _CODE_TYPES[str(error_code)]
     text = f"{error_code} {error}"[:2 * MAX_ERROR]
     for name, rule in _FAILURE_RULES:
         if rule.search(text):
@@ -69,7 +79,7 @@ def _view(row) -> dict:
 class JobIncidents:
     def __init__(self, store) -> None:
         self.store = store
-        with store._lock:
+        with store._lock, one_writer(store._conn):
             store._conn.execute("""CREATE TABLE IF NOT EXISTS job_incidents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL,
                 signature TEXT NOT NULL, state TEXT NOT NULL,
@@ -85,7 +95,6 @@ class JobIncidents:
                 store._conn.execute("ALTER TABLE job_incidents ADD COLUMN alerted_at TEXT")
             store._conn.execute("CREATE INDEX IF NOT EXISTS job_incidents_state ON job_incidents(state,id)")
             store._conn.execute("CREATE INDEX IF NOT EXISTS job_incidents_job ON job_incidents(job_id,id)")
-            store._conn.commit()
 
     def observe_failure_locked(self, conn, job_id: str, error_code: str,
                                error: object, failure_count: int) -> dict:

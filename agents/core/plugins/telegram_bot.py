@@ -8,16 +8,50 @@ Uses the PermissionGate to enforce domain restrictions.
 
 import logging
 
-from ..http_client import PluginHTTPClient
+import httpx
+
+from ..channels import transport
+from ..http_client import PinnedTarget, PluginHTTPClient
 
 logger = logging.getLogger("jarvis.plugins.telegram_bot")
 
 
+class _ThroughProxy(httpx.AsyncHTTPTransport):
+    """H101 — the owner's Telegram proxy for this plugin's guarded client. The guard hands over
+    the address it resolved; a proxy is asked for the host by name, and TLS checks that name."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        name = request.extensions.get("sni_hostname")
+        if name:
+            request.url = request.url.copy_with(host=str(name))
+        return await super().handle_async_request(request)
+
+
+def _proxied(_target: PinnedTarget) -> httpx.AsyncBaseTransport:
+    options = transport.client_options("telegram")
+    refused = options.pop("transport", None)
+    return refused if refused is not None else _ThroughProxy(**options)
+
+
 class TelegramBotPlugin:
-    def __init__(self, token: str = ""):
+    def __init__(self, token: str = ""):  # nosec B107 - no token: every send refuses
+        self.adopt_token(token)
+        self._open_client()
+
+    def _open_client(self) -> None:
+        self.client = PluginHTTPClient.for_plugin("telegram")
+        if transport.route("telegram") == transport.PROXY:
+            self.client.use_transport(_proxied)
+
+    async def adopt_route(self) -> None:
+        """Use the proxy set now from the next call on (H101)."""
+        await self.client.close()
+        self._open_client()
+
+    def adopt_token(self, token: str) -> None:
+        """Use *token* from the next call on; an empty one refuses every send (H254)."""
         self.token = token
         self.api_base = f"https://api.telegram.org/bot{token}" if token else ""
-        self.client = PluginHTTPClient.for_plugin("telegram")
 
     @property
     def configured(self) -> bool:

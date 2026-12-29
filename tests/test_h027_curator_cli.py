@@ -13,7 +13,7 @@ FINGERPRINT = "a" * 64
 VERBS = {
     "status", "usage", "run", "pause", "resume", "pin", "unpin",
     "list-unmanaged", "adopt", "restore", "list-archived", "archive",
-    "prune", "backup", "rollback", "ledger", "purge",
+    "prune", "backup", "rollback", "ledger", "purge", "reports",
 }
 
 
@@ -60,6 +60,8 @@ def test_curator_command_tree_has_every_frozen_verb():
     (["ledger", "--name", "notes", "--limit", "5"],
      "/api/curator/ledger?name=notes&limit=5"),
     (["rollback", "--list"], "/api/curator/backups"),
+    (["reports", "--limit", "5"], "/api/curator/reports?limit=5"),
+    (["reports", "0123456789abcdef"], "/api/curator/reports/0123456789abcdef"),
 ])
 def test_read_verbs_use_owner_hub_projection_without_mutation(args, path):
     code, out, err, hub = run_cli([*args, "--json"])

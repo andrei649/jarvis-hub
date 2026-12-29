@@ -17,6 +17,7 @@ sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
 from agents.core import context_compressor as cc_mod  # noqa: E402
+from agents.core.foreign_history import REFERENCE_ONLY  # noqa: E402
 from agents.core.orchestrator import Orchestrator  # noqa: E402
 
 
@@ -76,7 +77,7 @@ async def test_on_over_budget_digests_older_keeps_recent_verbatim():
     recent = [_turn("user", f"Recent question {i}? " + "y" * 1200) for i in range(4)]
     o = _orch(old + recent, {"memory.context_compression": True})
     out = await o._history_for_prompt(10)
-    assert out.startswith("[summary of earlier conversation]")
+    assert out.startswith(f"{REFERENCE_ONLY}\n[summary of earlier conversation]")
     for i in range(4):
         assert f"Recent question {i}?" in out          # kept verbatim
     assert "x" * 1200 not in out                       # older bodies evicted

@@ -223,3 +223,52 @@ describe('the roster and the Dossier host the dialogs — H202', () => {
     expect(screen.getByRole('button', { name: 'Close dossier' })).toBeTruthy();
   });
 });
+
+// D12: a card says in words why its agent cannot answer, and links to the page that fixes it.
+describe('an agent card shows whether its agent can answer — D12', () => {
+  const agent = (id: string, readiness?: object) => ({ id, name: id, tier: 'CNS', status: 'ready', role: '', readiness });
+  const state = (name: string, page?: string) => ({ state: name, reason: 'r', detail: `why ${name}`,
+    fix: page ? { path: `/v2/console/${page}`, label: page } : null });
+  const cards = (agents: object[], onOpen = vi.fn()) => {
+    render(<AgentsMode agents={agents} onOpen={onOpen} t={V2.I18N.en} />);
+    return (id: string) => screen.getByText(id, { selector: '.nm' }).closest('.acard') as HTMLElement;
+  };
+
+  it('names the machine, the credential or the engine that is missing, with its page', () => {
+    window.history.replaceState(null, '', '/v2/agents');
+    const card = cards([agent('ultron', state('machine_unreachable', 'integrations')),
+      agent('athena', state('credential_missing', 'auth-profiles')), agent('frigga', state('engine_missing', 'model-setup')),
+      agent('friday', state('last_turn_failed', 'logs')), agent('jarvis', state('ready'))]);
+    for (const [id, words, page] of [['ultron', 'Machine unreachable', 'integrations'], ['athena', 'Credential missing', 'auth-profiles'],
+      ['frigga', 'Engine or model missing', 'model-setup'], ['friday', 'Last turn failed', 'logs']]) {
+      const text = card(id).textContent;
+      expect(text).toContain(words);
+      expect(text).toContain('why ');
+      expect(card(id).querySelector('a')!.getAttribute('href')).toBe(`/v2/console/${page}`);
+      expect(card(id).querySelector('.sdot')!.className).toContain('err');
+    }
+    expect(card('jarvis').textContent).toContain('Ready');
+    expect(card('jarvis').querySelector('a')).toBeNull();
+    expect(screen.getByText('5 agents · 1 live')).toBeTruthy();
+  });
+
+  it('never shows an unknown state as ready, known to this page or not', () => {
+    const card = cards([agent('ultron', state('unknown', 'lm-studio')), agent('friday', state('something_new'))]);
+    for (const id of ['ultron', 'friday']) {
+      expect(card(id).textContent).toContain('Not known');
+      expect(card(id).textContent).not.toContain('Ready');
+    }
+    expect(screen.getByText('2 agents · 0 live')).toBeTruthy();
+  });
+
+  it('opens the page without opening the Dossier, and only a page of this desktop', () => {
+    window.history.replaceState(null, '', '/v2/agents');
+    const onOpen = vi.fn();
+    const card = cards([agent('ultron', state('machine_unreachable', 'integrations')),
+      agent('friday', { ...state('credential_missing'), fix: { path: 'https://evil.test/x', label: 'x' } })], onOpen);
+    expect(card('friday').querySelector('a')).toBeNull();
+    fireEvent.click(card('ultron').querySelector('a')!);
+    expect(window.location.pathname).toBe('/v2/console/integrations');
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+});

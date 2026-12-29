@@ -61,7 +61,7 @@ describe('the index', () => {
       if (page.ref.kind !== 'allPages') expect(ids(find(commands, page.ref.id)), `${page.key} id`).toContain(id);
       for (const alias of page.aliases) expect(ids(find(commands, alias)), `${page.key} alias ${alias}`).toContain(id);
     }
-  });
+  }, 20_000);   // some 600 searches: seconds of work on a busy machine
 
   it('finds every area by its name and puts it first for an exact word', () => {
     for (const area of AREAS) {
@@ -193,9 +193,11 @@ describe('actions and the appearance rows', () => {
       'Accent · Cyan', 'Accent · Amber', 'Accent · Green', 'Accent · Violet', 'Language · English ✓', 'Language · Română',
       'Font · Theme Default ✓', 'Font · System Sans', 'Font · JetBrains Mono', 'Look · Ledger ✓', 'Look · Obsidian', 'Look · Graphite',
       'Scheme · Dark ✓', 'Scheme · Light', 'Scheme · System', 'Density · Compact', 'Density · Normal ✓', 'Density · Comfy',
-      'Motion · System', 'Motion · Lively ✓', 'Motion · Calm', 'Scanline · On', 'Dot grid · On',
+      'Layout · Standard ✓', 'Layout · Wide', 'Layout · Centred', 'Motion · System', 'Motion · Lively ✓', 'Motion · Calm', 'Scanline · On', 'Dot grid · On',
     ]) expect(labels, row).toContain(row);
     const classic = buildCommands(ctx({ ui: { look: 'obsidian', scheme: 'light', scanline: 'off', dotgrid: 'on' } })).filter((x) => x.group === 'appearance').map((x) => x.label.en);
+    const own = buildCommands(ctx({ ui: { look: 'ledger', themes: [{ id: '0123456789ab', name: 'Harbour', on: true }, { id: 'ba9876543210', name: 'Fjord', on: false }] } })).filter((x) => x.group === 'appearance').map((x) => x.label.en);
+    expect(own).toEqual(expect.arrayContaining(['Look · Harbour ✓', 'Look · Fjord', 'Look · Ledger']));   // one look is ticked, the one on screen
     expect(classic).toEqual(expect.arrayContaining(['Look · Obsidian ✓', 'Look · Graphite', 'Scheme · Light ✓', 'Dot grid · Off']));
   });
 

@@ -35,7 +35,7 @@ describe('Sign-in, setup and invite forms', () => {
   });
 
   it('setup focuses the first invalid field, asks for a password and its confirmation in words (A11Y-04, UX-18 c)', async () => {
-    mockFetch({ 'GET /api/workspace/session': { enabled: true, setup_required: true, sso_available: false, authenticated: false } });
+    mockFetch({ 'GET /api/workspace/session': { enabled: true, setup_required: true, sign_in_available: true, sso_available: false, authenticated: false } });
     renderApp('/workspace/');
     await screen.findByRole('heading', { name: 'Configurează Nerva Workspace' });
     const submit = screen.getByRole('button', { name: 'Creează spațiul de lucru' });

@@ -77,6 +77,12 @@ class Passage:
     text: str
     page: int | None
     score: float
+    ocr: bool | None  # whether the document was read from a scan; None: not known yet
+
+
+def scan_mark(value: int | None) -> bool | None:
+    """``documents.ocr`` as a passage carries it."""
+    return None if value is None else bool(value)
 
 
 def fold(text: str) -> str:
@@ -130,7 +136,7 @@ def _clean_ids(values: object) -> list[int]:
 
 
 _SEARCH_SQL = (
-    "SELECT c.id AS chunk_id, c.document_id, c.page, c.text, d.title, d.department_id, "
+    "SELECT c.id AS chunk_id, c.document_id, c.page, c.text, d.title, d.department_id, d.ocr, "
     "bm25(chunks_fts) AS bm25_rank "
     "FROM chunks_fts "
     "JOIN chunks c ON c.id = chunks_fts.rowid "
@@ -175,6 +181,7 @@ def search(conn: sqlite3.Connection, *, department_ids: Sequence[int], include_c
     return [
         Passage(chunk_id=int(row["chunk_id"]), document_id=int(row["document_id"]),
                 title=row["title"], department_id=row["department_id"], text=row["text"],
-                page=row["page"], score=-float(row["bm25_rank"]))
+                page=row["page"], score=-float(row["bm25_rank"]),
+                ocr=scan_mark(row["ocr"]))
         for row in rows
     ]

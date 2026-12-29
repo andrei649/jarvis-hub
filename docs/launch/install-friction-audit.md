@@ -1,5 +1,7 @@
 # Install-friction audit — Nerva (2026-06-04)
 
+> Dated record of 2026-06-04: the install has changed since, so do not paste from it.
+>
 > Why this exists: the GTM research found local AI's #1 adoption killer is **friction, not quality**
 > ("it just works" is the top messaging lever). This audits the cold-start install/run path and fixes
 > what it found — verified by actually booting the server, not by reading.

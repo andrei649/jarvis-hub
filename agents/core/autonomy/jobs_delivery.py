@@ -15,7 +15,10 @@ MAX_OPEN_PER_JOB = 2_048
 MAX_TERMINAL_PER_JOB = 200
 MAX_TERMINAL = 10_000
 _SUMMARY = ("SELECT id,run_id,job_id,target,binding,revision,status,created_at,"
-            "attempts,held_id,'' AS text FROM job_deliveries ")
+            "attempts,held_id,requested,resolved_from,route,'' AS text FROM job_deliveries ")
+#: H455: what the job's list asked for, why this place was chosen and its name for the owner.
+#: NULL in a receipt written before they were kept.
+_ROUTE_COLUMNS = ("requested", "resolved_from", "route")
 
 
 def _view(row):
@@ -38,7 +41,12 @@ class JobDeliveries:
                 revision TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL,
                 attempts INTEGER NOT NULL DEFAULT 0, text TEXT NOT NULL,
                 text_hash TEXT NOT NULL, was_held INTEGER NOT NULL DEFAULT 0,
-                held_id INTEGER UNIQUE, UNIQUE(run_id,target))""")
+                held_id INTEGER UNIQUE, requested TEXT, resolved_from TEXT, route TEXT,
+                UNIQUE(run_id,target))""")
+            columns = {row[1] for row in store._conn.execute("PRAGMA table_info(job_deliveries)")}
+            for name in _ROUTE_COLUMNS:
+                if name not in columns:
+                    store._conn.execute(f"ALTER TABLE job_deliveries ADD COLUMN {name} TEXT")
             store._conn.execute(
                 "CREATE INDEX IF NOT EXISTS job_deliveries_job ON job_deliveries(job_id,id)"
             )
@@ -81,7 +89,8 @@ class JobDeliveries:
         """Revoke receipts inside JobStore's job-deletion transaction."""
         conn.execute("DELETE FROM job_deliveries WHERE job_id=?", (str(job_id),))
 
-    def prepare(self, job, run_id: int, text: str, targets: dict[str, str], *, held=False) -> list[dict]:
+    def prepare(self, job, run_id: int, text: str, targets: dict[str, str], *, held=False,
+                routes: dict[str, tuple[str, str, str]] | None = None) -> list[dict]:
         if type(run_id) is not int or run_id <= 0:
             raise ValueError("invalid delivery run")
         if type(text) is not str or not text:
@@ -151,11 +160,11 @@ class JobDeliveries:
                     ).lastrowid
                 s._conn.execute("""INSERT INTO job_deliveries
                     (run_id,job_id,target,binding,job_created_at,fingerprint,revision,status,
-                     created_at,attempts,text,text_hash,was_held,held_id)
-                    VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?,?)""",
+                     created_at,attempts,text,text_hash,was_held,held_id,requested,resolved_from,route)
+                    VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?)""",
                     (run_id, job.id, target, binding, live.created_at, fingerprint,
                      secrets.token_hex(16), "held" if held else "unsent", now, text,
-                     digest, int(held), held_id),
+                     digest, int(held), held_id, *(routes or {}).get(target, (None, None, None))),
                 )
             return [_view(r) for r in s._conn.execute(
                 "SELECT * FROM job_deliveries WHERE run_id=? ORDER BY id", (run_id,)
@@ -166,6 +175,26 @@ class JobDeliveries:
             return _view(self.store._conn.execute(
                 _SUMMARY + "WHERE id=?", (receipt_id,)
             ).fetchone())
+
+    def of_run(self, run_id: int) -> list[dict]:
+        with self.store._lock:
+            return [_view(row) for row in self.store._conn.execute(
+                _SUMMARY + "WHERE run_id=? ORDER BY id", (run_id,)).fetchall()]
+
+    def reroute(self, receipt_id: int, revision: str, *, binding: str, resolved_from: str, route: str) -> dict:
+        """Give an unsent receipt its fallback place. The attempt that proved the first one
+        gone stays counted."""
+        s = self.store
+        with s._lock, s._conn:
+            s._conn.execute("BEGIN IMMEDIATE")
+            changed = s._conn.execute(
+                "UPDATE job_deliveries SET binding=?,resolved_from=?,route=?,revision=? "
+                "WHERE id=? AND revision=? AND status='unsent'",
+                (binding, resolved_from, route, secrets.token_hex(16), receipt_id, revision),
+            ).rowcount
+            if changed != 1:
+                raise ValueError("delivery receipt changed")
+            return _view(s._conn.execute("SELECT * FROM job_deliveries WHERE id=?", (receipt_id,)).fetchone())
 
     def preview(self, receipt_id: int) -> dict | None:
         with self.store._lock:

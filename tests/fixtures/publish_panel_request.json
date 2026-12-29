@@ -1,0 +1,20 @@
+{
+  "platform": "youtube",
+  "meta": {
+    "title": "A finished cut",
+    "description": "What the video shows.",
+    "thumbnail": "cover.png"
+  },
+  "asset": {
+    "artifact_id": "render-0042",
+    "filename": "finished-cut.mp4",
+    "media_type": "video/mp4",
+    "bytes": 7340032,
+    "duration_seconds": 61.5
+  },
+  "confirmations": {
+    "disclosure": true,
+    "rights": true,
+    "preview": true
+  }
+}

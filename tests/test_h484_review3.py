@@ -99,10 +99,10 @@ async def test_the_coordinator_never_waits_for_the_write_lock_on_the_event_loop(
         queue.close()
 
 
-def test_the_cli_names_the_autonomy_tick_for_the_dial():
+def test_the_cli_says_the_dial_binds_the_next_action():
     from agents.cli import nerva
 
-    # The dial is picked up on the coordinator's tick, not the 30 s settings reload.
-    for key in ("mode", "agent_modes"):
-        assert "autonomy tick" in nerva._when_applied("autonomy", key, {"kind": "select"})
+    # The dial and its floors are read at every check: no tick and no settings reload is waited for.
+    for key in ("mode", "agent_modes", "mode_floor", "room_modes"):
+        assert "next action" in nerva._when_applied("autonomy", key, {"kind": "select"})
     assert "30 s" in nerva._when_applied("autonomy", "interrupt_budget", {"kind": "int"})

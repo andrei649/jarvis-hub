@@ -28,6 +28,7 @@ def _rig(tmp_path, monkeypatch, *, mode="enforce", verdict=Verdict.GRANT,
     monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
     monkeypatch.delenv("JARVIS_SAFE_MODE", raising=False)
     monkeypatch.setattr(hub_update_apply, "state_dir", lambda: tmp_path / "update")
+    monkeypatch.setattr(hub_update_apply, "lock_path", lambda: tmp_path / "checkout.lock")   # not this checkout's own
     monkeypatch.setattr(hub_update_apply, "plan", lambda *_a, **_kw: _admissible_plan())
     monkeypatch.setattr(hub_update_apply, "_audit", lambda *_a, **_kw: None)
     monkeypatch.setattr(hub_restart, "available", lambda: True)
@@ -71,8 +72,8 @@ def _request(rig):
 def test_exact_update_kind_is_registered_without_wildcard():
     assert classify("hub.update") is Mediation.KERNEL
     assert "hub.update" in known_broker_action_kinds()
-    assert classify("hub.update_trust") is None
-    assert classify("hub.update_rollback") is None
+    # Three kinds of their own (H624, H173), each named exactly; nothing else that begins the same way counts.
+    assert classify("hub.update_channel") is classify("hub.update_trust") is classify("hub.update_rollback") is Mediation.KERNEL
     assert classify("hub.arbitrary") is None
 
 

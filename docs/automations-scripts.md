@@ -84,6 +84,12 @@ Each hop has one 30-second overall deadline and a 256 KiB raw-body bound. The re
 
 A claimed fetch that is interrupted is not automatically replayed. The existing worker records/reaps unknown running work; a pending job observes that outcome rather than submitting another request. This does not guarantee that a remote server never saw an interrupted GET. Tests use the real signed queue/worker/executor with injected DNS/HTTP and no live egress.
 
+### Watching a feed
+
+When the watched address returns RSS, Atom or JSON Feed, the monitor compares entries instead of text. An entry is recognised by its own id, or by its link when it has no id. The first run is the baseline and marks every listed entry as seen. Later runs hand the model only entries it has not seen (title, link, the feed's own date, the start of the summary), under the event `NEW FEED ENTRIES`. A feed that is unchanged, reordered, or changed only in entries already seen finishes as `Suppressed: no_change`; so a corrected text under the same id is not reported. An entry that leaves the feed and returns is not new again, as long as it is among the 5,000 entries a job remembers. Seen entries survive restarts; editing the job starts a new baseline.
+
+One run hands over about 8,000 characters. New entries that do not fit stay unseen and are reported by the next run (`held_for_next_run` gives their number), even when the feed did not change in between. If an address that served a feed answers with something else, such as an error page, the run fails with that reason and nothing seen is forgotten. JSON that is not JSON Feed, and any other text, keeps the text comparison above.
+
 ## Approved script working directory
 
 For `script` with `no_agent:true`, optional `options.workdir` selects an existing absolute directory inside the configured local terminal roots. The server rejects missing directories, symlinks, outside paths and model/monitor workdir combinations. The canonical directory is frozen in each proposed task's `cwd`; every run still requires approval and execution rechecks current terminal roots. Job edits do not relabel a pending task. This does not change the hub process cwd, create directories, broaden roots or grant model filesystem access. Approved host Python is not a filesystem sandbox or a snapshot of directory contents.

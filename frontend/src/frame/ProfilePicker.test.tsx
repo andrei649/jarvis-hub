@@ -8,7 +8,7 @@ vi.mock('../api/client', () => ({ apiFetchOnce: vi.fn() }));
 const get = vi.mocked(apiFetchOnce);
 const answer = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const origin = `http://nerva-${'a'.repeat(32)}.localhost:8765`;
-const routes = ['/v2/chat', '/v2/console/sessions', '/v2/console/skills-import', '/v2/jobs'];
+const routes = ['/v2/chat', '/v2/console/sessions', '/v2/console/skills', '/v2/jobs'];
 
 beforeEach(() => get.mockReset());
 
@@ -64,6 +64,15 @@ describe('ProfilePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Profiles' }));
     await waitFor(() => expect(get).not.toHaveBeenCalled());
     expect(screen.getByText('Profiles are unavailable in demo mode.')).toBeTruthy();
+  });
+
+  it('leads to the screen that manages every profile', () => {
+    history.replaceState(null, '', '/v2/chat');
+    render(<ProfilePicker lang="en" demo />);
+    fireEvent.click(screen.getByRole('button', { name: 'Profiles' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Manage jobs, skills and sessions of every profile' }));
+    expect(location.pathname).toBe('/v2/console/profiles');
+    expect(screen.queryByRole('region', { name: 'Local profiles' })).toBeNull();
   });
 
   it('closes on Escape or an outside pointer and returns focus after Escape', () => {

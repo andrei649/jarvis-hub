@@ -28,8 +28,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import user_guard
+from agents.core.session_access import without_words
 from agents.core.web_base_path import render_ui_html
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import shown_json
 
 
 def autonomy_mode(orch) -> str:
@@ -271,7 +272,7 @@ def build_swarm_summary(orch) -> dict:
         autonomy["pending_count"] = len(pending)
         preview: list[dict] = []
         for task in pending[:10]:
-            d = _safe(lambda t=task: t.to_dict(), None)
+            d = _safe(lambda t=task: t.to_view(), None)
             if isinstance(d, dict):
                 preview.append({k: d.get(k) for k in _PREVIEW_FIELDS})
         autonomy["pending_preview"] = preview
@@ -343,4 +344,5 @@ async def mission_control_page(request: Request):
 @router.get("/api/swarm/summary", dependencies=[Depends(user_guard)])
 async def swarm_summary():
     """Aggregated swarm snapshot driving Mission Control — read-only."""
-    return nocache_json(build_swarm_summary(get_orch()))
+    # H435: a guest sees that work waits and how it goes, not what it was called or is for.
+    return shown_json(without_words(build_swarm_summary(get_orch()), "title", "goal"))

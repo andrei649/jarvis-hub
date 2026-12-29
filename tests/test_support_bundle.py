@@ -232,7 +232,7 @@ def test_credentials_cover_tool_platform_and_hub_keys_and_only_real_pools():
 
     creds = support_bundle.build_bundle(environ={"TELEGRAM_BOT_TOKEN": "t", "ELEVENLABS_API_KEY": "e"})["credentials"]
     assert {"TELEGRAM_BOT_TOKEN", "ELEVENLABS_API_KEY"} <= set(creds["set"])
-    pools = {n for n in creds["groups"]["providers"] if n.endswith("_API_KEYS")}
+    pools = {n for n in creds["groups"]["providers"] if n.endswith(("_API_KEYS", "_TOKENS"))}
     assert pools == {f"{p.auth_env}S" for p in list_profiles() if p.id in POOLED and p.auth_env}
     # every non-provider name is one Nerva actually reads
     root = Path(__file__).resolve().parent.parent / "agents"

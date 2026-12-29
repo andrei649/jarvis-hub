@@ -1,12 +1,14 @@
 import { appUrl, logicalPath } from './base-path';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { CHAT_PATH, withoutChatAddress } from './chat-address';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CONSOLE_PANELS, CONSOLE_PANEL_MAP } from './console-routes';
 
 import { HUD_MODES, HUD_MODES_SET } from './hud-modes';
-import { pageTitle } from './nav/routes';
+import { pageTitle, titleWithMicOpen } from './nav/routes';
 export { HUD_MODES, HUD_MODES_SET } from './hud-modes';
 export type HudRoute = { mode: string; panel: string | null; path: string; title: string; valid: boolean };
 const CHANGE = 'nerva-route-change';
+const VIEW = 'view';
 
 export function parseHudRoute(pathname: string, search = '', hash = '', floating = false): HudRoute {
   const fallback = floating ? 'chat' : 'cockpit';
@@ -28,10 +30,14 @@ export function parseHudRoute(pathname: string, search = '', hash = '', floating
   return { mode, panel: panel?.id || null, path, valid: true, title: pageTitle({ mode, panel: panel?.id || null }) };
 }
 
+const NAMED = /^#(?:skill|workshop-board|section)=/;
 export function routeHref(path: string, href = window.location.href): string {
   const url = new URL(href, window.location.origin);
-  if (logicalPath(url.pathname) === '/v2/console/pending-skills' && path !== '/v2/console/pending-skills'
-      && url.hash.startsWith('#skill=')) url.hash = '';
+  // What a page was opened on (a skill, a board) stays with that page.
+  if (path !== logicalPath(url.pathname)?.replace(/\/$/, '') && NAMED.test(url.hash)) url.hash = '';
+  // The conversation belongs to the Chat page and Cinema to the page under it (H129).
+  if (path !== CHAT_PATH) withoutChatAddress(url);
+  if (url.searchParams.has(VIEW) && path !== parseHudRoute(logicalPath(url.pathname) ?? '').path) url.searchParams.delete(VIEW);
   url.pathname = appUrl(path);
   return `${url.pathname}${url.search}${url.hash}`;
 }
@@ -42,6 +48,7 @@ export function routeHref(path: string, href = window.location.href): string {
 export function pageHref(path: string, href = window.location.href): string {
   const url = new URL(href, window.location.origin);
   url.searchParams.delete('card');
+  url.searchParams.delete(VIEW);
   url.hash = '';
   return routeHref(path, url.toString());
 }
@@ -97,6 +104,59 @@ export function closeHudOverlay(): void {
   const state = { ...historyRecord(), [HISTORY_ROUTE]: validReturn ? origin.parent : null };
   writeNavigation(validReturn ? target.path : '/v2/cockpit', false, state);
 }
+/** Opens a ready href as one history entry; already there, nothing is pushed. */
+export function openHudHref(href: string): void {
+  if (href === snapshot()) return;
+  window.history.pushState(window.history.state, '', href);
+  notifyHudRouteChange();
+}
+/** Renames the current history entry: same page, same state. */
+export function replaceHudHref(href: string): void {
+  if (href === snapshot()) return;
+  window.history.replaceState(window.history.state, '', href);
+  notifyHudRouteChange();
+}
+/** H129: Cinema, the full-screen wall, has an address over any page (?view=cinema), so a screen that
+ *  reloads comes back to it. Back leaves it. */
+export function useCinemaAddress(floating: boolean): [boolean, (open: boolean) => void] {
+  const open = useSyncExternalStore(subscribe, () => new URLSearchParams(window.location.search).get(VIEW) === 'cinema', () => false);
+  const change = useCallback((next: boolean) => {
+    const url = new URL(window.location.href);
+    if ((url.searchParams.get(VIEW) === 'cinema') === next) return;
+    if (!next) { url.searchParams.delete(VIEW); replaceHudHref(`${url.pathname}${url.search}${url.hash}`); return; }
+    url.searchParams.set(VIEW, 'cinema');
+    window.history.pushState(window.history.state, '', url);
+    notifyHudRouteChange();
+  }, []);
+  return [open && !floating, change];
+}
+/** The thing on a page that its address names in the hash (#skill=tidy-notes, #workshop-board=board-1); null when none. */
+export function namedOnPage(name: string): string | null {
+  return new URLSearchParams(window.location.hash.slice(1)).get(name) || null;
+}
+/** The same, followed while the page is open: Back, Forward and a link change it. */
+export function useNamedValue(name: string): string | null {
+  return useSyncExternalStore(subscribe, () => namedOnPage(name), () => null);
+}
+/** Takes it out of the address, once the page shows something else: the same link can then open it again. */
+export function dropNamedOnPage(name: string): void {
+  if (namedOnPage(name) !== null) replaceHudHref(window.location.pathname + window.location.search);
+}
+/** Calls `open` when the address names another thing while the page is open. The one it opens with
+ *  (namedOnPage) is the page's own to read. */
+export function useNamedOnPage(name: string, open: (value: string) => void): void {
+  const latest = useRef(open);
+  latest.current = open;
+  useEffect(() => {
+    let last = namedOnPage(name);
+    return subscribe(() => {
+      const now = namedOnPage(name);
+      if (now === last) return;
+      last = now;
+      if (now !== null) latest.current(now);
+    });
+  }, [name]);
+}
 export function notifyHudRouteChange() { window.dispatchEvent(new Event(CHANGE)); }
 function snapshot() { return window.location.pathname + window.location.search + window.location.hash; }
 function subscribe(update: () => void) {
@@ -104,15 +164,35 @@ function subscribe(update: () => void) {
   window.addEventListener(CHANGE, update);
   return () => { window.removeEventListener('popstate', update); window.removeEventListener(CHANGE, update); };
 }
+/** The profile this hub runs, named in the document's title (and so in a bookmark of it) where an
+ *  installation has several: the same page of two profiles must not be saved under one name. */
+let titledProfile = '';
+export function titleProfile(name: string): void {
+  if (name === titledProfile) return;
+  titledProfile = name;
+  notifyHudRouteChange();
+}
+/** H222: whether the title says that a microphone is open. */
+let titledMicrophone = false;
+export function titleMicrophone(open: boolean): void {
+  if (open === titledMicrophone) return;
+  titledMicrophone = open;
+  notifyHudRouteChange();
+}
 /** `lang` titles the document (the registry's labels are in both languages). */
 export function useHudRoute(floating = false, lang: string = 'en') {
   const href = useSyncExternalStore(subscribe, snapshot, () => '/v2/');
   const url = new URL(href, window.location.origin);
   const route = parseHudRoute(logicalPath(url.pathname) ?? '', url.search, url.hash, floating);
+  const profile = useSyncExternalStore(subscribe, () => titledProfile, () => '');
+  const micOpen = useSyncExternalStore(subscribe, () => titledMicrophone, () => false);
   const [notice, setNotice] = useState('');
   useEffect(() => {
+    const title = pageTitle(route, lang) + (profile ? ` · ${profile}` : '');
+    document.title = micOpen ? titleWithMicOpen(title, lang) : title;
+  }, [href, floating, lang, profile, micOpen]);
+  useEffect(() => {
     if (!route.valid) setNotice('Page not found. Returned to ' + route.mode + '.');
-    document.title = pageTitle(route, lang);
     if (url.pathname !== appUrl(route.path)) navigateHud(route.path, true);
   }, [href, floating, lang]);
   return { route, navigate: navigateHud, notice, dismissNotice: () => setNotice('') };

@@ -10,9 +10,10 @@ The rows are data. Nothing here runs anything: discovery is :mod:`.manager`,
 installs are :mod:`.install` (an approval card first), spawning is :mod:`.client`
 under :mod:`.confine`.
 
-Pins are exact versions of the top-level package. Each registry resolves its own
-transitive dependencies (npm and pip are not lockfile-pinned below the top level;
-``go install`` verifies every module against the Go checksum database).
+Pins are exact versions of the top-level package. For npm every archive below it is pinned
+too, with its hash (:mod:`.npm_locks`; run ``scripts/lock_lsp_servers.py`` after a change
+here). ``go install`` verifies every module against the Go checksum database. pip resolves
+the packages below the top level itself.
 """
 
 from __future__ import annotations

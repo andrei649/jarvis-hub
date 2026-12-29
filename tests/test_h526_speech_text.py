@@ -282,8 +282,10 @@ def test_tts_route_hands_the_engine_the_request(mock_speak, client):
         assert resp.status_code == 200 and resp.content == b"audio"
         (args, kwargs) = mock_speak.call_args
         assert kwargs["lang"] == "ro"
+        assert not os.path.exists(tmp.name)             # the route deletes the clip it sent
     finally:
-        os.remove(tmp.name)
+        if os.path.exists(tmp.name):
+            os.remove(tmp.name)
 
 
 @patch("agents.core.routers.voice._tts_stream_enabled", return_value=True)
@@ -313,7 +315,8 @@ def test_tts_stream_frames_carry_the_spoken_sentences(mock_edge, _enabled, clien
         assert texts == ["Plan.", "Step one.", "Done", ""]
     finally:
         for p in paths:
-            os.remove(p)
+            if os.path.exists(p):
+                os.remove(p)
 
 
 def test_the_module_is_pure():

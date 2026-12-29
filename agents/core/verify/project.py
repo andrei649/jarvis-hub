@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -191,6 +192,25 @@ class ConfinedFS:
             raise FileExistsError(str(pure))
 
 
+class _RecipeFS(ConfinedFS):
+    """What the adopted recipe code reads. It takes each file for UTF-8 and each script of ``package.json`` for
+    text; a project's files may hold anything, and one that does not is to cost no more than what is in it."""
+
+    def read_text(self, pure, encoding: str, errors: str) -> str:
+        text = super().read_text(pure, encoding, "replace")
+        if not str(pure).endswith(".json"):
+            return text
+        try:
+            parsed = json.loads(text)
+            scripts = parsed.get("scripts") if isinstance(parsed, dict) else None
+        except (ValueError, RecursionError):
+            return ""
+        if isinstance(scripts, dict) and not all(isinstance(script, str) for script in scripts.values()):
+            parsed["scripts"] = {name: script for name, script in scripts.items() if isinstance(script, str)}
+            return json.dumps(parsed)
+        return text
+
+
 def file_scope():
     from agents.core.file_tools import FileScope
 
@@ -209,6 +229,11 @@ def _admit(path: object, scope) -> Path | None:
         return target if target.is_dir() else target.parent
     except OSError:
         return None
+
+
+def folder_of(path: object, scope=None) -> str:
+    """The one name of the folder *path* is, however it was written (a link, a slash at the end)."""
+    return str(_admit(path, scope or file_scope()) or path)
 
 
 def workspace_root(path: object, scope=None) -> tuple[Path, bool] | None:
@@ -259,11 +284,11 @@ def detect_facts(root: Path, *, git: bool = False) -> ProjectFacts:
         try:
             parsed = json.loads(_read_small(root, "package.json") or "{}")
             scripts = parsed.get("scripts") if isinstance(parsed, dict) else None
-        except ValueError:
+        except (ValueError, RecursionError):
             scripts = None
         scripts = scripts if isinstance(scripts, dict) else {}
         js_pm = next((pm for lock, pm in _JS_LOCKFILES if _is_file(root, lock)), "npm")
-        verify.extend(f"{js_pm} run {name}" for name in VERIFY_TARGETS if name in scripts)
+        verify.extend(f"{js_pm} run {name}" for name in VERIFY_TARGETS if isinstance(scripts.get(name), str))
     if _is_file(root, "pytest.ini") or "[tool.pytest" in _read_small(root, "pyproject.toml"):
         verify.append("pytest")
     makefile = _read_small(root, "Makefile")
@@ -300,8 +325,21 @@ def load_recipe(root: Path):
     from agents.vendor.hermes_compat.verify_fs import Path as VPath
     from agents.vendor.hermes_compat.verify_fs import bound
 
-    with bound(ConfinedFS(root)):
+    with bound(_RecipeFS(root)):
         return load_or_detect(VPath(root))
+
+
+def app_root(command: str, cwd: object, scope=None) -> str:
+    """The root of the project in *cwd* when *command* is what its recipe starts it with, else ``""``."""
+    try:
+        found = workspace_root(cwd, scope)
+        if found is None or _admit(cwd, scope or file_scope()) != found[0]:
+            return ""                       # a start command is relative to the project's own folder
+        recipe, _source = load_recipe(found[0])
+        same = recipe is not None and recipe.start and shlex.split(recipe.start) == shlex.split(command)
+    except Exception:  # noqa: BLE001 - the project's files may say anything, and a program that starts there is not refused for it
+        return ""
+    return str(found[0]) if same else ""
 
 
 def detect_recipe(root: Path):
@@ -310,7 +348,7 @@ def detect_recipe(root: Path):
     from agents.vendor.hermes_compat.verify_fs import Path as VPath
     from agents.vendor.hermes_compat.verify_fs import bound
 
-    with bound(ConfinedFS(root)):
+    with bound(_RecipeFS(root)):
         return _detect(VPath(root))
 
 
@@ -340,6 +378,6 @@ def verify_commands(facts: ProjectFacts, recipe=None) -> list[str]:
 
 __all__ = [
     "CONTEXT_FILES", "ConfinedFS", "MANIFEST_RELPATH", "PROJECT_MARKERS", "ProjectFacts", "VERIFY_TARGETS",
-    "detect_facts", "detect_recipe", "facts_for", "file_scope", "load_recipe", "manifest_path",
+    "app_root", "detect_facts", "detect_recipe", "facts_for", "file_scope", "folder_of", "load_recipe", "manifest_path",
     "save_recipe", "verify_commands", "workspace_root",
 ]

@@ -42,7 +42,7 @@ def data_root(tmp_path):
 
 
 def test_create_produces_archive_with_manifest(data_root):
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     assert Path(res["archive"]).exists()
     assert res["bytes"] > 0
     assert sorted(res["dbs"]) == ["autonomy.db", "settings.db"]
@@ -53,8 +53,8 @@ def test_create_produces_archive_with_manifest(data_root):
 
 
 def test_backups_dir_not_swept_into_archive(data_root):
-    bk.create_backup(source_root=str(data_root))           # first → creates backups/
-    res2 = bk.create_backup(source_root=str(data_root))    # second must exclude backups/
+    bk.create_backup(source_root=str(data_root), encrypt=False)           # first → creates backups/
+    res2 = bk.create_backup(source_root=str(data_root), encrypt=False)    # second must exclude backups/
     with tarfile.open(res2["archive"], "r:gz") as tar:
         names = tar.getnames()
     assert not any(n.startswith("backups/") for n in names)
@@ -63,7 +63,7 @@ def test_backups_dir_not_swept_into_archive(data_root):
 def test_sidecars_excluded(data_root):
     # touch a WAL sidecar; it must not be archived (folded into the DB snapshot)
     (data_root / "settings.db-wal").write_text("x", encoding="utf-8")
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     with tarfile.open(res["archive"], "r:gz") as tar:
         names = tar.getnames()
     assert not any(n.endswith("-wal") for n in names)
@@ -111,7 +111,7 @@ def test_restore_refuses_nonempty_target(data_root, tmp_path):
 
 
 def test_resolve_backup_matches_listing(data_root):
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     name = Path(res["archive"]).name
     out_dir = str(bk.default_backup_dir(data_root))
     assert bk.resolve_backup(name, out_dir=out_dir) is not None
@@ -135,7 +135,7 @@ def test_verify_and_restore_reject_traversal(tmp_path):
 
 
 def test_verify_detects_corrupt_db(data_root):
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     # corrupt the archived DB by rewriting the tar with a garbage settings.db
     import io
     good = Path(res["archive"])
@@ -164,7 +164,7 @@ def test_encrypted_archive_is_opaque(data_root):
         with tarfile.open(res["archive"], "r:gz"):
             pass
     # ...while an unencrypted control of the same data opens fine.
-    plain = bk.create_backup(source_root=str(data_root))
+    plain = bk.create_backup(source_root=str(data_root), encrypt=False)
     assert plain["encrypted"] is False
     with tarfile.open(plain["archive"], "r:gz") as tar:
         assert "settings.db" in tar.getnames()
@@ -200,7 +200,7 @@ def test_encrypt_via_env_key(data_root, monkeypatch):
 
 def test_list_marks_encrypted(data_root):
     bk.create_backup(source_root=str(data_root), key=_BK_KEY)
-    bk.create_backup(source_root=str(data_root))
+    bk.create_backup(source_root=str(data_root), encrypt=False)
     listing = bk.list_backups(out_dir=str(bk.default_backup_dir(data_root)))
     assert {r["encrypted"] for r in listing} == {True, False}
     enc = [r for r in listing if r["encrypted"]][0]
@@ -275,7 +275,7 @@ def test_create_skips_symlinks_so_a_planted_link_cannot_pull_a_file_in(data_root
     outside = tmp_path / "outside-secret.txt"
     outside.write_text("not part of the data root", encoding="utf-8")
     (data_root / "tokens" / "planted").symlink_to(outside)
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     with tarfile.open(res["archive"], "r:gz") as tar:
         names = tar.getnames()
         assert all(m.isfile() or m.isdir() for m in tar.getmembers())
@@ -286,7 +286,7 @@ def test_create_skips_symlinks_so_a_planted_link_cannot_pull_a_file_in(data_root
 
 
 def test_backup_member_cap_is_enforced_and_configurable(data_root, monkeypatch):
-    res = bk.create_backup(source_root=str(data_root))   # 4 members: 2 DBs, note, manifest
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)   # 4 members: 2 DBs, note, manifest
     monkeypatch.setenv("JARVIS_BACKUP_MAX_MEMBERS", "3")
     with pytest.raises(ValueError, match="members"):
         bk.verify_backup(res["archive"])
@@ -295,7 +295,7 @@ def test_backup_member_cap_is_enforced_and_configurable(data_root, monkeypatch):
 
 
 def test_backup_byte_cap_is_enforced_and_configurable(data_root, monkeypatch, tmp_path):
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     monkeypatch.setenv("JARVIS_BACKUP_MAX_BYTES", "1024")      # the DBs alone are larger
     with pytest.raises(ValueError, match="bytes"):
         bk.verify_backup(res["archive"])
@@ -308,7 +308,7 @@ def test_backup_byte_cap_is_enforced_and_configurable(data_root, monkeypatch, tm
 def test_archive_is_gnu_format(data_root):
     # Hermes picks GNU over PAX deliberately so macOS Archive Utility opens it.
     import gzip
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     with gzip.open(res["archive"], "rb") as fh:
         header = fh.read(512)
     assert header[257:265] == tarfile.GNU_MAGIC
@@ -393,7 +393,7 @@ def test_hardlinked_files_keep_both_names_through_create_verify_restore(data_roo
     (data_root / "media").mkdir()
     (data_root / "media" / "a.bin").write_bytes(b"shared inode payload")
     os.link(data_root / "media" / "a.bin", data_root / "media" / "b.bin")
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     with tarfile.open(res["archive"], "r:gz") as tar:
         members = {m.name: m for m in tar.getmembers()}
     assert members["media/a.bin"].isreg() and members["media/b.bin"].isreg()
@@ -419,7 +419,7 @@ def test_a_path_that_stops_being_a_regular_file_after_the_walk_is_recorded_not_c
         return files, skipped
 
     monkeypatch.setattr(bk.archive_safe, "collect_regular_files", _walk_then_swap)
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     assert res["dropped"] == ["tokens/note.txt"]
     assert res["file_count"] == 2                        # the two DBs, not the dropped path
     with tarfile.open(res["archive"], "r:gz") as tar:
@@ -429,7 +429,7 @@ def test_a_path_that_stops_being_a_regular_file_after_the_walk_is_recorded_not_c
 
 def test_verify_fails_when_the_archive_holds_fewer_files_than_its_manifest_counted(
         data_root, tmp_path):
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     stripped = tmp_path / "jarvis-backup-stripped.tar.gz"
     with tarfile.open(res["archive"], "r:gz") as src, tarfile.open(stripped, "w:gz") as dst:
         for member in src.getmembers():
@@ -469,7 +469,7 @@ def test_in_place_force_restore_fits_when_the_files_it_replaces_free_the_room(tm
 
 
 def test_restore_refuses_a_type_conflict_in_the_target_before_writing(data_root, tmp_path):
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     target = tmp_path / "live"
     target.mkdir()
     (target / "settings.db").write_text("live settings, must survive", encoding="utf-8")
@@ -484,7 +484,7 @@ def test_restore_refuses_a_type_conflict_in_the_target_before_writing(data_root,
 def test_cli_restore_says_when_a_restore_stopped_partway(data_root, tmp_path, monkeypatch,
                                                           capsys):
     monkeypatch.setattr(bk, "data_root", lambda: data_root)
-    res = bk.create_backup(source_root=str(data_root))
+    res = bk.create_backup(source_root=str(data_root), encrypt=False)
     real = tarfile.TarFile.extractfile
 
     def _flaky(self, member):

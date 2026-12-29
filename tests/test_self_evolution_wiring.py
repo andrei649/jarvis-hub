@@ -173,7 +173,7 @@ async def test_unreadable_open_proposals_fail_closed(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_scheduled_off_mode_and_missing_intake(tmp_path):
+async def test_scheduled_off_mode_and_missing_intake(tmp_path, action_kernel_off):
     from agents.core.orchestrator import Orchestrator
 
     orch = Orchestrator.__new__(Orchestrator)

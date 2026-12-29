@@ -1,6 +1,7 @@
 """H034: synthetic checks at the external-manager and broker boundary."""
 
 import argparse
+import contextlib
 import hashlib
 import io
 import os
@@ -258,7 +259,7 @@ def test_explicit_installer_rejects_checksum_without_replacing_binary(tmp_path):
     target = (install.sys.platform, install.platform.machine().lower())
     if target not in install._PINNED:
         return
-    with patch.object(install.urllib.request, "urlopen", return_value=io.BytesIO(b"not the pinned release")):
+    with patch.object(install.outbound, "download", return_value=contextlib.nullcontext(iter([b"not the pinned", b" release"]))):
         try:
             install.install_bws(destination=dest)
         except RuntimeError as exc:
@@ -280,7 +281,7 @@ def test_explicit_installer_accepts_pinned_archive_and_replaces_atomically(tmp_p
     archive = fixture.getvalue()
     filename = install._PINNED[target][0]
     with (patch.dict(install._PINNED, {target: (filename, hashlib.sha256(archive).hexdigest())}),
-          patch.object(install.urllib.request, "urlopen", return_value=io.BytesIO(archive))):
+          patch.object(install.outbound, "download", return_value=contextlib.nullcontext(iter([archive])))):
         assert install.install_bws(destination=dest) == dest
     assert dest.read_bytes() == b"new-binary"
     if os.name != "nt":

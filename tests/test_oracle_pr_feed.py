@@ -14,7 +14,10 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
+import pytest
 from core.plugins.oracle_bridge import OracleBridgePlugin
+
+from agents.core.repository_address import REPOSITORY_API
 
 
 class _FakeResp:
@@ -182,3 +185,74 @@ def test_sync_now_also_force_refreshes_the_pr_feed(monkeypatch):
     asyncio.run(bridge.sync_now())
 
     assert calls == [True]
+
+
+# ── the repository was renamed ───────────────────────────────────────────────
+
+_NEW_HOME = "https://api.github.com/repositories/4711"
+
+
+def _renamed(monkeypatch, location):
+    """A bridge whose old address answers 301 with ``location(path)``, and the requests it made."""
+    bridge = OracleBridgePlugin(github_token="ghp_test")
+    calls = []
+    pulls = [{"number": 7, "title": "t", "user": {"login": "a"}, "html_url": "", "draft": False,
+              "head": {"sha": "s1", "ref": "b"}, "updated_at": ""}]
+
+    async def fake_get(url, headers=None, params=None):
+        calls.append((url, dict(headers or {}), params))
+        if url.startswith(REPOSITORY_API):
+            return _FakeResp(301, {"message": "Moved Permanently"},
+                             headers={"Location": location(url[len(REPOSITORY_API):])})
+        if "/pulls" in url:
+            return _FakeResp(200, pulls)
+        if "/check-runs" in url:
+            return _FakeResp(200, {"check_runs": [{"status": "completed", "conclusion": "success"}]})
+        return _FakeResp(200, [])
+
+    monkeypatch.setattr(bridge._client, "get", fake_get)
+    return bridge, calls
+
+
+@pytest.mark.parametrize("query", ["", "?state=open&per_page=10"])
+def test_the_feed_survives_a_renamed_repository(monkeypatch, query):
+    bridge, calls = _renamed(monkeypatch, lambda path: _NEW_HOME + path + query)
+    result = asyncio.run(bridge._refresh_pr_feed(force=True))
+
+    assert (result["available"], result["error"]) == (True, None)
+    assert [pr["number"] for pr in result["prs"]] == [7]
+    assert result["prs"][0]["checks"]["state"] == "success"
+    followed = [(url, params) for url, _headers, params in calls if url.startswith(_NEW_HOME + "/pulls")]
+    # The filter is asked for once: in the new address, or as parameters when it came without one.
+    assert len(followed) == 1 and bool(query) != bool(followed[0][1])
+    assert asyncio.run(bridge._check_github()) == {"ok": False, "error": "no commits"}      # reached the new address
+
+
+@pytest.mark.parametrize("target", [
+    "https://example.com/repositories/4711/pulls",
+    "https://api.github.com.example.com/repositories/4711/pulls",
+    "https://someone@api.github.com/repositories/4711/pulls",
+    "http://api.github.com/repositories/4711/pulls",
+    "//example.com/repositories/4711/pulls",
+    "https://api.github.com/user/repos",
+    "https://api.github.com/repositories/x/pulls",
+    "",
+])
+def test_the_feed_sends_the_sign_in_to_no_other_address(monkeypatch, target):
+    bridge, calls = _renamed(monkeypatch, lambda _path: target)
+    result = asyncio.run(bridge._refresh_pr_feed(force=True))
+    assert (result["available"], result["error"]) == (False, "github_api_301")
+    assert [url for url, _headers, _params in calls] == [f"{REPOSITORY_API}/pulls"]
+
+
+def test_only_one_move_is_followed(monkeypatch):
+    bridge = OracleBridgePlugin(github_token="ghp_test")
+    calls = []
+
+    async def fake_get(url, headers=None, params=None):
+        calls.append(url)
+        return _FakeResp(301, headers={"Location": f"{_NEW_HOME}/pulls"})
+
+    monkeypatch.setattr(bridge._client, "get", fake_get)
+    assert asyncio.run(bridge._refresh_pr_feed(force=True))["error"] == "github_api_301"
+    assert len(calls) == 2

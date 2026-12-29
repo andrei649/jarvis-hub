@@ -111,6 +111,12 @@ def get(session_id: object) -> AcpSession | None:
         return _SESSIONS.get(session_id)
 
 
+def open_folders() -> list[Path]:
+    """The folders editors are working in now (D23: a worktree one of them holds is kept)."""
+    with _LOCK:
+        return [record.cwd for record in _SESSIONS.values()]
+
+
 def count() -> int:
     with _LOCK:
         return len(_SESSIONS)
@@ -150,6 +156,13 @@ def cwd_for(session_id: object) -> Path | None:
             return None
         record.seen = time.monotonic()
         return record.cwd
+
+
+def folder_of(session_id: object) -> Path | None:
+    """:func:`cwd_for` for a look at the conversation (H227): its lease is not renewed."""
+    with _LOCK:
+        record = _SESSIONS.get(session_id) if isinstance(session_id, str) else None
+        return record.cwd if record is not None else None
 
 
 def add_server(session_id: str, name: str) -> None:

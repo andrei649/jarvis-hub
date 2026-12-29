@@ -100,6 +100,8 @@ def test_widget_message_route_uses_the_gateway_when_one_is_live(monkeypatch):
     monkeypatch.setattr(secrets_router, "get_orch", lambda: _Orch())
 
     class _Req:
+        client, headers = None, {}
+
         async def json(self):
             return {"message": "hello from a stranger"}
 
@@ -138,6 +140,8 @@ def test_widget_message_degrades_honestly_when_the_gateway_swallows_a_failure(mo
     monkeypatch.setattr(secrets_router, "get_orch", lambda: _Orch())
 
     class _Req:
+        client, headers = None, {}
+
         async def json(self):
             return {"message": "hi"}
 

@@ -106,5 +106,4 @@ def test_api_admin_env_masks_secrets(monkeypatch):
         resp = c.get("/api/admin/env", headers={"X-Admin-Token": "test-secret"})
         assert resp.status_code == 200
         val = resp.json().get("GEMINI_API_KEY", "")
-        assert "supersecretvalue" not in val  # masked
-        assert "…" in val or val == "****"
+        assert val and set(val) == {"•"}  # that it is set, and no character of it

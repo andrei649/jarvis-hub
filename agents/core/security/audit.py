@@ -17,7 +17,7 @@ from typing import Optional
 from agents.core.paths import data_path
 from agents.core.persistence.migrations import apply_migrations
 
-from .log_redaction import scrub_credentials
+from .store_scrub import scrub_stored_text
 from .types import ScanFinding, SecurityEvent, SecurityEventType, ThreatLevel
 
 logger = logging.getLogger(__name__)
@@ -46,8 +46,31 @@ def _v2_hash_algo(conn: sqlite3.Connection) -> None:
 _MIGRATIONS = [_v1_hash_columns, _v2_hash_algo]
 
 
+class AuditKeyMissing(RuntimeError):
+    """The audit log is signed with a key that this process does not have."""
+
+    def __init__(self) -> None:
+        super().__init__("the audit log is signed with JARVIS_AUDIT_KEY, which this command does not have; "
+                         "give it the key the hub has")
+
+
+def open_offline(db_path: str | None = None) -> "AuditLogger":
+    """The hub's audit log for a command that runs without the hub. A plain row after a signed one reads
+    as tampering for good, so the key is looked for in the hub's ``.env`` too; without it the log
+    can be read, and :meth:`AuditLogger.log` raises :class:`AuditKeyMissing`."""
+    log = AuditLogger(db_path, offline=True)
+    if not log.needs_key():
+        return log
+    log.close()
+    from agents.core.backup import load_hub_keys
+
+    load_hub_keys()
+    return AuditLogger(db_path, offline=True)
+
+
 class AuditLogger:
-    def __init__(self, db_path: str = None):
+    def __init__(self, db_path: str = None, *, offline: bool = False):
+        self._offline = offline
         self._db_path = Path(db_path) if db_path is not None else data_path("security", "audit.db")
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         # threading.Lock serialises all writes; check_same_thread=False allows
@@ -109,7 +132,8 @@ class AuditLogger:
             return hmac.new(self._key, data, hashlib.sha256).hexdigest()
         return hashlib.sha256(data).hexdigest()
 
-    def log(self, event: SecurityEvent):
+    def log(self, event: SecurityEvent) -> str:
+        """Append *event*; the hash of its row, for :meth:`holds`."""
         # AUD-12: never persist the raw matched secret. The scanner keeps the real
         # value in-memory for redaction at the call site, but the durable audit row
         # stores only a [REDACTED:<pattern>] marker — so a reader of audit.db (or
@@ -132,7 +156,9 @@ class AuditLogger:
         # H495: the action is free text too (a route path, an outcome, an agent's name),
         # and it is hashed below. Credentials only: its labels and ids stay as written.
         # A text the scrub could not check is stored as "[redaction-unavailable]".
-        action_taken = scrub_credentials(event.action_taken)
+        action_taken = scrub_stored_text(event.action_taken)
+        # The column is REAL: a whole number comes back as 5.0, and the row has to be hashed as it is read.
+        stamp = float(event.timestamp)
 
         algo = "hmac-sha256" if self._key else "sha256"
         with self._lock:
@@ -141,18 +167,21 @@ class AuditLogger:
             # before reading the chain tail so neither can hash the same parent.
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                if self._offline and self._needs_key_unlocked():
+                    raise AuditKeyMissing
                 prev_hash = self._tail_hash_unlocked()
-                hash_input = f"{prev_hash}|{event.timestamp}|{event.event_type.value}|{findings_json}|{preview}|{action_taken}"
+                hash_input = f"{prev_hash}|{stamp}|{event.event_type.value}|{findings_json}|{preview}|{action_taken}"
                 row_hash = self._digest(algo, hash_input)
 
                 self._conn.execute(
                     "INSERT INTO security_events (timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, hash_algo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (event.timestamp, event.event_type.value, findings_json, preview, action_taken, row_hash, prev_hash, algo),
+                    (stamp, event.event_type.value, findings_json, preview, action_taken, row_hash, prev_hash, algo),
                 )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
+        return str(row_hash)
 
     def preview(self, text: str, limit: int = 100) -> str:
         """Redact-then-truncate for callers that cap preview length — truncating
@@ -168,7 +197,7 @@ class AuditLogger:
             # has no shape the scanners know, so only an exact match finds it — then the
             # scanners' shapes, the high-entropy rule and the PII.
             return self._preview_pii_scanner.redact(
-                self._preview_secret_scanner.redact(scrub_credentials(preview))
+                self._preview_secret_scanner.redact(scrub_stored_text(preview))
             )
         except Exception:
             # Fail closed for a durable write: an unscannable preview is
@@ -213,10 +242,62 @@ class AuditLogger:
             ))
         return events
 
+    def actions(self, prefix: str) -> list[str]:
+        """The ``action_taken`` of every audit-log event that starts with ``prefix``, in the
+        order they were written (H346: the skill ledger compares its file with these)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT action_taken FROM security_events WHERE event_type = ? AND substr(action_taken, 1, ?) = ? "
+                "ORDER BY id", (SecurityEventType.AUDIT_LOG.value, len(prefix), prefix)).fetchall()
+        return [row[0] for row in rows]
+
+    _ROW = ("SELECT timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, "
+            "hash_algo, id FROM security_events ")
+
+    def _intact(self, row: tuple) -> bool:
+        """Whether one row still has the hash that was computed when it was written. It says
+        nothing about the rows around it; that is :meth:`verify_chain`. With a key, a plain row
+        counts only when it is older than every signed one: anybody can compute it. Caller must
+        hold self._lock."""
+        ts, etype, findings, preview, action, stored, previous, algo, rid = row
+        if self._key and algo != "hmac-sha256" and self._conn.execute(
+                "SELECT 1 FROM security_events WHERE hash_algo = 'hmac-sha256' AND id < ? LIMIT 1", (rid,)).fetchone():
+            return False
+        return bool(stored) and self._digest(
+            algo or "sha256", f"{previous}|{ts}|{etype}|{findings}|{preview}|{action}") == stored
+
+    def holds(self, row_hash: str, action: str) -> bool:
+        """Whether the log has the row that :meth:`log` answered *row_hash* for, read again, with
+        exactly *action* in it and its hash right."""
+        with self._lock:
+            row = self._conn.execute(self._ROW + "WHERE row_hash = ? ORDER BY id DESC LIMIT 1",
+                                     (str(row_hash or ""),)).fetchone()
+            return row is not None and row[4] == action and self._intact(row)
+
+    def newest(self, prefix: str) -> tuple[float, str, bool] | None:
+        """The newest audit-log event whose action starts with *prefix*: when it was written, the
+        action, and whether the row is as it was written."""
+        with self._lock:
+            row = self._conn.execute(
+                self._ROW + "WHERE event_type = ? AND substr(action_taken, 1, ?) = ? ORDER BY id DESC LIMIT 1",
+                (SecurityEventType.AUDIT_LOG.value, len(prefix), prefix)).fetchone()
+            return None if row is None else (float(row[0]), row[4], self._intact(row))
+
     def _tail_hash_unlocked(self) -> str:
         """Return the latest row_hash; caller must hold self._lock."""
         row = self._conn.execute("SELECT row_hash FROM security_events ORDER BY id DESC LIMIT 1").fetchone()
         return row[0] if row and row[0] else ""
+
+    def needs_key(self) -> bool:
+        """The newest row is signed and this process has no key."""
+        with self._lock:
+            return self._needs_key_unlocked()
+
+    def _needs_key_unlocked(self) -> bool:
+        if self._key is not None:
+            return False
+        row = self._conn.execute("SELECT hash_algo FROM security_events ORDER BY id DESC LIMIT 1").fetchone()
+        return bool(row) and row[0] == "hmac-sha256"
 
     def tail_hash(self) -> str:
         with self._lock:
@@ -224,9 +305,16 @@ class AuditLogger:
 
     def verify_chain(self) -> tuple[bool, Optional[int]]:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, hash_algo FROM security_events ORDER BY id"
-            ).fetchall()
+            rows = self._rows_unlocked()
+        return self._verify_rows(rows)
+
+    def _rows_unlocked(self) -> list[tuple]:
+        """Every row in order; caller must hold self._lock."""
+        return self._conn.execute(
+            "SELECT id, timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, hash_algo FROM security_events ORDER BY id"
+        ).fetchall()
+
+    def _verify_rows(self, rows: list[tuple]) -> tuple[bool, Optional[int]]:
         expected_prev = ""
         seen_hashed = False
         seen_keyed = False
@@ -263,7 +351,8 @@ class AuditLogger:
                 # row from log() carries a computed hash — so fail closed rather
                 # than skip it (which previously let forged rows pass even in
                 # HMAC mode, since leaving the hash blank dodged the HMAC check).
-                if seen_hashed:
+                # A row that calls itself keyed is never legacy: log() always writes its hash.
+                if seen_hashed or algo == "hmac-sha256":
                     return False, rid
                 continue
             if stored_prev != expected_prev:
@@ -281,8 +370,9 @@ class AuditLogger:
         # carrying no keyed row at all means either every row was downgraded (the attack)
         # or the key was set on a legacy chain that has not logged since (a real state,
         # and one the owner must resolve deliberately rather than have verification
-        # silently vouch for). Fail closed, and name the first row so the caller can act.
-        if self._key and seen_hashed and not seen_keyed:
+        # silently vouch for). Rows without any hash count too: blanking the hash of every
+        # row is the same rewrite. Fail closed, and name the first row so the caller can act.
+        if self._key and rows and not seen_keyed:
             return False, rows[0][0]
         return True, None
 
@@ -358,7 +448,9 @@ class AuditLogger:
         and their hashes recomputed with each row's own algorithm. Tamper-evidence
         across the pruned boundary is intentionally given up — those rows are gone.
         If the surviving rows are HMAC-keyed but no key is available, the prune is
-        refused (it would leave an unverifiable chain). Returns rows deleted.
+        refused (it would leave an unverifiable chain). A chain that does not verify is
+        not pruned either: hashing its rows again would sign an edited row and hide the
+        edit. Returns rows deleted.
         """
         with self._lock:
             survivors_algos = self._conn.execute(
@@ -378,6 +470,15 @@ class AuditLogger:
                 logger.warning(
                     "retention: refusing to prune audit (a key is configured but no "
                     "surviving row is keyed — the result would not verify)")
+                return 0
+            if not self._conn.execute(
+                    "SELECT 1 FROM security_events WHERE timestamp < ? LIMIT 1", (cutoff_ts,)).fetchone():
+                return 0
+            valid, first_bad = self._verify_rows(self._rows_unlocked())
+            if not valid:
+                logger.warning(
+                    "retention: refusing to prune audit (the chain does not verify at entry %s; hashing "
+                    "the rows again would hide that. Keep a copy of the log and find out why first)", first_bad)
                 return 0
             deleted = self._conn.execute(
                 "DELETE FROM security_events WHERE timestamp < ?", (cutoff_ts,)

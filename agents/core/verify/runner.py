@@ -22,10 +22,12 @@ the one before it passed in this call. A phase that waits for an approval stops 
 once approved it runs from the queue and its result lands in the ledger, and
 ``/verify run`` again continues.
 
-Not done here, and why: starting the app and polling a readiness URL (Hermes's ``start``
-phase). The governed transports run a bounded command to completion; there is no
-governed way to keep a server running in the background and tear its process group
-down, so the start command is shown, never run.
+The ``start`` command (Hermes's fourth phase, H023) is :func:`boot`: a ``terminal_run`` that stays in
+the background (``environments/processes.py``), approved like the others. The hub polls the port and
+the readiness path of the recipe, records in the ledger that the app answered or ended before it did,
+and ``/verify stop`` ends it with everything it started. The start keeps the project it is for
+(``Processes.asked_in``), so the app is still found when the recipe has changed. ``/verify run`` never
+starts it.
 """
 from __future__ import annotations
 
@@ -38,7 +40,6 @@ logger = logging.getLogger("jarvis.verify.runner")
 
 PHASES = ("bootstrap", "build", "test")
 DEFAULT_PHASES = ("build", "test")
-DEFAULT_TARGET = "local-host"
 DEFAULT_TIMEOUT = 600
 
 
@@ -90,14 +91,72 @@ def preflight(session: str | None) -> str:
     return ""
 
 
+def place(target: str | None = None) -> tuple[str, str]:
+    """``(the target the project's commands go to, why they cannot)``: the owner's choice (H219) unless *target*
+    names one. A project is a folder of this computer, so a container or another machine does not have it, and
+    the commands do not run here instead."""
+    from agents.core.environments.target_config import chosen_target, on_this_computer
+
+    try:
+        name = target or chosen_target()
+        return name, "" if on_this_computer(name) else (
+            f"commands go to {name}, which does not have this project's folder; choose a target on this computer "
+            "under Build → Execution targets to check it")
+    except Exception:
+        logger.warning("the saved execution targets cannot be used", exc_info=True)
+        return "", "where commands run could not be read from the settings"
+
+
+BOOT_MINUTES = 60
+
+
+async def boot(tool_rpc, *, root: Path, recipe, session: str | None, target: str | None = None,
+               minutes: int = BOOT_MINUTES, actor: str | None = None) -> dict[str, Any]:
+    """Ask for the recipe's start command in the background. ``{"status", "reason", "task_id"?}``."""
+    from agents.core.environments.execution import parse_argv
+    from agents.core.llm.request_context import session_scope
+
+    from ..approval_outcomes import owners_own_request
+    from . import evidence
+
+    if recipe is None or not recipe.start:
+        return {"status": "nothing", "reason": "the recipe has no start command"}
+    _argv, problem = parse_argv(recipe.start, windows=False)
+    blocked = (f"{recipe.start!r} needs a shell ({problem}); the governed path runs a plain command only" if problem
+               else preflight(session))
+    target, elsewhere = place(target)
+    blocked = blocked or elsewhere
+    if blocked:
+        return {"status": "refused", "reason": blocked}
+    if tool_rpc is None or not callable(getattr(tool_rpc, "handle", None)):
+        return {"status": "refused", "reason": "the tool server is not running"}
+    args = {"target": target, "command": recipe.start, "cwd": str(root), "background_minutes": int(minutes)}
+    if recipe.port:
+        args.update(ready_port=recipe.port, ready_path=recipe.readiness_path or "/")
+    with session_scope(session or None), owners_own_request():
+        answer = await tool_rpc.handle({"tool": "terminal_run", "args": args}, actor=actor)
+    answer = answer if isinstance(answer, dict) else {}
+    task_id = answer.get("task_id")
+    if isinstance(task_id, int):
+        evidence.note_task(task_id, session or "")
+    if answer.get("reason") == "approval_required":
+        return {"status": "waiting", "task_id": task_id,
+                "reason": f"{recipe.start!r} waits for your approval (task {task_id}); once approved it runs for at most "
+                          f"{minutes} minutes"}
+    detail = answer.get("detail")
+    return {"status": "refused", "reason": f"{recipe.start!r} was refused: {answer.get('reason') or 'no answer'}"
+                                           + (f" ({detail})" if detail else "")}
+
+
 async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tuple[str, ...] = DEFAULT_PHASES,
-              target: str = DEFAULT_TARGET, timeout: int = DEFAULT_TIMEOUT, actor: str | None = None,
+              target: str | None = None, timeout: int = DEFAULT_TIMEOUT, actor: str | None = None,
               resume: bool = True) -> RunReport:
     """Send the recipe's *phases* through ``terminal_run`` one command at a time. With
     *resume*, a build or test command the ledger shows passing since the project's last
     edit is not queued again."""
     from agents.core.llm.request_context import session_scope
 
+    from ..approval_outcomes import owners_own_request
     from . import evidence
 
     report = RunReport(root=str(root), status="nothing")
@@ -105,7 +164,8 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
     if not steps:
         report.reason = "the recipe has no command for " + ", ".join(phases)
         return report
-    blocked = preflight(session)
+    target, elsewhere = place(target)
+    blocked = preflight(session) or elsewhere
     if blocked:
         report.status, report.reason = "refused", blocked
         return report
@@ -131,7 +191,7 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
             report.status, report.reason = "refused", blocked
             return report
         args = {"target": target, "command": step.command, "cwd": str(root), "timeout": int(timeout)}
-        with session_scope(session or None):
+        with session_scope(session or None), owners_own_request():
             answer = await tool_rpc.handle({"tool": "terminal_run", "args": args}, actor=actor)
         task_id = answer.get("task_id") if isinstance(answer, dict) else None
         if isinstance(task_id, int):
@@ -150,7 +210,7 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
             # Run inside the call (a smart approval or a standing consent) but answered
             # without the transport's result (a failing command): the ledger has it.
             row = evidence.for_task(task_id)
-            exit_code = row["exit_code"] if row is not None else None
+            exit_code = row["exit_code"] if row is not None and row["status"] != "error" else None
         if isinstance(exit_code, int) and not isinstance(exit_code, bool):
             entry["exit_code"] = exit_code
             entry["result"] = "passed" if exit_code == 0 else "failed"
@@ -168,4 +228,5 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
     return report
 
 
-__all__ = ["DEFAULT_PHASES", "DEFAULT_TARGET", "PHASES", "RunReport", "Step", "plan", "preflight", "run"]
+__all__ = ["BOOT_MINUTES", "DEFAULT_PHASES", "PHASES", "RunReport", "Step", "boot", "plan", "preflight",
+           "run"]

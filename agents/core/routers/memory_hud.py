@@ -67,6 +67,9 @@ async def memory(req: Request):
         from agents.core.memory.interrupted import for_display
         history = await for_display(orch.checkpoints, session_id, instance, history,
                                     queue=getattr(orch, "autonomy_queue", None))
+        from agents.core import turn_events
+        history = await turn_events.for_display(orch.checkpoints, session_id, instance, history,     # H194
+                                                queue=getattr(orch, "autonomy_queue", None))
     if orch.session_id != session_id or current_instance(orch.checkpoints, session_id) != instance:
         return nocache_json({"error": "session_changed"}, status_code=409)
     return nocache_json({"session": session_id, "turns": history,
@@ -96,16 +99,42 @@ async def clear_memory(req: Request):
     forget_skill_loads(session_id)
     # The clear already happened. Report success without replacing a newer selection.
     if orch.session_id == session_id:
-        fresh = await orch.memory.new_session(still_selected=lambda: orch.session_id == session_id)
+        from agents.core import session_access
+        guest = session_access.guest_turn()
+        fresh = await orch.memory.new_session(
+            still_selected=lambda: orch.session_id == session_id,
+            **({"startup_placeholder": True} if guest else {}))      # an empty one is nobody's to list
         if fresh is not None and orch.session_id == session_id:
             orch.checkpoints.create_session_record(fresh)
+            if guest:
+                session_access.record(orch.checkpoints, fresh, "web", messages=0,
+                                      speaker=session_access.HOUSE_GUEST)
             orch.session_id = fresh
+            from agents.core.extensions.events import tell_session_moved
+
+            tell_session_moved(session_id, fresh)       # H567
             return nocache_json({"ok": True, "new_session": fresh})
     return nocache_json({"ok": True, "new_session": None, "selection_changed": True})
 
 
+async def _own_current(orch, request: Request, stats: dict) -> dict:
+    """H435: the route is open, so on a hub that tells the owner and a guest apart the current
+    conversation is named only to the owner; a guest is told their own, anybody else none."""
+    from agents import web
+    from agents.core.session_access import bind_guest
+
+    if not web._separated_guest(request):
+        return stats
+    current = ""
+    if web._user_credential_ok(user_supplied=request.headers.get("x-user-token", ""),
+                               admin_supplied=request.headers.get("x-admin-token", "")):
+        await bind_guest(orch)
+        current = orch.session_id
+    return {**stats, "current_session": current}
+
+
 @router.get("/memory/stats")
-async def memory_stats():
+async def memory_stats(request: Request):
     """Live memory stats for SystemsPanel.
 
     Every failure path here reports *unavailable* rather than zero. It used to do
@@ -124,6 +153,7 @@ async def memory_stats():
             if hasattr(orch.memory, 'get_session_stats')
             else {"sessions": 0, "current_session": "", "vectors": 0, "agent_contexts": []}
         )
+        stats = await _own_current(orch, request, stats)
         contexts = {}
         if hasattr(orch.memory, 'agent_contexts') and orch.memory.agent_contexts:
             for aid, ctx in orch.memory.agent_contexts.items():
@@ -138,14 +168,16 @@ async def memory_stats():
                 kg_relations = len(g.relations) if hasattr(g, 'relations') else 0
                 kg_last = g.last_seed if hasattr(g, 'last_seed') else ""
             except Exception:
-                pass
+                logger.debug("knowledge graph counts could not be read", exc_info=True)
         # `vectors` is None when the vector backend could not be reached. That is not
         # zero — zero says "nothing is stored" — so it is passed through as null and
         # flagged, and the panel renders it as unknown.
         stored = stats.get("vectors")
         backend = getattr(orch.memory, "vector_backend", None)
         dimension = getattr(getattr(orch.memory, "vectors", None), "dimension", 768)
-        if backend not in ("memory", "sqlite", "qdrant", "off"):
+        from agents.core.memory.provider_check import STORES
+
+        if backend not in STORES:
             backend = "memory" if stored else ""
         if not isinstance(dimension, int):
             dimension = 768

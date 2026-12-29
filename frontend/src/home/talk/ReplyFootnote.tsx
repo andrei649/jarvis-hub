@@ -76,9 +76,16 @@ export function ReplyFootnote({ message, onProv, outcome, lang }: ReplyFootnoteP
           : fmt(s.usageTokens, { input: usage.input_tokens, output: usage.output_tokens! })}</div>
         <div>{usage.cache_read_tokens === null ? s.cacheUnknown
           : fmt(s.usageCache, { cached: usage.cache_read_tokens })}</div>
-        <div>{usage.cost_basis === 'price_table'
-          ? fmt(s.usagePrice, { cost: usage.estimated_cost_usd!.toLocaleString(lang === 'ro' ? 'ro-RO' : 'en-US', { maximumFractionDigits: 12 }), date: usage.price_verified_at! })
+        <div>{usage.cost_basis === 'price_table' || usage.cost_basis === 'owner_price'
+          ? fmt(usage.cost_basis === 'owner_price' ? s.usageOwnerPrice : s.usagePrice, {
+            cost: usage.estimated_cost_usd!.toLocaleString(lang === 'ro' ? 'ro-RO' : 'en-US', { maximumFractionDigits: 12 }),
+            date: usage.price_verified_at ?? '' })
           : usage.cost_basis === 'local_zero' ? s.usageLocal : s.priceUnknown}</div>
+        {usage.committees?.map((text, index) => (
+          <ul key={index} className="n-footnote__committee" aria-label={s.committeeLabel}>
+            {text.split('\n').map((line, at) => <li key={at}>{line}</li>)}
+          </ul>
+        ))}
       </details>}
       <TurnToolActivity activity={message.toolActivity as TurnOutcome['tools']} lang={lang} />
     </div>

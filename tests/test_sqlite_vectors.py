@@ -109,6 +109,7 @@ def test_conditional_edit_delete_and_profile_binding(tmp_path: Path):
     assert store.change_if_current("r", revision, text="new", vector=[0.0, 1.0])
     updated = store.get("r")
     assert updated.vector == [0.0, 1.0]
+    assert updated.metadata.pop("corrected_at") > 0
     assert updated.metadata == {**original, "text": "new"}
     assert not store.change_if_current("r", revision)
     assert not store.is_current("r", revision)

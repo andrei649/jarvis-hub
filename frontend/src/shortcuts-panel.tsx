@@ -2,6 +2,7 @@
    rebindable by clicking its chord and pressing the new one, with per-binding and
    reset-all, and an "Also bound to" note when two actions share a chord. */
 import React, { useEffect, useMemo, useState } from 'react';
+import { say } from './romanian/words';
 import {
   CATEGORIES, type Overrides, acceptsChord, bindings, chordFromEvent, conflictsFor, displayChord, rebind, resetBinding,
   searchBindings,
@@ -52,8 +53,8 @@ export function ShortcutsPanel({ overrides, onChange, onClose }: {
           const rows = shown.filter((b) => b.category === category);
           if (!rows.length) return null;
           return (
-            <section key={category} aria-label={category} style={{ marginBottom: 12 }}>
-              <h3 style={{ ...LABEL_STRONG, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '6px 0' }}>{category.toUpperCase()}</h3>
+            <section key={category} aria-label={say(category)} style={{ marginBottom: 12 }}>
+              <h3 style={{ ...LABEL_STRONG, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '6px 0' }}>{say(category).toUpperCase()}</h3>
               {rows.map((b) => {
                 const also = conflictsFor(b.id, b.current, list);
                 return (
@@ -64,7 +65,7 @@ export function ShortcutsPanel({ overrides, onChange, onClose }: {
                     </span>
                     <button type="button" aria-label={`Rebind ${b.label}`} onClick={() => setRecording(b.id)}
                       style={{ fontFamily: 'var(--font-mono)', minWidth: 90 }}>
-                      {recording === b.id ? (b.inInputs ? 'Press Ctrl/⌘ or Alt + a key…' : 'Press a key…') : displayChord(b.current)}
+                      {recording === b.id ? (b.inInputs ? 'Press Ctrl/⌘ or Alt + a key…' : 'Press a key…') : displayChord(b.current) || 'none'}
                     </button>
                     <button type="button" aria-label={`Reset ${b.label}`} disabled={!b.custom}
                       onClick={() => onChange(resetBinding(overrides, b.id))}><span aria-hidden="true">↺</span></button>

@@ -553,7 +553,7 @@ async def test_the_sessions_command_prints_the_id_a_resume_opens_and_no_archived
     assert cp.set_archived("gone", True)
     for admin in (True, False):
         out = await build_default_registry().dispatch(
-            "/sessions", orch=SimpleNamespace(checkpoints=cp), principal=Principal(channel="telegram", admin=admin))
+            "/sessions", orch=SimpleNamespace(checkpoints=cp), principal=Principal(channel="web", admin=admin))
         assert tip in out.reply and "gone" not in out.reply
         assert ("Trip plan" in out.reply) is admin
         assert "root" not in out.reply.replace(tip, "")
@@ -562,6 +562,7 @@ async def test_the_sessions_command_prints_the_id_a_resume_opens_and_no_archived
 def test_nerva_sessions_prints_the_id_a_resume_opens():
     import io
 
+    from agents.cli import owner_time
     from agents.cli.nerva import EXIT_OK, Context, main
 
     class _Client:
@@ -579,10 +580,11 @@ def test_nerva_sessions_prints_the_id_a_resume_opens():
     ctx = Context(environ={}, out=out, err=io.StringIO(), inp=io.StringIO(""),
                   client_factory=lambda env: _Client())
     assert main(["sessions"], context=ctx) == EXIT_OK
+    ten, eleven, noon = (owner_time.shown(f"2026-09-26T{hour}:00:00") for hour in (10, 11, 12))     # H284
     assert out.getvalue().splitlines() == [
-        "session_tip  2026-09-26T10:00:00  Trip plan  (+2 other sessions in this conversation)",
-        "solo  2026-09-26T11:00:00",
-        "old-hub  2026-09-26T12:00:00  Legacy",
+        f"session_tip  {ten}  Trip plan  (+2 other sessions in this conversation)",
+        f"solo  {eleven}",
+        f"old-hub  {noon}  Legacy",
     ]
 
 

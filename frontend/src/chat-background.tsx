@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetchOnce, apiGet, getAdminToken, getToken } from './api/client';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSession } from './api/owner-session';
 import { selectableChatAgents, type ChatAgent } from './chat-routing-policy';
-import { openChatWindow } from './chat-window';
+import { popOutChat, popoutProblem } from './chat-popout';
+import { defineStrings, pick } from './frame/strings';
+import { SessionPrograms } from './session-programs';
 
 export type BackgroundItem = {
   session_id: string; session_instance: string; title: string | null;
@@ -13,12 +15,12 @@ type BackgroundList = { items: BackgroundItem[]; more: boolean; current: Backgro
 type Action = 'start' | 'cancel' | 'dismiss';
 
 const principal = () => JSON.stringify([getToken(), getAdminToken(), ownerSession()?.signed_in ? csrfToken() : '']);
-const words = {
+const words = defineStrings({
   en: { title: 'Background work', close: 'Close', refresh: 'Refresh background work', empty: 'No background work or new replies.',
     newOne: 'new result', newMany: 'new results', activeOne: 'active task', activeMany: 'active tasks',
     extra: 'more elsewhere',
     unavailable: 'Background work is unavailable. Refresh to try again.', changed: 'This conversation changed elsewhere. Review the refreshed state before trying again.',
-    uncertain: 'The result could not be confirmed. Refresh before another change.', blocked: 'Allow pop-ups and local storage, then try again.',
+    uncertain: 'The result could not be confirmed. Refresh before another change.',
     prompt: 'Background instruction', agent: 'Agent', start: 'Start background task', cancel: 'Cancel background task', dismiss: 'Dismiss notice',
     open: 'Open conversation', saved: 'Refresh saved messages', waiting: 'Finish the active reply before refreshing saved messages.',
     needsSaved: 'Open a saved conversation to start background work.', scheduler: 'The background worker is unavailable.',
@@ -30,7 +32,7 @@ const words = {
     newOne: 'rezultat nou', newMany: 'rezultate noi', activeOne: 'sarcină activă', activeMany: 'sarcini active',
     extra: 'și altele',
     unavailable: 'Activitatea în fundal nu este disponibilă. Încearcă din nou după actualizare.', changed: 'Conversația s-a schimbat în altă parte. Verifică starea actualizată înainte de a încerca din nou.',
-    uncertain: 'Rezultatul nu a putut fi confirmat. Actualizează înainte de altă modificare.', blocked: 'Permite ferestrele noi și stocarea locală, apoi încearcă din nou.',
+    uncertain: 'Rezultatul nu a putut fi confirmat. Actualizează înainte de altă modificare.',
     prompt: 'Instrucțiune în fundal', agent: 'Agent', start: 'Pornește sarcina în fundal', cancel: 'Anulează sarcina în fundal', dismiss: 'Respinge notificarea',
     open: 'Deschide conversația', saved: 'Actualizează mesajele salvate', waiting: 'Așteaptă încheierea răspunsului activ înainte de actualizare.',
     needsSaved: 'Deschide o conversație salvată pentru a porni o sarcină în fundal.', scheduler: 'Procesul de fundal nu este disponibil.',
@@ -38,7 +40,12 @@ const words = {
     invalid: 'Introdu 1–2.000 de caractere, fără slash inițial.', more: 'Există activitate în mai multe conversații.',
     reply: 'Răspuns nou', review: 'De verificat', status: 'Stare', reason: 'Motiv',
   },
-};
+});
+
+const STAGES = defineStrings({
+  en: { queued: 'queued', running: 'running', done: 'done', cancelled: 'cancelled', failed: 'failed', interrupted: 'interrupted' },
+  ro: { queued: 'în așteptare', running: 'în curs', done: 'finalizată', cancelled: 'anulată', failed: 'eșuată', interrupted: 'întreruptă' },
+});
 
 export function ChatBackground({ lang, sessionId, instance, agents, turnActive, refreshSaved }: {
   lang: string; sessionId: string; instance: string | null; agents: ChatAgent[]; turnActive: boolean; refreshSaved?: () => void;
@@ -142,14 +149,15 @@ export function ChatBackground({ lang, sessionId, instance, agents, turnActive, 
   }
 
   const here = (item: BackgroundItem) => !!refreshSaved && item.session_id === sessionId && item.session_instance === instance;
-  const stages = { queued: 'în așteptare', running: 'în curs', done: 'finalizată', cancelled: 'anulată', failed: 'eșuată', interrupted: 'întreruptă' };
   function openItem(item: BackgroundItem) {
     if (!live(scope)) return;
     if (here(item)) {
       if (!turnActive) { setOpen(false); refreshSaved?.(); }
       return;
     }
-    if (!openChatWindow(item.session_id, item.session_instance, null, false)) setProblem({ scope, text: k.blocked });
+    void popOutChat(item.session_id, item.session_instance, null, false).then(result => {
+      if (result !== 'opened' && live(scope)) setProblem({ scope, text: popoutProblem(result, lang === 'ro') });
+    });
   }
 
   const items = selected?.items ?? [];
@@ -176,7 +184,7 @@ export function ChatBackground({ lang, sessionId, instance, agents, turnActive, 
         {visibleItems.length === 0 && <p>{k.empty}</p>}
         <ul style={{ paddingInlineStart: 20 }}>{visibleItems.map(item => <li key={`${item.session_id}:${item.session_instance}`} style={{ margin: '12px 0', overflowWrap: 'anywhere' }}>
           <strong>{item.title || item.session_id}</strong>{' '}
-          {item.task && <span>{k.status}: {lang === 'ro' ? stages[item.task.status] : item.task.status} · {item.task.agent}
+          {item.task && <span>{k.status}: {pick(STAGES, lang)[item.task.status] ?? item.task.status} · {item.task.agent}
             {item.task.reason && (lang === 'ro' && item.task.status === 'running'
               ? ' · Dacă Nerva s-a oprit, verifică discuția și anulează rularea înainte de a porni alta.'
               : ` · ${k.reason}: ${item.task.reason}`)}</span>}
@@ -191,6 +199,7 @@ export function ChatBackground({ lang, sessionId, instance, agents, turnActive, 
           </div>
         </li>)}</ul>
         {selected.more && <p>{k.more}</p>}
+        {sessionId && instance && current && <SessionPrograms key={scope} lang={lang} sessionId={sessionId} />}
         {sessionId && instance && current ? <section aria-label={k.start} style={{ borderTop: '1px solid var(--panel-line)', paddingTop: 12 }}>
           <h3>{k.start}</h3>
           <p>{k.disclosure}</p>

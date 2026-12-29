@@ -31,10 +31,10 @@ def severity_at_or_above(severity: str | None, threshold: str | None) -> bool:
 
 @dataclass
 class DiagnosticAction:
-    """A recovery action. ``kind`` drives rendering: ``reclaim``/``reassign``
-    POST to /tasks/:id/*; ``unblock`` PATCHes status to ready; ``cli_hint``
-    shows ``payload.command``; ``open_docs`` links ``payload.url``; ``comment``
-    nudges the operator. ``suggested=True`` = recommended first step."""
+    """A recovery action, or a ``cli_hint`` that is only a command. ``payload.command``
+    is the same step in a terminal. What the board's page does with it, and whether it can
+    be done now, is added by ``diagnostic_actions.describe``. ``suggested=True`` =
+    recommended first step."""
 
     kind: str
     label: str
@@ -124,14 +124,35 @@ def _latest_gave_up_is_terminal_provider(events: Iterable[Any]) -> bool:
     return False
 
 
+def _standing_trip(events: Iterable[Any]) -> dict:
+    """The event of the breaker stop that still holds the card, or ``{}``."""
+    for ev in reversed(list(events)):
+        kind = _event_kind(ev)
+        if kind == "gave_up":
+            return _parse_payload(ev)
+        if kind in {"unblocked", "promoted", "completed", "claimed"}:
+            return {}
+    return {}
+
+
 def _cli_hint(label: str, command: str, *, suggested: bool = False) -> DiagnosticAction:
     return DiagnosticAction(kind="cli_hint", label=label, payload={"command": command},
                             suggested=suggested)
 
 
-def _log_hint_action(task_id: str) -> DiagnosticAction:
-    cmd = f"nerva kanban log {task_id}"
-    return _cli_hint(f"Check logs: {cmd}", cmd, suggested=True)
+def _history_action(task_id: str) -> DiagnosticAction:
+    """The attempts and their errors. Nerva's workers run in the hub and write no log file."""
+    return _cli_hint("Look at its attempts", f"nerva kanban runs {task_id}", suggested=True)
+
+
+def _comment_action(task: Any, label: str, *, suggested: bool = False) -> DiagnosticAction:
+    return DiagnosticAction(kind="comment", label=label, suggested=suggested,
+                            payload={"command": f"nerva kanban comment {_task_field(task, 'id')} '<text>'"})
+
+
+def _unblock_action(task: Any, label: str, *, suggested: bool = False) -> DiagnosticAction:
+    return DiagnosticAction(kind="unblock", label=label, suggested=suggested,
+                            payload={"command": f"nerva kanban unblock {_task_field(task, 'id')}"})
 
 
 def _error_snippet(last_err) -> str:
@@ -166,10 +187,14 @@ def _unique_payload_ids(hits: list[Any], key: str) -> list[str]:
 def _generic_recovery_actions(task: Any, *, running: bool) -> list[DiagnosticAction]:
     """Baseline recovery primitives every diagnostic can fall back on."""
     out: list[DiagnosticAction] = []
+    task_id = _task_field(task, "id")
     if running:
-        out.append(DiagnosticAction(kind="reclaim", label="Reclaim task", payload={}))
+        out.append(DiagnosticAction(kind="reclaim", label="Take the card back from its worker",
+                                    payload={"command": f"nerva kanban reclaim {task_id}"}))
     out.append(DiagnosticAction(
-        kind="reassign", label="Reassign to different profile", payload={"reclaim_first": running},
+        kind="reassign", label="Give it to another agent",
+        payload={"reclaim_first": running,
+                 "command": f"nerva kanban reassign {task_id} <agent>" + (" --reclaim" if running else "")},
     ))
     return out
 
@@ -259,8 +284,7 @@ def _rule_hallucinated_cards(task, events, runs, now, cfg) -> list[Diagnostic]:
     hits = _active_hallucination_events(events, "completion_blocked_hallucination")
     if not hits:
         return []
-    actions = [DiagnosticAction(kind="comment", label="Add a comment explaining what to do",
-                                suggested=False)]
+    actions = [_comment_action(task, "Add a comment explaining what to do")]
     actions += _generic_recovery_actions(task, running=_is_running(task))
     return [Diagnostic(
         kind="hallucinated_cards", severity="error",
@@ -275,69 +299,26 @@ def _rule_hallucinated_cards(task, events, runs, now, cfg) -> list[Diagnostic]:
     )]
 
 
-# (primary_slot, fallback_slot, primary_desc, detail_path) keyed by auto_decompose.
-_TRIAGE_SLOTS = {
-    True: (
-        "auxiliary.kanban_decomposer", "auxiliary.triage_specifier", "decomposer",
-        "Auto-decompose is on, so the dispatcher needs auxiliary.kanban_decomposer (with "
-        "auxiliary.triage_specifier as a fallback for non-fan-out tasks).",
-    ),
-    False: (
-        "auxiliary.triage_specifier", "auxiliary.kanban_decomposer", "specifier",
-        "Auto-decompose is off, so triage tasks need "
-        "`nerva kanban specify`, which uses auxiliary.triage_specifier.",
-    ),
-}
-
-
 def _rule_triage_aux_unavailable(task, events, runs, now, cfg) -> list[Diagnostic]:
-    """A triage task can't leave triage without a usable aux model. With
-    auto-decompose on the primary slot is ``auxiliary.kanban_decomposer``
-    (specifier as fallback); off, it is ``auxiliary.triage_specifier``. The
-    default ``provider: auto`` falls back to the main model, so this fires only
-    when the slot isn't explicit AND no main model is visible. Requires config
-    context ({} keeps it silent)."""
+    """A triage task waits for a model to specify or split it, and this hub has none.
+    Requires config context ({} keeps it silent)."""
     if _task_field(task, "status") != "triage":
         return []
     status = triage_aux_status(cfg)
     if status is None:
         return []
-
-    auto_decompose = bool(status.get("auto_decompose"))
-    main_visible = bool(status.get("main_model_visible"))
-    decomposer_explicit = bool(status.get("decomposer_explicit"))
-    specifier_explicit = bool(status.get("specifier_explicit"))
-    primary_slot, fallback_slot, primary_desc, detail_path = _TRIAGE_SLOTS[auto_decompose]
-    primary_explicit, fallback_explicit = (
-        (decomposer_explicit, specifier_explicit) if auto_decompose
-        else (specifier_explicit, decomposer_explicit)
-    )
-    if primary_explicit or main_visible:
+    if any(status.get(key) for key in ("main_model_visible", "decomposer_explicit", "specifier_explicit")):
         return []
-
     task_id = _task_field(task, "id") or "<task_id>"
-    actions = [_cli_hint(
-        f"Configure {primary_slot}", f"nerva config set {primary_slot}.provider auto", suggested=True,
-    )]
-    if not fallback_explicit and not main_visible:
-        actions.append(_cli_hint(
-            f"Or configure fallback {fallback_slot}", f"nerva config set {fallback_slot}.provider auto",
-        ))
-    if not auto_decompose:
-        cmd = f"nerva kanban specify {task_id}"
-        actions.append(_cli_hint(f"Specify manually: {cmd}", cmd))
-
     return [Diagnostic(
         kind="triage_aux_unavailable", severity="warning",
-        title=f"Triage {primary_desc} has no usable model",
-        detail=f"This task is still in triage and no working auxiliary model is visible to the "
-               f"dispatcher. {detail_path} The default slot uses `provider: auto` which falls back to "
-               f"the main model, but no main model is configured either. Configure the slot directly "
-               f"or set a main model so the auto fallback can take over.",
-        actions=actions,
+        title="No local model can plan this card",
+        detail="This card is in triage. Specify and Split need a local model, and this hub has none. "
+               "Write the card yourself and move it on, or set up a local model.",
+        actions=[DiagnosticAction(kind="to_todo", label="It is clear enough: move it on", suggested=True),
+                 _cli_hint("Check the local model", "nerva doctor")],
         first_seen_at=now, last_seen_at=now, count=1,
-        data={"task_id": task_id, "auto_decompose": auto_decompose,
-              "primary_slot": primary_slot, "main_model_visible": main_visible},
+        data={"task_id": task_id, "auto_decompose": bool(status.get("auto_decompose"))},
     )]
 
 
@@ -345,15 +326,22 @@ def _rule_prose_phantom_refs(task, events, runs, now, cfg) -> list[Diagnostic]:
     """Advisory: the completion summary mentions ``t_<hex>`` ids that don't
     resolve. Warning only; clears on a later clean completion."""
     hits = _active_hallucination_events(events, "suspected_hallucinated_references")
-    if not hits:
+    if not hits or _task_field(task, "status") == "archived":
         return []
+    task_id = _task_field(task, "id")
+    # On a finished card only the text is wrong; another agent would not run it again.
+    actions = ([DiagnosticAction(
+        kind="correct", label="Correct the summary", suggested=True,
+        payload={"command": f"nerva kanban edit {task_id} --result '<text>'"},
+    )] if _task_field(task, "status") == "done"
+        else _generic_recovery_actions(task, running=_is_running(task)))
     return [Diagnostic(
         kind="prose_phantom_refs", severity="warning",
         title="Completion summary references unknown task ids",
         detail="The completion summary mentions task ids that don't resolve in this board's database. "
                "The completion itself succeeded, but downstream consumers parsing the summary may be "
                "pointed at cards that never existed.",
-        actions=_generic_recovery_actions(task, running=_is_running(task)),
+        actions=actions,
         first_seen_at=_event_ts(hits[0]), last_seen_at=_event_ts(hits[-1]), count=len(hits),
         data={"phantom_refs": _unique_payload_ids(hits, "phantom_refs")},
     )]
@@ -365,6 +353,10 @@ def _failure_threshold(cfg: dict) -> Any:
 
 
 _OUTCOME_LABELS = {"spawn_failed": "spawn", "timed_out": "timeout", "crashed": "crash"}
+
+
+def _times(number: int) -> str:
+    return "once" if number == 1 else f"{number} times"
 
 
 def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
@@ -384,11 +376,18 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     # A terminal provider error (credential revoked, model gone) blocks the card after ONE
     # attempt, below any threshold; it still needs an operator, so diagnose it now.
     terminal_trip = _latest_gave_up_is_terminal_provider(events)
-    if not terminal_trip and (failures is None or failures < threshold):
+    trip = _standing_trip(events) if _task_field(task, "status") == "blocked" else {}
+    if not terminal_trip and not (trip and failures) and (failures is None or failures < threshold):
         return []
+    # What stopped the card is the limit of that moment, not the one set since.
+    failure_limit = _positive_int(trip.get("effective_limit"), failure_limit)
+    whose = "this card's own limit" if trip.get("limit_source") == "task" else "the limit for every card"
+    stopped = f"stopped after {failure_limit} failed attempt{'' if failure_limit == 1 else 's'} ({whose})"
+    stop_rule = (f"It {stopped} and waits for you." if trip else
+                 f"The dispatcher circuit breaker is configured for {failure_limit} consecutive "
+                 "non-success attempts.")
     failures = failures or 0
     last_err = _first_field(task, "last_failure_error", "last_spawn_error")
-    assignee = _task_field(task, "assignee")
 
     # Most recent failure outcome makes the title/action specific.
     most_recent_outcome = next(
@@ -398,16 +397,14 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     )
 
     actions: list[DiagnosticAction] = []
-    if most_recent_outcome == "spawn_failed" and assignee and assignee != "default":
-        # Spawn is failing specifically — profile setup issue.
-        doctor, auth = f"nerva -p {assignee} doctor", f"nerva -p {assignee} auth"
-        actions.append(_cli_hint(f"Verify profile: {doctor}", doctor, suggested=True))
-        actions.append(_cli_hint(f"Fix profile auth: {auth}", auth))
-    elif most_recent_outcome in {"timed_out", "crashed"}:
-        # Worker got off the ground but died: logs diagnose, reclaim/reassign recover.
-        task_id = _task_field(task, "id")
-        if task_id:
-            actions.append(_log_hint_action(task_id))
+    if most_recent_outcome == "spawn_failed":
+        # The worker never started: the setup is wrong, not the card.
+        actions.append(_cli_hint("Check this hub's setup", "nerva doctor", suggested=True))
+    task_id = _task_field(task, "id")
+    if task_id and runs:
+        actions.append(_history_action(task_id))
+    if trip:
+        actions.append(_unblock_action(task, "Let it try again", suggested=not terminal_trip))
     actions.extend(_generic_recovery_actions(task, running=_is_running(task)))
 
     severity = "critical" if failures >= threshold * 2 else "error"
@@ -424,17 +421,18 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     elif err_snippet:
         title = f"Agent {outcome_label} x{failures}: {err_snippet.splitlines()[0][:160]}"
         detail = (
-            f"This task has failed {failures} times in a row (most recent: {outcome_label}). Full "
-            f"last error:\n\n{err_snippet}\n\nThe dispatcher circuit breaker is configured for "
-            f"{failure_limit} consecutive non-success attempts. Fix the root cause and reclaim or "
+            f"This task has failed {_times(failures)} in a row (most recent: {outcome_label}). Full "
+            f"last error:\n\n{err_snippet}\n\n{stop_rule} Fix the root cause and "
             f"unblock the task to retry."
         )
     else:
         title = f"Agent {outcome_label} x{failures} (no error recorded)"
         detail = (
-            f"This task has failed {failures} times in a row (most recent: {outcome_label}) but no "
-            f"error text was captured. Check the suggested command or the worker log."
+            f"This task has failed {_times(failures)} in a row (most recent: {outcome_label}) but no "
+            f"error text was captured. {stop_rule} Check the suggested command or the worker log."
         )
+    if trip and not terminal_trip:
+        title += f" — {stopped}"
     return [Diagnostic(
         kind="repeated_failures", severity=severity,
         title=title, detail=detail, actions=actions,
@@ -482,7 +480,7 @@ def _rule_repeated_crashes(task, events, runs, now, cfg) -> list[Diagnostic]:
     task_id = _task_field(task, "id")
     actions: list[DiagnosticAction] = []
     if task_id:
-        actions.append(_log_hint_action(task_id))
+        actions.append(_history_action(task_id))
     actions.extend(_generic_recovery_actions(task, running=_is_running(task)))
     severity = "critical" if consecutive >= threshold * 2 else "error"
     # Error up-front so operators see WHAT broke without opening the logs.
@@ -535,7 +533,8 @@ def _rule_review_dependency_deadlock(task, events, runs, now, cfg) -> list[Diagn
     actions: list[DiagnosticAction] = []
     if task_id:
         actions.append(_cli_hint(
-            "Complete the finished implementation phase", f"nerva kanban complete {task_id}",
+            "Complete the finished implementation phase",
+            f"nerva kanban complete {task_id} --summary '<what was done>'",
             suggested=True,
         ))
     if task_id and child_ids:
@@ -613,8 +612,8 @@ def _rule_stuck_in_blocked(task, events, runs, now, cfg) -> list[Diagnostic]:
         detail=f"This task transitioned to blocked {int(age_hours)}h ago and has had no comments or "
                f"unblock attempts since. Blocked tasks are waiting for human input — check the block "
                f"reason and either unblock with feedback or answer with a comment.",
-        actions=[DiagnosticAction(kind="comment", label="Add a comment / unblock the task",
-                                  suggested=True)],
+        actions=[_comment_action(task, "Answer with a comment", suggested=True),
+                 _unblock_action(task, "Let it go on")],
         first_seen_at=last_blocked_ts, last_seen_at=last_blocked_ts, count=1,
         data={"blocked_at": last_blocked_ts, "age_hours": round(age_hours, 1)},
     )]
@@ -630,6 +629,8 @@ def _rule_block_unblock_cycling(task, events, runs, now, cfg) -> list[Diagnostic
     cycles every few minutes is invisible to it regardless of how many times it cycles (#29747 gap 1). This
     rule complements that one by counting block→unblock cycles in a sliding window.
     """
+    if _task_field(task, "status") in ("done", "archived"):
+        return []                                    # it got through; what is left is history
     threshold = _positive_int(cfg.get("block_cycle_threshold"), 3)
     window_seconds = float(cfg.get("block_cycle_window_seconds", 24 * 3600))
     cycle_cutoff = now - window_seconds
@@ -662,8 +663,8 @@ def _rule_block_unblock_cycling(task, events, runs, now, cfg) -> list[Diagnostic
     task_id = _task_field(task, "id")
     actions: list[DiagnosticAction] = []
     if task_id:
-        cmd = f"nerva kanban events {task_id}"
-        actions.append(_cli_hint(f"Check block reasons: {cmd}", cmd, suggested=True))
+        actions.append(_cli_hint("Look at why it was blocked", f"nerva kanban show {task_id}", suggested=True))
+    actions.extend(_generic_recovery_actions(task, running=_is_running(task)))
     return [Diagnostic(
         kind="block_unblock_cycling", severity="warning",
         title=f"Task block→unblock cycled {cycles}x in {int(window_seconds/3600)}h",
@@ -718,17 +719,15 @@ def _rule_stranded_in_ready(task, events, runs, now, cfg) -> list[Diagnostic]:
         severity = "warning"
 
     actions = [
-        DiagnosticAction(kind="reassign", label="Reassign to a different worker",
-                         payload={"current_assignee": assignee}),
-        _cli_hint("Check dispatcher status", "nerva kanban diagnostics"),
+        _cli_hint("Ask to start the ready cards of this board", "nerva kanban dispatch", suggested=True),
+        *_generic_recovery_actions(task, running=False),
     ]
     return [Diagnostic(
         kind="stranded_in_ready", severity=severity,
         title=f"Ready for {age_str} with no worker",
         detail=f"This task has been ready for {age_str} but nothing has claimed it. Common causes: "
-               f"assignee {assignee!r} is misspelled, the profile was deleted, or the external worker "
-               f"pool for this lane is down. Confirm the assignee is correct and that a worker is "
-               f"actually polling for it.",
+               f"nobody asked to start it, it waits for your approval, or there is no agent named "
+               f"{assignee!r} any more.",
         actions=actions,
         first_seen_at=last_ready_ts, last_seen_at=last_ready_ts, count=1,
         data={"ready_since": last_ready_ts, "age_seconds": int(age_seconds),

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "id": "word-count",
+  "name": "Word count",
+  "version": "1.0.0",
+  "description": "Counts the words, letters and lines of a text you paste. The text stays in the frame.",
+  "scripts": ["main.js"],
+  "styles": ["style.css"],
+  "areas": ["panel"],
+  "reads": ["theme", "language", "chats.today"],
+  "actions": ["navigate"]
+}

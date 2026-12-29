@@ -190,6 +190,7 @@ CONFIG_KEYS = (
     "openrouterKey",
     "openrouterUrl",
     "openrouterModel",
+    "openrouterDataCollection",
     "elevenlabsKey",
     "elevenlabsVoiceId",
 )
@@ -297,14 +298,17 @@ def load_config() -> dict:
         "openrouterKey": os.environ.get("OPENROUTER_API_KEY", ""),
         "openrouterUrl": "https://openrouter.ai/api/v1/chat/completions",
         "openrouterModel": "anthropic/claude-sonnet-4",
+        "openrouterDataCollection": "deny",
         "elevenlabsKey": os.environ.get("ELEVENLABS_API_KEY", ""),
-        "elevenlabsVoiceId": os.environ.get("ELEVENLABS_VOICE_ID", "onwK4e9ZLuTAKqWW03F9"),
+        "elevenlabsVoiceId": os.environ.get("ELEVENLABS_VOICE_ID", STOCK_VOICE_ID),
+        "elevenlabsConsents": [],
     }
     if CONFIG_PATH.exists():
         try:
             disk = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if not isinstance(disk, dict):
                 disk = {}
+            cfg["elevenlabsConsents"] = _voice_consents(disk.get("elevenlabsConsents"))
             for k in CONFIG_KEYS:
                 if k in BOOLEAN_KEYS:
                     cfg[k] = disk.get(k) is True
@@ -324,6 +328,35 @@ def load_config() -> dict:
 
 
 _VOICE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+#: "Daniel", a voice ElevenLabs publishes for everybody. Any other id can be a copy of a person, so it is
+#: spoken only with a recorded consent for that id (H525, as the hub does in ``voice_consent.py``).
+STOCK_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"
+_MAX_VOICE_CONSENTS = 200
+
+
+def _voice_consents(raw) -> list:
+    """The recorded yes and no of each voice, oldest first; a malformed row says nothing."""
+    return [row for row in raw if isinstance(row, dict) and isinstance(row.get("voiceId"), str)
+            and row.get("action") in ("granted", "revoked")][-_MAX_VOICE_CONSENTS:] if isinstance(raw, list) else []
+
+
+def voice_id_of(cfg: dict) -> str:
+    return (cfg.get("elevenlabsVoiceId") or STOCK_VOICE_ID).strip()
+
+
+def voice_consented(cfg: dict, voice_id: str) -> bool:
+    """Whether the last word recorded about *voice_id* is a yes."""
+    said = [row["action"] for row in _voice_consents(cfg.get("elevenlabsConsents")) if row["voiceId"] == voice_id]
+    return bool(said) and said[-1] == "granted"
+
+
+def _record_voice_consent(cfg: dict, consent: bool) -> None:
+    voice_id = voice_id_of(cfg)
+    if voice_id == STOCK_VOICE_ID or voice_consented(cfg, voice_id) is consent:
+        return
+    cfg["elevenlabsConsents"] = _voice_consents([*_voice_consents(cfg.get("elevenlabsConsents")), {
+        "voiceId": voice_id, "action": "granted" if consent else "revoked",
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}])
 
 
 def _validate_http_url(url: str, *, field_name: str = "url") -> str:
@@ -356,6 +389,9 @@ def save_config(updates: dict) -> dict:
     for key in BOOLEAN_KEYS:
         if key in updates and type(updates[key]) is not bool:
             raise ValueError(f"{key} must be a JSON boolean")
+    consent = updates.get("elevenlabsVoiceConsent")
+    if consent is not None and type(consent) is not bool:
+        raise ValueError("elevenlabsVoiceConsent must be a JSON boolean")
     if "preferredProvider" in updates and (
         not isinstance(updates["preferredProvider"], str) or updates["preferredProvider"] not in PROVIDERS
     ):
@@ -375,9 +411,13 @@ def save_config(updates: dict) -> dict:
                 continue
             if key == "openrouterUrl" and val:
                 val = _validate_http_url(val, field_name="openrouterUrl")
+            elif key == "openrouterDataCollection" and val not in {"deny", "allow"}:
+                raise ValueError("openrouterDataCollection must be deny or allow")
             elif key == "elevenlabsVoiceId" and val and not _VOICE_ID_RE.fullmatch(val):
                 raise ValueError("Invalid elevenlabsVoiceId")
             current[key] = val
+    if consent is not None:         # about the voice saved with it
+        _record_voice_consent(current, consent)
     _atomic_private_json_write(CONFIG_PATH, current)
     invalidate_brain_cache()
     return current
@@ -807,7 +847,7 @@ def sync_vault_index(cfg: dict) -> dict:
     """Reconcile one private FTS database with the allowed current vault inventory."""
     status = {"ok": False, "indexedNotes": 0, "filteredNotes": 0, "filterReasons": {}, "skippedHardlinks": 0,
               "lastIndexedAt": None, "excludedZones": 0, "sourceMtimeNs": 0,
-              "sourceSignature": "", "skippedReasons": {}}
+              "sourceSignature": "", "skippedReasons": {}, "unreadNotes": []}
     if cfg.get("vaultMode") == "demo_550":
         return status
     try:
@@ -826,7 +866,7 @@ def sync_vault_index(cfg: dict) -> dict:
                     if "index-vault.json" in files.list_names(marker_dir):
                         raise ValueError("structured vault requires explicit scope")
             identity = repr(files.root_identity())
-            policy = hashlib.sha256(repr(("v4", str(root.resolve()), identity, includes, excludes,
+            policy = hashlib.sha256(repr(("v5", str(root.resolve()), identity, includes, excludes,
                                           _allow_hardlinks(cfg))).encode()).hexdigest()
             with vault_index.connect(_index_db_path(cfg)) as db:
                 saved = db.execute("SELECT value FROM meta WHERE key='policy'").fetchone()
@@ -930,6 +970,11 @@ def sync_vault_index(cfg: dict) -> dict:
                 status["indexedNotes"] = db.execute("SELECT COUNT(*) FROM notes WHERE path LIKE '%.md'").fetchone()[0]
                 reasons = dict(db.execute("SELECT reason, COUNT(*) FROM hidden WHERE path LIKE '%.md' GROUP BY reason"))
                 status["filterReasons"] = reasons
+                # Named, so the owner can open and mend them. A note whose
+                # header says private is only counted; "size" and "offline" are files nobody opened.
+                status["unreadNotes"] = [{"path": path, "reason": reason} for path, reason in db.execute(
+                    "SELECT path, reason FROM hidden WHERE path LIKE '%.md' AND reason IN "
+                    "('format', 'size', 'incomplete', 'offline') ORDER BY path LIMIT ?", (_UNREAD_NAMED,))]
                 status["filteredNotes"] = sum(reasons.values())
                 status["ok"] = True
     except (OSError, ValueError, UnicodeError, sqlite3.Error):
@@ -937,12 +982,47 @@ def sync_vault_index(cfg: dict) -> dict:
     return status
 
 
+#: How many notes that could not be read are named; the counts by reason hold them all.
+_UNREAD_NAMED = 50
+
+
+def _plain_scalar(value: str) -> bool:
+    """Whether YAML reads *value*, written without quotes, as this one line of text: "Dinner (2024)",
+    "Salt & pepper", "What now?". A first character with a meaning of its own (an anchor, a tag, a
+    block, a map) and a ": " inside, which would start another key, are not that."""
+    return bool(value) and value.isprintable() and not re.match(r"[\s&*!|>%@`{}\[\],?:#\"'-]", value) and (
+        ": " not in value and not value.endswith(":"))
+
+
+def _folded(key: str) -> str:
+    return unicodedata.normalize("NFKC", key).casefold()
+
+
+def _list_item(value: str) -> bool:
+    """Whether one entry of a block list is a text: plain, in quotes, or an ``[[a link]]``."""
+    value = value.split(" #", 1)[0].strip()
+    if value.startswith(("'", '"')):
+        try:
+            return isinstance(ast.literal_eval(value), str)
+        except (SyntaxError, ValueError):
+            return False
+    return bool(re.fullmatch(r"\[\[[^\[\]]+\]\]", value)) or _plain_scalar(value)
+
+
 def _markdown_is_visible(data: bytes, size: int) -> bool:
     return _markdown_filter_reason(data, size) is None
 
 
 def _markdown_filter_reason(data: bytes, size: int) -> str | None:
-    """Return the first reason a note is withheld, without retaining header contents."""
+    """Return the first reason a note is withheld, without retaining header contents. A header
+    that speaks of privacy and cannot be read counts as private: such a note is never named."""
+    reason = _header_reason(data, size)
+    if reason == "format" and "privacy" in _folded(data[:20_000].decode("utf-8", "replace").replace("\0", "")):
+        return "privacy"
+    return reason
+
+
+def _header_reason(data: bytes, size: int) -> str | None:
     if size >= _NOTE_READ_CAP or len(data) < size:
         return "format"
     try:
@@ -975,13 +1055,17 @@ def _markdown_filter_reason(data: bytes, size: int) -> str | None:
         block_key = None
         for line in header:
             if line.startswith("-"):
-                if block_key != "tags" or not re.fullmatch(r"-[ \t]+[\w .,/+@-]+", line):
+                tag = block_key == "tags" and re.fullmatch(r"-[ \t]+[\w .,/+@-]+", line)
+                item = re.fullmatch(r"-[ \t]+(\S.*)", line)
+                if not tag and (block_key is None or item is None or not _list_item(item[1])):
                     return "format"
                 continue
-            if line.startswith(("?", "[", "{")) or ":" not in line:
+            # A tag or an anchor before a key ("!!str privacy: …") would hide the key's name.
+            if line.startswith(("?", "[", "{", "!", "&", "*")) or ":" not in line:
                 return "format"
             key, value = (part.strip() for part in line.split(":", 1))
-            block_key = key.casefold() if isinstance(key, str) else None
+            # Only a key with nothing behind it opens a list, and the privacy label is never one.
+            block_key = key.casefold() if key.casefold() == "tags" or (not value and "privacy" not in _folded(key)) else None
             if key.startswith(("'", '"')):
                 try:
                     key = ast.literal_eval(key)
@@ -995,7 +1079,7 @@ def _markdown_filter_reason(data: bytes, size: int) -> str | None:
                     return "format"
             elif value.startswith("[") and value.endswith("]"):
                 pass  # ordinary inline tags; privacy below rejects non-scalars
-            elif not re.fullmatch(r"[\w .,/:+@-]*", value, flags=re.UNICODE):
+            elif not re.fullmatch(r"[\w .,/:+@-]*", value, flags=re.UNICODE) and not _plain_scalar(value):
                 return "format"
             pairs.append((key, value))
     for key, value in pairs:
@@ -1603,7 +1687,7 @@ def build_real_brain_graph(cfg: dict, *, on_body=None) -> dict:
                             for reason in sorted({_skip_category(r) for _p, r in skipped_files})},
                         **index_status["skippedReasons"]},
         },
-        "indexStatus": index_status,
+        "indexStatus": {key: value for key, value in index_status.items() if key != "unreadNotes"},
         "fallbackHubNotes": fallback_hub_notes,
         "ambiguousTitles": len(ambiguous_titles),
         "nodes": public_nodes,
@@ -2012,6 +2096,8 @@ def retrieve_vault_context(query: str, cfg: dict, top_k: int = 6) -> tuple[str, 
     scored = [item for item in scored if item[2] in fts_rank or
               by_index[item[3]].get("sourceVault") == "Nerva Jarvis Hub" or
               (by_index[item[3]].get("projectId") and not by_index[item[3]].get("localOnly"))]
+    # Only the owner's notes are in the index, so they come first; Nerva's own documents take
+    # the places that they leave.
     scored.sort(key=lambda item: (0 if item[2] in fts_rank else 1,
                                   fts_rank.get(item[2], 0), -item[0], -item[1], item[2]))
 
@@ -2306,12 +2392,20 @@ def _call_gemini_api(user_payload: str, api_key: str) -> dict:
         return res
 
 
-def _call_openai_compatible(user_payload: str, url: str, api_key: str, model: str, label: str) -> dict:
+def _call_openai_compatible(user_payload: str, url: str, api_key: str, model: str, label: str,
+                            data_collection: str = "deny") -> dict:
     url = _validate_http_url(url, field_name="openrouterUrl")
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
+    host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    routing = {}
+    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+        # The notes in the prompt go only to upstream providers that do not store or train on
+        # them, unless the config file says "allow" (anything else reads as deny).
+        routing = {"provider": {"data_collection": "allow" if data_collection == "allow" else "deny"}}
     req_body = json.dumps({
+        **routing,
         "model": model,
         "response_format": {"type": "json_object"},
         "messages": [
@@ -2442,6 +2536,7 @@ def call_llm(prompt: str, brain: str, context: dict, cfg: dict) -> dict:
                     cfg.get("openrouterKey", ""),
                     cfg.get("openrouterModel", "anthropic/claude-sonnet-4"),
                     "openrouter_custom",
+                    cfg.get("openrouterDataCollection", "deny"),
                 )
             elif step == "ollama":
                 res = _call_ollama(user_payload, cfg)
@@ -2627,7 +2722,8 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
             "ollamaModel": cfg.get("ollamaModel", "qwen3.5:4b"),
             "openrouterUrl": cfg.get("openrouterUrl", "https://openrouter.ai/api/v1/chat/completions"),
             "openrouterModel": cfg.get("openrouterModel", "anthropic/claude-sonnet-4"),
-            "elevenlabsVoiceId": cfg.get("elevenlabsVoiceId", "onwK4e9ZLuTAKqWW03F9"),
+            "elevenlabsVoiceId": voice_id_of(cfg),
+            "elevenlabsVoiceConsent": voice_consented(cfg, voice_id_of(cfg)),
             "claudeSubscription": claude_sub,
             "ollama": ollama_st,
             "providers": {
@@ -2851,9 +2947,12 @@ class JarvisRequestHandler(SimpleHTTPRequestHandler):
             try:
                 body = self._read_json()
                 text = body.get("text", "").strip()
-                voice_id = (cfg.get("elevenlabsVoiceId") or "onwK4e9ZLuTAKqWW03F9").strip()
+                voice_id = voice_id_of(cfg)
                 if not _VOICE_ID_RE.fullmatch(voice_id):
                     raise ValueError("Invalid ElevenLabs voice ID")
+                if voice_id != STOCK_VOICE_ID and not voice_consented(cfg, voice_id):
+                    raise ValueError("That ElevenLabs voice can be a copy of a person. Tick the consent under Voice "
+                                     "Synthesis in Settings, or clear the voice ID.")
                 url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
                 payload = json.dumps({
                     "text": text,

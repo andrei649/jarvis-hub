@@ -10,6 +10,9 @@ from tests.test_pending_input_runtime import incoming, runtime_host
 from tests.test_session_command_kernel import governed  # noqa: F401
 from tests.test_session_command_runtime import command_host
 
+#: Only a hang is a failure here; a busy machine takes seconds where an idle one takes none.
+SOON = 15
+
 
 @pytest.mark.asyncio
 async def test_registered_clarify_tool_uses_new_runtime_after_same_instance_close(tmp_path):
@@ -18,10 +21,10 @@ async def test_registered_clarify_tool_uses_new_runtime_after_same_instance_clos
     prior.close()
     turn = asyncio.create_task(incoming(gateway))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), SOON)
         assert orch._pending_input_service() is not prior
         assert await incoming(gateway, "2") == ""
-        await asyncio.wait_for(turn, 1)
+        await asyncio.wait_for(turn, SOON)
         assert answers[0][0]["result"]["user_response"] == "Remote"
         assert prior.closed and not prior._delivered
     finally:
@@ -45,10 +48,10 @@ async def test_batch_clarify_keeps_completed_answers_and_stops_after_timeout(tmp
         return await original(request, *args, **kwargs)
 
     server.handle = handle
-    orch._runtime_settings["agent.clarify_timeout"] = 0.04 if stop_second else 1
+    orch._runtime_settings["agents.clarify_timeout_seconds"] = 0.04 if stop_second else 1
     turn = asyncio.create_task(incoming(gateway))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), SOON)
         assert await incoming(gateway, "2") == ""
         for _ in range(100):
             await asyncio.sleep(0)
@@ -67,7 +70,7 @@ async def test_batch_clarify_keeps_completed_answers_and_stops_after_timeout(tmp
                 if prompt is not None and prompt.question == "Choose a note":
                     break
             assert await incoming(gateway, "my note") == ""
-        await asyncio.wait_for(turn, 1)
+        await asyncio.wait_for(turn, SOON)
         result = answers[0][0]["result"]
         assert result["ok"] and result["responses"][0]["id"] == "route"
         assert result["responses"][0]["user_response"] == "Remote"
@@ -149,7 +152,7 @@ async def test_same_instance_channel_restart_reopens_route_without_losing_histor
     orch.channel_manager.stop_all = AsyncMock()
     orch.channel_manager.start_all = AsyncMock()
     orch._settings_watcher_loop = AsyncMock()
-    orch._autonomy = SimpleNamespace(wire=lambda: None, loop=AsyncMock())
+    orch._autonomy = SimpleNamespace(wire=lambda: None, loop=AsyncMock(), watch_boards=AsyncMock())
     orch._scheduler = SimpleNamespace(schedule_all=lambda: None)
     orch.oracle_bridge = None
     orch.components = SimpleNamespace(summary=lambda: {})
@@ -179,7 +182,7 @@ async def test_other_explains_typed_fallback_even_if_edit_and_instruction_send_f
     orch, _, gateway, _, ready, _, answers, channel, requests = await native_host(tmp_path)
     turn = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), SOON)
         original = channel.client.post
 
         async def post(url, **kwargs):
@@ -192,7 +195,7 @@ async def test_other_explains_typed_fallback_even_if_edit_and_instruction_send_f
         assert any(method == "answerCallbackQuery" and "Type your answer" in body["text"]
                    for method, body in requests)
         assert await incoming(gateway, "my route", message_thread_id=8) == ""
-        await asyncio.wait_for(turn, 1)
+        await asyncio.wait_for(turn, SOON)
         assert answers[0][0]["result"]["user_response"] == "my route"
     finally:
         await finish(orch, channel, turn)

@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
 import { SettingsPanel } from '../gap';
-import { refusalList, resetPath, settingMatches } from '../panels/settings-tools';
+import { linkedSetting, refusalList, resetPath, settingMatches, storedKeys } from '../panels/settings-tools';
 
 let calls;
 let importReply;
@@ -83,6 +83,62 @@ describe('SettingsPanel — H157 tools', () => {
     expect(screen.getByText('1 match')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('search settings'), { target: { value: 'zzz' } });
     expect(screen.getByText(/no setting matches/)).toBeTruthy();
+  });
+
+  it('finds a field by its words, and a save sends and names only what was changed', async () => {
+    const puts = () => calls.filter((c) => c.method === 'PUT');
+    const plain = global.fetch;
+    global.fetch = vi.fn(async (url, init = {}) => {
+      if (init.method !== 'PUT') return plain(url, init);
+      await plain(url, init);
+      return reply(200, { updated: Object.keys(JSON.parse(init.body).values).length });
+    });
+    render(<SettingsPanel />);
+    await screen.findByText('Log level');
+    fireEvent.change(screen.getByLabelText('search settings'), { target: { value: 'fíle log' } });
+    expect(screen.getByText('1 match')).toBeTruthy();
+    expect(screen.queryByText('Log level')).toBeNull();
+    const field = screen.getByText('Write the log to a file').parentElement.querySelector('input, button, select');
+    fireEvent.click(field);
+    expect(screen.getByRole('button', { name: /save 1 change$/ })).toBeTruthy();
+    // back to the stored value: nothing is left to save
+    fireEvent.click(field);
+    expect(screen.queryByRole('button', { name: /save/ })).toBeNull();
+    expect(puts()).toEqual([]);
+    fireEvent.click(field);
+    fireEvent.click(screen.getByRole('button', { name: /save 1 change$/ }));
+    await screen.findByText('updated 1');
+    expect(puts().map((c) => [c.url.replace(/^.*(\/api\/)/, '$1'), c.body, c.admin])).toEqual([
+      ['/api/admin/settings/system', { values: { log_to_file: true } }, 'admin-secret']]);
+    expect(screen.getByTestId('saved-keys').textContent).toBe('system.log_to_file');
+  });
+
+  it('opens at the setting its address names, and at another one when the address changes', async () => {
+    expect(linkedSetting('#setting=memory.context_engine')).toBe('memory.context_engine');
+    expect(linkedSetting('#daily-cloud-limit')).toBe('llm.daily_cost_cap_usd');
+    expect(linkedSetting('#setting=<script>')).toBe('');
+    window.location.hash = '#setting=system.log_level';
+    try {
+      const { container } = render(<SettingsPanel />);
+      await screen.findByText('Log level');
+      expect(screen.queryByText('OpenRouter provider order')).toBeNull();
+      const marked = () => [...container.querySelectorAll('[data-linked]')].map((row) => row.querySelector('a').title);
+      expect(marked()).toEqual(['system.log_level']);
+      expect(container.querySelector('[data-linked]').contains(document.activeElement)).toBe(true);
+      expect(screen.getByText('Log level').getAttribute('href')).toMatch(/\/settings#setting=system\.log_level$/);
+      window.location.hash = '#setting=llm.openrouter_order';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      await screen.findByText('OpenRouter provider order');
+      expect(marked()).toEqual(['llm.openrouter_order']);
+      // the owner can search on from there
+      fireEvent.change(screen.getByLabelText('search settings'), { target: { value: '' } });
+      expect(screen.getByText('Log level')).toBeTruthy();
+    } finally { window.location.hash = ''; }
+  });
+
+  it('names what the hub stored, not what it left out', () => {
+    expect(storedKeys('voice', { a: 1, b: 2, c: 3, d: 4 }, { updated: 1, skipped: ['b'], managed: ['voice.c'], gated: ['voice.d'] }))
+      .toEqual(['voice.a']);
   });
 
   it('resets one category only after a second click, with the admin credential', async () => {

@@ -3,7 +3,8 @@
 Mirrors ``observability/egress_monitor``: a single thread-safe, in-memory instance the
 kernel records **every** decision into (via ``_emit_audit``, the universal decision exit),
 read by ``GET /api/metrics/kernel``. In-memory only — it resets on restart; the durable
-record is the IntentLog audit chain, not this. Naturally **inert when the kernel is off**:
+records are the IntentLog audit chain and, for the decision to make the kernel the default,
+the day-by-day ``evidence`` a running hub attaches (``kernel/dogfood.py``). Naturally **inert when the kernel is off**:
 brokers/routes only call ``authorize`` when ``JARVIS_ACTION_KERNEL`` is set, so nothing is
 tallied otherwise.
 
@@ -20,7 +21,7 @@ if __name__ != "agents.core.kernel.metrics":
 import threading
 from collections import deque
 
-from .flags import kernel_enabled
+from .flags import kernel_enabled, unified_action_api_enabled
 
 _VERDICTS = ("grant", "deny", "queue")
 _MAX_DENIALS = 200
@@ -35,6 +36,7 @@ class KernelMetrics:
         self._totals: dict[str, int] = dict.fromkeys(_VERDICTS, 0)
         self._ungoverned_by_kind: dict[str, int] = {}
         self._denials: deque[dict] = deque(maxlen=max_denials)
+        self.evidence = None  # a dogfood.KernelEvidence while the hub runs
 
     def record(self, kind: str, verdict: str, reason: str = "") -> None:
         """Tally one decision. Never raises — observability must not break the gate."""
@@ -50,6 +52,8 @@ class KernelMetrics:
             self._totals[v] += 1
             if v == "deny":
                 self._denials.append({"kind": kind, "reason": reason or ""})
+        if self.evidence is not None:
+            self.evidence.note(kind, v, reason or "")
 
     def record_ungoverned(self, kind: str) -> None:
         """Tally one QA4 observational breach without affecting authorization."""
@@ -57,6 +61,8 @@ class KernelMetrics:
         kind = kind or "unknown"
         with self._lock:
             self._ungoverned_by_kind[kind] = self._ungoverned_by_kind.get(kind, 0) + 1
+        if self.evidence is not None:
+            self.evidence.note(kind, "ungoverned")
 
     def snapshot(self, recent: int = 50) -> dict:
         """Per-kind + overall tallies, deny-rate, and the newest-first recent denials.
@@ -67,11 +73,13 @@ class KernelMetrics:
         tally sits at zero regardless. ``enabled`` lets a reader tell "nothing ran" apart
         from "the kernel was never mediating anything", and ``ungoverned_actions`` is the
         single scalar the owner-host proof checks, not a dict a tester has to sum by hand.
+        ``unified_action_api`` is the second switch the decision to change the default asks for.
         """
         with self._lock:
             total = sum(self._totals.values())
             return {
                 "enabled": kernel_enabled(),
+                "unified_action_api": unified_action_api_enabled(),
                 "total": total,
                 "by_verdict": dict(self._totals),
                 "by_kind": {k: dict(v) for k, v in sorted(self._by_kind.items())},

@@ -390,6 +390,24 @@ def test_the_route_switches_on_one_channel(monkeypatch, tmp_path):
 
 
 
+def test_a_switch_the_action_kernel_denies_names_the_stop_and_the_way_out(monkeypatch, tmp_path):
+    from agents.core.autonomy.queue import KernelRefused
+
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    client, orch = _client(monkeypatch, tmp_path)
+    _store(disabled=["Weather Intel"])
+    _ready_approval(monkeypatch, tmp_path, orch)
+
+    def denied(**_kwargs):
+        raise KernelRefused("loop circuit breaker tripped (runaway)")
+
+    orch.autonomy = SimpleNamespace(govern_enqueue=denied)
+    answer = _post(client, {"skill": "weather", "enabled": True})
+    assert (answer.status_code, answer.json()["reason"]) == (503, "approval_unavailable")
+    assert "loop circuit breaker tripped" in answer.json()["error"] and "Trust, Loop Breaker" in answer.json()["error"]
+    assert switches.state()["disabled"] == ["Weather Intel"]
+
+
 def test_the_route_switches_a_category_but_not_its_essential_skill(monkeypatch, tmp_path):
     client, orch = _client(monkeypatch, tmp_path)
     body = _post(client, {"category": "INFO", "enabled": False}).json()
@@ -443,8 +461,14 @@ def test_switching_on_needs_the_approval_intake(monkeypatch, tmp_path):
     client, orch = _client(monkeypatch, tmp_path)
     _store(disabled=["Weather Intel"])
     orch.intent_log = None
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "0")
     resp = _post(client, {"skill": "weather", "enabled": True})
     assert resp.status_code == 503 and resp.json()["reason"] == "approval_unavailable"
+    assert "set NERVA_ACTION_KERNEL=1" in resp.json()["error"], "the refusal names the way out"
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")   # then something else is missing: no false remedy
+    resp = _post(client, {"skill": "weather", "enabled": True})
+    assert resp.status_code == 503 and resp.json()["reason"] == "approval_unavailable"
+    assert "NERVA_ACTION_KERNEL" not in resp.json()["error"]
     assert switches.state()["disabled"] == ["Weather Intel"]
     off = _post(client, {"skill": "spotify", "enabled": False}).json()
     assert off["changed"] == ["Spotify"] and off["audited"] is False
@@ -900,6 +924,12 @@ def test_a_reset_names_the_switch_rows_it_keeps():
     assert {"skills.disabled", "skills.channel_disabled"} <= set(settings_db.reset_kept_all())
 
 
+def _shown(stored: str) -> str:
+    from agents.cli import owner_time
+
+    return owner_time.shown(stored)                                              # H284: the owner's clock
+
+
 def test_nerva_skills_list_shows_usage_when_the_hub_reports_it():
     """H354: the listing names how often a skill ran and when it last did; a hub without
     the usage block (an older hub) lists the switches exactly as before."""
@@ -916,7 +946,8 @@ def test_nerva_skills_list_shows_usage_when_the_hub_reports_it():
     code, out, _err, _calls = _cli(["skills", "list"], {"GET /skills": listing})
     assert code == 0 and out.splitlines() == ["brief: on · never used",
                                               "edited: on · never used · patched 2×",
-                                              "Spotify: on · used 3× (last 2026-10-20 08:15 UTC) · patched 1×"]
+                                              f"Spotify: on · used 3× (last {_shown('2026-10-20T08:15:00+00:00')}) "
+                                              "· patched 1×"]
 
 
 def test_nerva_skills_verify_runs_one_skill_case_on_the_hub():
@@ -931,7 +962,7 @@ def test_nerva_skills_verify_runs_one_skill_case_on_the_hub():
     assert code == 0 and calls == [("POST", path, {})]
     assert out.splitlines() == [
         "Weather Intel: passed — contract held (reality-v1:skill:Weather Intel)",
-        "  record verified, verified at 2026-10-24T10:00:00+00:00; the verdict lives until the hub's next boot"]
+        f"  record verified, verified at {_shown(green['verified_at'])}; the verdict lives until the hub's next boot"]
     red = {**green, "passed": False, "detail": "contract NOT held", "verified_at": None, "record": {"state": "seam"}}
     code, out, _err, _calls = _cli(["skills", "verify", "Weather Intel"], {f"POST {path}": red})
     assert code == 1 and out.splitlines() == [

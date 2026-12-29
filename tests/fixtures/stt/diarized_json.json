@@ -1,0 +1,43 @@
+{
+ "task": "transcribe",
+ "duration": 8.0,
+ "text": "Good morning, is the boiler fixed? Yes, the plumber came at nine. And the kitchen tap? He will be back on Friday.",
+ "segments": [
+  {
+   "type": "transcript.text.segment",
+   "id": "seg_000",
+   "start": 0.4,
+   "end": 2.1,
+   "text": "Good morning, is the boiler fixed?",
+   "speaker": "A"
+  },
+  {
+   "type": "transcript.text.segment",
+   "id": "seg_001",
+   "start": 2.5,
+   "end": 4.3,
+   "text": "Yes, the plumber came at nine.",
+   "speaker": "B"
+  },
+  {
+   "type": "transcript.text.segment",
+   "id": "seg_002",
+   "start": 4.6,
+   "end": 5.7,
+   "text": "And the kitchen tap?",
+   "speaker": "A"
+  },
+  {
+   "type": "transcript.text.segment",
+   "id": "seg_003",
+   "start": 6.0,
+   "end": 7.6,
+   "text": "He will be back on Friday.",
+   "speaker": "B"
+  }
+ ],
+ "usage": {
+  "type": "duration",
+  "seconds": 8
+ }
+}

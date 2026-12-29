@@ -522,7 +522,7 @@ async def test_the_notes_answer_is_spoken_on_every_path_its_turn_sends_it(tmp_pa
             draft = ch.begin_stream(chat_id=cid)
             if path == "a streamed draft":
                 await draft.push("**Este** ora 10.")
-            assert await draft.finish(REPLY) is True
+            assert bool(await draft.finish(REPLY)) is True
         return REPLY
 
     ch.handler = handler
@@ -633,7 +633,7 @@ async def test_a_streamed_reply_is_spoken_once_its_final_edit_landed(tmp_path, m
     draft = TelegramDraft(ch, 42, interval=0)
     await draft.push("Este ")
     await draft.push("ora 10.")
-    assert await draft.finish("Este ora 10.") is True
+    assert bool(await draft.finish("Este ora 10.")) is True
     final_transport = "sendMessage" if opaque_redactor else "editMessageText"
     assert client.methods()[-3:] == [final_transport, "sendChatAction", "sendVoice"]
     assert client.methods().count("sendVoice") == 1
@@ -644,6 +644,6 @@ async def test_a_streamed_reply_is_spoken_once_its_final_edit_landed(tmp_path, m
 async def test_a_draft_that_never_started_speaks_through_send_exactly_once(tmp_path):
     ch, client, synth = _channel(tmp_path, ALWAYS)
     draft = TelegramDraft(ch, 42, interval=0)
-    assert await draft.finish("Este ora 10.") is True
+    assert bool(await draft.finish("Este ora 10.")) is True
     assert client.methods() == ["sendMessage", "sendChatAction", "sendVoice"]
     assert len(synth.seen) == 1

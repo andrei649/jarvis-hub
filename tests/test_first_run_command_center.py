@@ -142,7 +142,7 @@ def test_cold_start_shape_is_honest(client):
     # wizard state rides along so the screen is one fetch
     assert [s["key"] for s in body["wizard"]["steps"]][0] == "intro"
     actions = {a["key"]: a for a in body["first_actions"]}
-    assert set(actions) == {"say_hello", "morning_brief", "index_docs"}
+    assert set(actions) == {"first_task", "first_yes", "say_hello", "morning_brief", "index_docs", "connect_telegram"}
     for a in actions.values():
         assert a["ready"] is False  # nothing is pretended ready cold
         assert a.get("reason")  # and each says why
@@ -358,6 +358,28 @@ def test_command_center_requires_the_selected_route_to_be_runnable(client, monke
     assert rejected_sentinel["model"]["ready"] is False
 
 
+def test_a_server_that_lists_the_model_but_not_what_is_loaded_can_do_the_first_task(client, monkeypatch):
+    """H630: llama.cpp's server, and an older LM Studio, answer ``/v1/models`` and nothing about
+    residency. The model stays unproven (``ready`` None), and its first message is not held."""
+    from agents import web
+    from agents.core.routers import onboarding
+
+    async def listed(**kwargs):
+        return {"backend": "lm-studio", "configured_model": "test-local-model", "resident_models": [],
+                "residency_state": "unknown",
+                "providers": [{"name": "lm-studio", "online": True, "residency_state": "unknown"}],
+                "models": [{"id": "test-local-model", "provider": "lm-studio", "available": available, "resident": None}]}
+
+    monkeypatch.setattr(web, "orch", _FakeOrch(), raising=False)
+    monkeypatch.setattr(onboarding, "get_local_model_inventory", listed)
+    for available in (True, False):
+        body = _get(client)
+        assert (body["model"]["ready"], body["model"]["reason"]) == (None, "residency_unknown")
+        assert body["model"]["loads_on_use"] is available
+        assert next(a for a in body["first_actions"] if a["key"] == "first_task")["ready"] is available
+        assert ("does not say whether it is loaded" in body["wizard"]["hint"]) is available
+
+
 def test_model_block_names_why_the_route_is_or_is_not_runnable(client, monkeypatch):
     """H242 (Hermes ``setup.runtime_check``): the strict verdict carries a named reason
     and the route's own provider/model, so a terminal check (``nerva doctor``'s
@@ -447,7 +469,9 @@ def test_model_block_names_why_the_route_is_or_is_not_runnable(client, monkeypat
     refused = []
     for verdict, ready in (("auth_failed", False), ("forbidden", False), ("refused", False),
                            ("not_configured", False), ("error", None), ("unreachable", None),
-                           ("no_listing", None), ("rate_limited", True)):
+                           ("no_listing", None), ("rate_limited", True), ("not_proven", True),
+                           ("listing_denied", True),
+                           ("malformed_key", False)):
         async def said(llm_router, provider, verdict=verdict):
             return {"provider": "gemini", "verdict": verdict, "status_code": None,
                     "checked_at": 1.0, "cached": True, "models": 3}
@@ -676,3 +700,171 @@ def test_wizard_completion_rides_along(client, monkeypatch):
     body = _get(client)
     assert "intro" in body["wizard"]["completed"]
     assert body["wizard"]["complete"] is False
+
+
+# ── GAP-0: one harmless action, accepted, run and recorded on a new computer ──
+
+FIRST_YES = "/api/onboarding/first-yes"
+OWNER = {"x-admin-token": "first-run-owner"}
+INSTALLED_AGO = 600.0
+
+
+@pytest.fixture(scope="module")
+def new_computer(tmp_path_factory):
+    """Two new installs of the real hub, each with an empty data folder, no key and no model
+    server: on one the person says no, on the other yes. What each answered, in order."""
+    import json
+    import os
+    from types import SimpleNamespace
+
+    from agents import web
+    from agents.core import install_identity
+    from agents.core.security import anchor
+
+    before = dict(os.environ)
+    patch = pytest.MonkeyPatch()
+    patch.setattr(web, "ADMIN_TOKEN", OWNER["x-admin-token"])
+    for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY",
+                 "OPENROUTER_API_KEY", "XAI_API_KEY", "TELEGRAM_BOT_TOKEN"):
+        patch.setenv(name, "")
+    # Nothing listens on this port: the model server a new computer does not have.
+    for name in ("JARVIS_LM_STUDIO_URL", "JARVIS_OLLAMA_URL"):
+        patch.setenv(name, "http://127.0.0.1:9")
+
+    def install(hub, client):
+        """The clock as the installer would have left it, ten minutes ago."""
+        clock = hub.data / "activation.json"
+        started = json.loads(clock.read_text(encoding="utf-8"))
+        clock.write_text(json.dumps(started | {"installed_at": started["installed_at"] - INSTALLED_AGO}),
+                         encoding="utf-8")
+        hub.screen = client.get("/api/onboarding/command-center", headers=OWNER).json()
+        hub.offered = client.get(FIRST_YES, headers=OWNER).json()
+        look(hub, client, "before")
+
+    def look(hub, client, when):
+        setattr(hub, when, SimpleNamespace(
+            jobs=client.get("/api/jobs", headers=OWNER).json()["jobs"],
+            runs=client.get("/api/jobs/runs", headers=OWNER).json()["runs"],
+            activation=client.get("/api/metrics/north-star", headers=OWNER).json()["activation"],
+            audit=client.get("/api/security/audit/intent", headers=OWNER).json()))
+
+    def say(client, answer, headers=OWNER):
+        return client.post(FIRST_YES, json=answer, headers=headers)
+
+    try:
+        saw = {}
+        for answer in ("no", "yes"):
+            hub = saw[answer] = SimpleNamespace(data=tmp_path_factory.mktemp(answer) / "data")
+            patch.setenv("JARVIS_HOME", str(hub.data))
+            # Its own signed log too: the one of this process may hold what other tests signed with other keys.
+            patch.setattr(anchor, "INTENT_PATH", hub.data / "security" / "intent_log.json")
+            install_identity.forget_cache()
+            with TestClient(web.app, client=("127.0.0.1", 50000)) as client:
+                install(hub, client)
+                if answer == "no":
+                    hub.said = say(client, {"decision": "dismiss"})
+                    look(hub, client, "after")
+                    hub.late_yes = say(client, {"decision": "accept", "revision": hub.offered["offer"]["revision"]})
+                    look(hub, client, "after_late_yes")
+                else:
+                    yes = {"decision": "accept", "revision": hub.offered["offer"]["revision"]}
+                    hub.stranger = [say(client, yes, headers={}), client.get(FIRST_YES)]
+                    hub.stale = say(client, yes | {"revision": "0" * 32})
+                    hub.unread = say(client, {"decision": "accept"})
+                    look(hub, client, "after_refusals")
+                    hub.said = say(client, yes)
+                    look(hub, client, "after")
+                    hub.again = say(client, yes)
+                    hub.late_no = say(client, {"decision": "dismiss"})
+                    look(hub, client, "after_again")
+                    hub.reopened = client.get(FIRST_YES, headers=OWNER).json()
+                    hub.screen_after = client.get("/api/onboarding/command-center", headers=OWNER).json()
+        yield SimpleNamespace(**saw)
+    finally:
+        patch.undo()
+        install_identity.forget_cache()
+        for name in set(os.environ) - set(before):
+            del os.environ[name]
+        os.environ.update(before)
+
+
+def _entry(screen):
+    return next(a for a in screen["first_actions"] if a["key"] == "first_yes")
+
+
+def test_a_new_computer_offers_one_harmless_action_that_is_ready_without_a_model(new_computer):
+    hub = new_computer.yes
+    assert hub.screen["model"]["ready"] is not True and hub.screen["model"]["cloud_configured"] is False
+    assert _entry(hub.screen) == {
+        "key": "first_yes", "title": "Say yes to one harmless action", "kind": "decision",
+        "path": FIRST_YES, "admin": True, "ready": True, "reason": None, "state": "offered"}
+    assert hub.offered["state"] == "offered" and hub.offered["blocked"] is None
+    offer = hub.offered["offer"]
+    assert offer["name"] == "Morning brief" and offer["schedule_text"] == "every day at 7:00"
+    assert offer["timezone"] and offer["revision"]
+
+
+def test_before_the_yes_nothing_is_scheduled_and_nothing_is_activated(new_computer):
+    for when in (new_computer.yes.before, new_computer.yes.after_refusals, new_computer.no.before):
+        assert when.jobs == [] and when.runs == []
+        assert when.activation["installed"] is True and when.activation["activated"] is False
+
+
+def test_only_the_owner_can_read_and_decide_it_and_only_what_was_shown_is_accepted(new_computer):
+    hub = new_computer.yes
+    assert [answer.status_code for answer in hub.stranger] == [401, 401]
+    assert hub.stale.status_code == 409 and "changed" in hub.stale.json()["error"]
+    assert hub.unread.status_code == 422
+
+
+def test_after_the_yes_the_job_exists_and_ran_once_and_its_result_is_in_the_answer(new_computer):
+    hub = new_computer.yes
+    assert hub.said.status_code == 200, hub.said.text
+    said = hub.said.json()
+    assert said["state"] == "accepted" and said["running"] is False
+    [job] = hub.after.jobs
+    assert job["id"] == said["job"]["id"] and job["name"] == "Morning brief" and job["paused_reason"] is None
+    assert job["schedule_text"] == "every day at 7:00" and job["options"]["deliver"] == []
+    [run] = hub.after.runs
+    assert run["job_id"] == job["id"] and run["status"] == "ok"
+    assert said["run"]["id"] == run["id"] and said["run"]["status"] == "ok"
+    assert "Morning brief" in said["run"]["text"] and said["run"]["cut"] is False
+
+
+def test_the_signed_audit_log_names_the_accepted_job(new_computer):
+    hub = new_computer.yes
+    said = hub.said.json()
+    assert hub.after.audit["verify"]["ok"] is True
+    [entry] = [e for e in hub.after.audit["entries"] if e["action"] == "job.suggestion.accepted"]
+    assert entry["cause"] == f"job:{said['job']['id']}" and entry["signature"]
+    assert said["audit"]["seq"] == entry["seq"] and said["audit"]["verified"] is True
+
+
+def test_the_yes_stops_the_clock_with_the_seconds_since_installation(new_computer):
+    hub = new_computer.yes
+    activation = hub.after.activation
+    assert activation["activated"] is True and activation["decision"] == "accept by owner"
+    assert activation["seconds"] == pytest.approx(INSTALLED_AGO, abs=60)
+    assert hub.said.json()["activation"]["seconds"] == activation["seconds"]
+
+
+def test_a_second_yes_and_a_late_no_change_nothing(new_computer):
+    hub = new_computer.yes
+    assert hub.again.status_code == 200 and hub.again.json()["job"]["id"] == hub.said.json()["job"]["id"]
+    assert hub.late_no.status_code == 409 and "Already accepted" in hub.late_no.json()["error"]
+    assert [j["id"] for j in hub.after_again.jobs] == [j["id"] for j in hub.after.jobs]
+    assert [r["id"] for r in hub.after_again.runs] == [r["id"] for r in hub.after.runs]
+    assert hub.after_again.activation["seconds"] == hub.after.activation["seconds"]
+    assert hub.reopened["run"] == hub.said.json()["run"] and hub.reopened["audit"] == hub.said.json()["audit"]
+    assert _entry(hub.screen_after)["state"] == "accepted" and _entry(hub.screen_after)["ready"] is False
+
+
+def test_a_no_schedules_nothing_and_leaves_the_clock_running(new_computer):
+    hub = new_computer.no
+    assert hub.said.status_code == 200 and hub.said.json()["state"] == "dismissed"
+    assert hub.said.json()["offer"] is None and hub.said.json()["job"] is None
+    assert hub.late_yes.status_code == 409 and "dismissed" in hub.late_yes.json()["error"]
+    for when in (hub.after, hub.after_late_yes):
+        assert when.jobs == [] and when.runs == []
+        assert when.activation["activated"] is False and when.activation["seconds"] is None
+        assert when.activation["waiting_seconds"] == pytest.approx(INSTALLED_AGO, abs=60)

@@ -70,7 +70,8 @@ def register_parser(verbs):
 
     gen = ops.add_parser("generate", help="generate 4 Hatch-a-Pet candidate drafts")
     gen.add_argument("prompt")
-    gen.add_argument("--backend", default="", help="procedural-pixel | svg-synth | local-vlm")
+    gen.add_argument("--backend", default="", help="procedural-pixel | svg-synth | local-vlm: three sets of the same built-in "
+                                                    "drawing; none of them asks a picture model")
 
     status = ops.add_parser("status", help="check Hatch-a-Pet candidate generation status")
     status.add_argument("job_id")
@@ -96,6 +97,10 @@ def register_parser(verbs):
 
     ops.add_parser("doctor", help="offline + terminal diagnostics for the companion subsystem")
     return pets
+
+
+#: What :func:`_offline_fallback` writes to the profile's own settings and pets.
+_OFFLINE_EDITS = frozenset({"select", "scale", "disable", "off", "enable", "on", "remove", "import", "install"})
 
 
 def _offline_fallback(op: str, ns: argparse.Namespace) -> dict | None:
@@ -230,6 +235,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
         ctx.dump(ctx.client().request(method, path, body))
         return 0
     except HubUnavailable:
+        if op in _OFFLINE_EDITS:
+            ctx.say_profile()
         try:
             fallback = _offline_fallback(op, ns)
         except PetError as exc:

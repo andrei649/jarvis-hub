@@ -97,6 +97,7 @@
    below passes onErr and clears its success block first — otherwise the refusal branch
    would be dead code and a refused rotation could sit under a success line. */
 import React, { useState } from 'react';
+import { say } from '../romanian/words';
 import { useApi, arr, mono, note, asLive, Card, State, Row, Tag, act, actA, inpS, taS, Json } from '../panel-kit';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { IDENT, LABEL } from '../theme/type';
@@ -380,7 +381,7 @@ export function TrustOpsPanel() {
       <Row>
         <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>scope</span>
         <select aria-label="rotation scope" style={{ ...inpS }} value={scope} onChange={(e) => setScope(e.target.value)}>
-          {SCOPES.map((s) => <option key={s} value={s}>{s}</option>)}
+          {SCOPES.map((s) => <option key={s} value={s}>{say(s)}</option>)}
         </select>
         <input
           style={{ ...inpS, width: 150 }}

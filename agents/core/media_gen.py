@@ -70,6 +70,20 @@ class _CatalogLike(Protocol):
     def add(self, **kwargs: Any) -> dict: ...
 
 
+async def refuse_without_a_maker(task: Any) -> dict:
+    """What an accepted ``media.*`` card does: nothing yet, and it says so.
+
+    Cloud images and videos are made from cards of their own (``cloud_image_runtime``,
+    ``creative.video_generation``), which name the provider and the cost. No provider makes
+    one from this card, and the language model that runs unknown kinds would only write
+    about the picture and report it done.
+    """
+    kind = str(getattr(task, "kind", "")).partition(".")[2] or "media"
+    return {"status": "refused", "reason": "no_provider_for_this_card",
+            "detail": f"nothing was generated and nothing was paid: no provider makes a {kind} "
+                      "from this card. Ask Nerva for it in chat; that card names the provider."}
+
+
 async def _maybe_await(v):
     return await v if inspect.isawaitable(v) else v
 
@@ -138,21 +152,28 @@ class MediaGenManager:
             }
         if self._enqueue is None:
             return {"ok": False, "reason": "approval_required"}
-        task_id = self._enqueue(
-            self.agent,
-            f"media.{kind}",
-            f"Generate {kind}: {prompt[:60]}",
-            payload={
-                "kind": kind,
-                "prompt": prompt,
-                "cloud": True,
-                "target": kind,
-                "opts": opts_payload,
-            },
-            risk_tier=2,
-            autonomy_level="ask",
-            origin="generated",
-        )
+        from .autonomy.irreversible import card_title
+        from .autonomy.queue import intake_refusal
+
+        try:
+            task_id = self._enqueue(
+                self.agent,
+                f"media.{kind}",
+                card_title(f"Generate {kind}: {prompt[:60]}{'…' if len(prompt) > 60 else ''}"),
+                payload={
+                    "kind": kind,
+                    "prompt": prompt,
+                    "cloud": True,
+                    "target": kind,
+                    "opts": opts_payload,
+                },
+                risk_tier=2,
+                autonomy_level="ask",
+                origin="generated",
+            )
+        except Exception as exc:
+            logger.warning("media generation enqueue failed", exc_info=True)
+            return {"ok": False, "kind": contract_kind, **intake_refusal(exc)}
         return {"ok": False, "reason": "approval_required", "task_id": task_id}
 
     async def _local_allowed(self, kind: str, prompt: str, opts: dict) -> bool:

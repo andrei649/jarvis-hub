@@ -225,8 +225,11 @@ async def test_initialize_new_session_and_a_streamed_turn(tmp_path):
         init, sid = await _init(editor, tmp_path)
         assert init["protocolVersion"] == 1
         assert init["agentCapabilities"]["loadSession"] is True
-        assert init["agentCapabilities"]["sessionCapabilities"] == {"list": {}, "resume": {}, "fork": {}}
-        assert init["agentCapabilities"]["mcpCapabilities"] == {"http": False, "sse": False}
+        assert init["agentCapabilities"]["sessionCapabilities"] == {
+            "list": {}, "resume": {}, "fork": {}, "close": {}}
+        # Emacs lists a capability that is sent as false among the ones the agent has, so none is.
+        assert init["agentCapabilities"]["promptCapabilities"] == {"embeddedContext": True}
+        assert "mcpCapabilities" not in init["agentCapabilities"]
         assert backend.opened == [str(tmp_path.resolve())]
         result = await editor.conn.request("session/prompt", {
             "sessionId": sid, "prompt": [{"type": "text", "text": "fix the bug"}]})
@@ -978,10 +981,10 @@ async def test_review_lease_heartbeat_and_timer_reap(tmp_path, monkeypatch):
     try:
         _init_reply, sid = await _init(editor, tmp_path)
         for _ in range(100):
-            if backend.renewed:
+            if len(backend.renewed) > 1:         # the first is the look at the mode, when it opened
                 break
             await asyncio.sleep(0.02)
-        assert backend.renewed and backend.renewed[0] == sid
+        assert len(backend.renewed) > 1 and set(backend.renewed) == {sid}
     finally:
         await close()
 

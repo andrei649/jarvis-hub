@@ -41,7 +41,7 @@ class _Task:
 
 def test_targets_lists_catalog():
     t = WriteBackBroker().targets()
-    assert len(t) == len(_CATALOG) == 5
+    assert len(t) == len(_CATALOG) == 6
     kinds = {x["kind"] for x in t}
     assert "writeback.github.create_issue" in kinds
     assert "writeback.notion.create_page" in kinds

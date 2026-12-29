@@ -6,8 +6,8 @@ pass gated by a minimum interval. Nerva's pieces ran as two nightly jobs on two 
 are one hourly job (``data-retention-sweep``) that runs at most every
 ``retention.min_interval_hours``:
 
-1. **Nothing to do** — ``memory.auto_archive_days`` 0 and ``retention.enabled`` off: the
-   sweep is skipped and claims nothing.
+1. **Nothing to do** — ``memory.auto_archive_days`` 0, ``retention.enabled`` off and no
+   idle conversation of a public door: the sweep is skipped and claims nothing.
 2. **Whose sweep** (H262 review) — the hub's. Each process's "live" chats (the one in use,
    the channel chats) are only known in that process, so a process that does not hold
    ``hub.lock`` (the coordinator) skips the sweep while another process holds it
@@ -23,6 +23,9 @@ are one hourly job (``data-retention-sweep``) that runs at most every
    channel or the hub is on (``Orchestrator.live_session_ids``), never is. Idle time runs
    from the last turn or the owner's last unarchive or resume (``kept_at``), so a chat the
    owner kept is not archived again for another ``auto_archive_days``.
+   H435: a website visitor's, a webhook's or a foreign MCP client's conversation is archived
+   after ``session_access.PUBLIC_IDLE_DAYS`` whatever the setting says, and leaves the
+   hub's working memory: strangers can start any number. A later message brings it back.
 5. **Retention** (only when ``retention.enabled``) — at the wider of the settings' and the
    last approved horizon (``retention.effective_horizons``; no approval yet: nothing is
    deleted, ``awaiting_approval``):
@@ -35,10 +38,13 @@ are one hourly job (``data-retention-sweep``) that runs at most every
    b. compaction archives no transcript or session row claims; orphan transcripts are
       counted, not deleted;
    c. audit rows, private ingestion and attachments past their effective TTL.
-6. **VACUUM** — each database a phase deleted rows from joins ``vacuum_pending``; when
+6. **VACUUM** — each database a phase deleted rows from joins ``vacuum_pending`` (the
+   owner's own deletes do too: :func:`compact_after_delete`); when
    ``retention.vacuum_after_prune`` is on and ``retention.min_vacuum_interval_days`` have
    passed since the last one, each pending database is compacted (checkpoints.db,
    audit.db, artifacts.db). One that could not be stays pending for the next due sweep.
+   Before any of it, and with every setting off, the copies of files that replies handed over
+   (:mod:`agents.core.reply_attachments`) go when their own time is up.
 7. The report is kept in the ``lifecycle_sweep`` state row and logged in one line.
 
 Not closed here: there is no cross-process turn lease, so a coordinator turn on an
@@ -47,6 +53,7 @@ archived, expired chat can still race the hub's delete (the in-lease re-check na
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import sqlite3
@@ -55,7 +62,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from agents.core import retention, session_archive
+from agents.core import reply_attachments, retention, session_access, session_archive
 from agents.core.paths import data_root
 
 logger = logging.getLogger("jarvis.lifecycle_sweep")
@@ -205,6 +212,80 @@ async def _vacuum(orch: Any, root: Path, now: float, state: dict, deleted_from: 
     return out, (now if out["done"] else last)
 
 
+async def _put_visitors_away(orch: Any, checkpoints: Any, idle: list[str], moment: datetime) -> list[str]:
+    """H435: archive the public doors' idle conversations and let go of their open copies.
+    One the hub is on, or that is being answered right now, waits for a later sweep."""
+    conversation = getattr(getattr(orch, "memory", None), "conversation", None)
+    # Not every chat a door has open (``live_session_ids``): that is each visitor since the start.
+    selected = {getattr(orch, "session_id", None), getattr(conversation, "current_session_id", None)}
+    done = []
+    for sid in idle:
+        if sid in selected:
+            continue
+        async with orch.turn_lease(sid, idle_only=True) as free:
+            if free and await asyncio.to_thread(checkpoints.set_archived, sid, True,
+                                                at=moment.isoformat(), reason="auto_idle"):
+                done.append(sid)
+                session_archive.forget_skill_loads(sid)
+                orch.forget_channel_session(sid)
+                if conversation is not None:
+                    await conversation.clear(sid)       # the next message loads it from its file again
+    return done
+
+
+#: One compaction after a delete at a time: two deletes at once do the work once.
+_COMPACTING = "_session_compact_lock"
+
+
+async def compact_after_delete(orch: Any, *, now: float | None = None) -> dict:
+    """H438 — the owner's own delete frees pages like the sweep's does, and is compacted on the
+    same terms: ``retention.vacuum_after_prune`` on, and at most once every
+    ``retention.min_vacuum_interval_days``, counted together with the sweep's. One that is not
+    due stays pending for the next sweep or delete. Never raises: the delete is done."""
+    now = time.time() if now is None else now
+    checkpoints = getattr(orch, "checkpoints", None)
+    empty = {"done": [], "pending": [], "failed": {}}
+    if not callable(getattr(checkpoints, "get_state", None)):
+        return empty
+    try:
+        async with orch.__dict__.setdefault(_COMPACTING, asyncio.Lock()):
+            state = (await asyncio.to_thread(checkpoints.get_state, SWEEP_STATE) or {}).get("value") or {}
+            report, last = await _vacuum(orch, data_root(), now, state, {"checkpoints"})
+            await asyncio.to_thread(checkpoints.put_state, SWEEP_STATE, {
+                **state, "last_vacuum_at": last, "vacuum_pending": report["pending"]})
+            return report
+    except Exception:  # noqa: BLE001 - the chats are deleted; only the space waits
+        logger.warning("the database was not compacted after a delete", exc_info=True)
+        return empty
+
+
+def sweep_summary(orch: Any) -> dict:
+    """H438 — what the automatic sweep is set to do and when it last ran, for the stats."""
+    checkpoints = getattr(orch, "checkpoints", None)
+    state = checkpoints.get_state(SWEEP_STATE) if callable(getattr(checkpoints, "get_state", None)) else None
+    value = (state or {}).get("value") or {}
+    getter = getattr(orch, "get_setting", None)
+    setting = getter if callable(getter) else (lambda _key, default=None: default)
+    wanted = retention.horizons(retention.current_values(setting))["conversations"]
+    approved = retention.effective_horizons({"conversations": wanted}, retention.approved_horizons(checkpoints))
+    ran, compacted = (state or {}).get("last_run_at"), value.get("last_vacuum_at")
+    return {"archive_after_days": session_archive.auto_archive_days(setting(session_archive.SETTING_AUTO_DAYS, 0)),
+            # 0: nothing is deleted by itself. Deletion runs only as deep as a person approved.
+            "delete_after_days": (_days_or_none(approved["conversations"]) or 0) if approved else 0,
+            "delete_awaits_approval": approved is None and wanted != math.inf,
+            "last_run_at": _iso(ran), "last_compacted_at": _iso(compacted),
+            "waiting_to_compact": "checkpoints" in (value.get("vacuum_pending") or [])}
+
+
+def _iso(stamp: Any) -> str | None:
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+        return None
+    try:
+        return datetime.fromtimestamp(stamp, UTC).isoformat()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _ours(root: Path) -> bool:
     """Whether this process runs the sweep: it holds ``hub.lock`` (the hub), or no other
     process does (a coordinator with no hub running)."""
@@ -217,9 +298,13 @@ async def run_sweep(orch: Any, *, now: float | None = None, root: Path | None = 
     """Run the lifecycle sweep once, if it is due (see the module docstring); the report,
     or ``{"_scheduler_status": "skipped"}`` with the reason."""
     now = time.time() if now is None else now
+    with contextlib.suppress(OSError, sqlite3.Error):       # H580: each has its own end, whatever is set below
+        await asyncio.to_thread(reply_attachments.Store(root).sweep, now=now)
     days = session_archive.auto_archive_days(orch.get_setting(session_archive.SETTING_AUTO_DAYS, 0))
     enabled = orch.get_setting("retention.enabled", False) is True
-    if not days and not enabled:
+    moment = datetime.fromtimestamp(now, UTC)
+    visitors = await asyncio.to_thread(session_access.idle_public, getattr(orch, "checkpoints", None), moment)
+    if not days and not enabled and not visitors:
         return dict(_SKIPPED)
     root = Path(root) if root is not None else data_root()
     if not await asyncio.to_thread(_ours, root):
@@ -232,18 +317,22 @@ async def run_sweep(orch: Any, *, now: float | None = None, root: Path | None = 
         return {**_SKIPPED, "reason": "state_unavailable"}
     if not claimed:
         return {**_SKIPPED, "reason": "not_due"}
-    state = (await asyncio.to_thread(checkpoints.get_state, SWEEP_STATE) or {}).get("value") or {}
     report: dict[str, Any] = {"archived": [], "retention": "off"}
     if days:
         report["archived"] = await asyncio.to_thread(
             session_archive.run_auto_archive, checkpoints, days,
-            active=session_archive.live_session_ids(orch), now=datetime.fromtimestamp(now, UTC))
+            active=session_archive.live_session_ids(orch), now=moment)
+    if visitors:
+        report["archived"] = report["archived"] + await _put_visitors_away(orch, checkpoints, visitors, moment)
     deleted_from: set[str] = set()
     if enabled:
         report["retention"] = await _retention(orch, checkpoints, root, now, deleted_from)
-    report["vacuum"], last_vacuum = await _vacuum(orch, root, now, state, deleted_from)
-    await asyncio.to_thread(checkpoints.put_state, SWEEP_STATE, {
-        "last_vacuum_at": last_vacuum, "vacuum_pending": report["vacuum"]["pending"], "last_report": report})
+    async with orch.__dict__.setdefault(_COMPACTING, asyncio.Lock()):
+        # Read here, not at the start: the owner may have deleted chats while the sweep ran.
+        state = (await asyncio.to_thread(checkpoints.get_state, SWEEP_STATE) or {}).get("value") or {}
+        report["vacuum"], last_vacuum = await _vacuum(orch, root, now, state, deleted_from)
+        await asyncio.to_thread(checkpoints.put_state, SWEEP_STATE, {
+            "last_vacuum_at": last_vacuum, "vacuum_pending": report["vacuum"]["pending"], "last_report": report})
     swept = report["retention"] if isinstance(report["retention"], dict) else {}
     logger.info("lifecycle sweep: %d archived, retention %s, %d chat(s) deleted, vacuumed %s",
                 len(report["archived"]), "on" if swept else report["retention"],
@@ -251,4 +340,4 @@ async def run_sweep(orch: Any, *, now: float | None = None, root: Path | None = 
     return report
 
 
-__all__ = ["BATCH", "SWEEP_STATE", "run_sweep"]
+__all__ = ["BATCH", "SWEEP_STATE", "compact_after_delete", "run_sweep", "sweep_summary"]

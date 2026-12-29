@@ -1,14 +1,21 @@
 import React, {useEffect,useMemo,useRef,useState} from 'react';
 import {apiFetchOnce} from './api/client';
+import {isSvg,rasterizeSvg} from './picture';
+import { defineStrings, pick } from './frame/strings';
 
-const TYPES=['image/png','image/jpeg','image/gif','image/webp'];
+/** The hub reads the type from the bytes and hands every other one on as PNG; an SVG is drawn here (H520). */
+const TYPES=['image/png','image/jpeg','image/gif','image/webp','image/bmp','image/tiff','image/avif','image/svg+xml'];
+export const IMAGE_ACCEPT=TYPES.join(',');
 const MAX_BYTES=4*1024*1024, MAX_IMAGES=8;
 type SelectionNeed='acknowledge_training'|'confirm_expensive';
 type SelectionRequirement={needs:SelectionNeed;message:string};
 type ActiveImage={handle:string;count:number;question:string;persisted?:boolean;byte_size?:number;retained_until?:string};
-export type VisionDraft={images:string[];names:string[];active_image_handles?:string[];expected_destination:string;expected_binding:string;review_token:string;agent:string;session_id:string;selected_turn?:true;selected_main?:true;selected_ollama?:true;remote_ack:boolean;acknowledge_training?:true;confirm_expensive?:true};
+export type VisionDraft={images:string[];names:string[];active_image_handles?:string[];expected_destination:string;expected_binding:string;review_token:string;agent:string;session_id:string;selected_turn?:true;selected_main?:true;selected_ollama?:true;described?:true;remote_ack:boolean;acknowledge_training?:true;confirm_expensive?:true};
 type Draft={id:number;name:string;identity:string;url:string;reader:FileReader;data?:string;error?:string};
-type Destination={configured:boolean;ownerRequired?:boolean;destination?:string;binding?:string;review_token?:string;model?:string;backend?:string;local?:boolean;warning?:string;data_policy_note?:string;empty_retries?:number;retry_notice?:string;selection_source?:string;selection_requirements?:SelectionRequirement[];session_id?:string;selected_turn?:boolean;selected_ollama?:boolean;active_image_count?:number};
+/** How the pictures reach the agent (`llm.image_input_mode`, H522): its own model reads them, it answers from
+    a vision model's description, or that vision model answers in its place. */
+type InputMode='native'|'described'|'separate';
+type Destination={configured:boolean;ownerRequired?:boolean;blind?:boolean;input_mode?:InputMode;destination?:string;binding?:string;review_token?:string;model?:string;backend?:string;local?:boolean;warning?:string;data_policy_note?:string;empty_retries?:number;retry_notice?:string;selection_source?:string;selection_requirements?:SelectionRequirement[];session_id?:string;selected_turn?:boolean;selected_ollama?:boolean;active_image_count?:number};
 
 const AUTO_SOURCES=new Set(['auto:main','auto:override','auto:openrouter','auto:nous','auto:deepinfra']);
 const PROVIDER_NAMES:Record<string,string>={openrouter:'OpenRouter',nous:'Nous',deepinfra:'DeepInfra',anthropic:'Anthropic Claude',gemini:'Google Gemini','openai-responses':'OpenAI Responses',xai:'xAI Grok',lmstudio:'LM Studio',ollama:'Ollama',custom:'Custom'};
@@ -37,7 +44,23 @@ function validSelectionRequirements(data:Destination){
   return true;
 }
 
-export function useComposerImages(prompt='',agent='jarvis',sessionId='',selectedTurn=false){
+const identityOf=(file:File)=>[file.name,file.size,file.lastModified,file.type].join(':');
+const IMAGE_NOTES = defineStrings({
+  en: {
+    type:'use PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF or SVG',size:'image must be between 1 byte and 4 MiB',
+    many:'At most eight images, including previous selections and images still reading',unread:'Image could not be read',
+    svg:'The SVG could not be drawn',eight:'At most eight images across previous and new selections',
+  },
+  ro: {
+    type:'folosește PNG, JPEG, GIF, WebP, BMP, TIFF, AVIF sau SVG',size:'imaginea trebuie să aibă între 1 octet și 4 MiB',
+    many:'Cel mult opt imagini, cu tot cu cele alese anterior și cele care se citesc încă',unread:'Imaginea nu a putut fi citită',
+    svg:'SVG-ul nu a putut fi desenat',eight:'Cel mult opt imagini, anterioare și noi',
+  },
+});
+const notes=(ro:boolean)=>pick(IMAGE_NOTES,ro?'ro':'en');
+
+export function useComposerImages(prompt='',agent='jarvis',sessionId='',selectedTurn=false,ro=false){
+  const say=notes(ro);
   const records=useRef<Draft[]>([]), serial=useRef(0);
   const activeRequest=useRef<AbortController|null>(null);
   const [images,setImages]=useState<Draft[]>([]),[note,setNote]=useState('');
@@ -74,7 +97,13 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
   const publish=()=>setImages([...records.current]);
   const dispose=(entry:Draft)=>{entry.reader.onload=null;entry.reader.onerror=null;entry.reader.onabort=null;if(entry.reader.readyState===1)entry.reader.abort();if(entry.url)URL.revokeObjectURL(entry.url);};
   const clear=()=>{activeRequest.current?.abort();records.current.forEach(dispose);records.current=[];publish();setActiveImages([]);setSelectedHandles([]);setActiveSession('');setActiveState('idle');invalidateReview();setNote('');};
-  useEffect(()=>{clear();},[sessionId,agent,selectedTurn]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A page learns its chat's name a moment after it opens: what was pasted before that stays.
+  const place=useRef({sessionId,agent});
+  useEffect(()=>{
+    const before=place.current;place.current={sessionId,agent};
+    if(!before.sessionId&&sessionId&&before.agent===agent&&records.current.length){invalidateReview();return;}
+    clear();
+  },[sessionId,agent,selectedTurn]); // eslint-disable-line react-hooks/exhaustive-deps
   const remove=(id:number)=>{
     let entry:Draft|undefined;
     const recs=records.current;
@@ -149,24 +178,29 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
       const img=activeImageMap.get(next[i]);
       if(img)count+=img.count;
     }
-    if(count+records.current.length>MAX_IMAGES){setNote('At most eight images across previous and new selections');return;}
+    if(count+records.current.length>MAX_IMAGES){setNote(say.eight);return;}
     setSelectedHandles(next);setNote('');invalidateReview();
   };
   const addFiles=(files:Iterable<File>)=>{
     const errors:string[]=[];let changed=false;
     for(const file of files){
-      const identity=[file.name,file.size,file.lastModified,file.type].join(':');
+      const identity=identityOf(file);
       if(records.current.some(item=>item.identity===identity))continue;
-      if(!TYPES.includes(file.type)){errors.push(`${file.name}: use PNG, JPEG, GIF or WebP`);continue;}
-      if(!file.size || file.size>MAX_BYTES){errors.push(`${file.name}: image must be between 1 byte and 4 MiB`);continue;}
-      if(records.current.length+activeCount>=MAX_IMAGES){errors.push('At most eight images, including previous selections and images still reading');continue;}
+      if(!TYPES.includes(file.type)){errors.push(`${file.name}: ${say.type}`);continue;}
+      if(!file.size || file.size>MAX_BYTES){errors.push(`${file.name}: ${say.size}`);continue;}
+      if(records.current.length+activeCount>=MAX_IMAGES){errors.push(say.many);continue;}
       const reader=new FileReader();
       const entry:Draft={id:++serial.current,name:file.name||'image',identity,url:URL.createObjectURL(file),reader};
       // Reserve synchronously; later paste/drop events count unfinished reads.
       records.current.push(entry);changed=true;
-      reader.onload=()=>{if(!records.current.includes(entry))return;entry.data=typeof reader.result==='string'?reader.result:undefined;if(!entry.data)entry.error='Image could not be read';publish();};
-      reader.onerror=()=>{if(records.current.includes(entry)){entry.error='Image could not be read';publish();}};
-      try {reader.readAsDataURL(file);} catch {entry.error='Image could not be read';}
+      reader.onload=()=>{if(!records.current.includes(entry))return;entry.data=typeof reader.result==='string'?reader.result:undefined;if(!entry.data)entry.error=say.unread;publish();};
+      reader.onerror=()=>{if(records.current.includes(entry)){entry.error=say.unread;publish();}};
+      if(isSvg(file)){
+        rasterizeSvg(file).then(data=>{if(records.current.includes(entry)){entry.data=data;publish();}},
+          ()=>{if(records.current.includes(entry)){entry.error=say.svg;publish();}});
+        continue;
+      }
+      try {reader.readAsDataURL(file);} catch {entry.error=say.unread;}
     }
     if(changed)invalidateReview();
     setNote(errors.join(' · '));publish();
@@ -215,6 +249,7 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
         const data=JSON.parse(text) as Destination&{reason?:string};
         if(selectedOllama){data.binding=data.review_token;data.selected_turn=true;data.selected_ollama=true;}
         if(!response.ok){
+          if(data.reason==='vlm_main_not_image_capable'){if(active)setDestination({configured:false,blind:true});return;}
           if(active&&selectedHandles.length&&response.status===409&&data.reason==='vlm_active_image_unavailable'){
             setActiveImages([]);setSelectedHandles([]);setActiveSession('');setActiveState('unavailable');
           }
@@ -224,6 +259,7 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
         if(data.warning!==undefined&&(typeof data.warning!=='string'||data.warning.length>500))throw new Error('Invalid vision status');
         if(data.data_policy_note!==undefined&&(typeof data.data_policy_note!=='string'||data.data_policy_note.length>500))throw new Error('Invalid vision status');
         if(data.configured&&(data.selected_turn!==true||typeof data.session_id!=='string'||data.session_id.length>128||!/^[-_A-Za-z0-9]+$/.test(data.session_id)))throw new Error('Invalid vision status');
+        if(data.input_mode!==undefined&&!['native','described','separate'].includes(data.input_mode))throw new Error('Invalid vision status');
         if(data.selection_source!==undefined&&(!AUTO_SOURCES.has(data.selection_source)||
           data.selection_source==='auto:override'&&data.backend!=='custom'||
           !['auto:main','auto:override'].includes(data.selection_source)&&data.selection_source!==`auto:${data.backend}`))throw new Error('Invalid vision status');
@@ -237,7 +273,7 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
   },[images,selectedHandles,refreshId,prompt,agent,activeSession,sessionId,selectedTurn]);
   const requirements=destination?.selection_requirements||[];
   const xaiUnsupported=destination?.backend==='xai'&&images.some(image=>
-    !!image.data&&!/^data:image\/(png|jpeg);base64,/.test(image.data));
+    !!image.data&&/^data:image\/(gif|webp);base64,/.test(image.data));
   const ready=enabled&&(!selectedHandles.length||!!prompt.trim()||selectedTurn)&&reviewedSelection===selectionKey&&
     activeCount+images.length<=MAX_IMAGES&&images.every(image=>!!image.data&&!image.error)&&destination?.configured&&
     !xaiUnsupported&&(destination.local===true||ack===destination.binding)&&requirements.every(item=>consents[item.needs]===destination.binding);
@@ -249,12 +285,13 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
     selected_turn:true,session_id:destination!.session_id!,
     ...(destination!.selection_source==='auto:main'?{selected_main:true as const}:{}),
     ...(destination!.selected_ollama?{selected_ollama:true as const}:{}),
+    ...(destination!.input_mode==='described'?{described:true as const}:{}),
     remote_ack:destination!.local!==true&&ack===destination!.binding,
     ...(requirements.some(item=>item.needs==='acknowledge_training')?{acknowledge_training:true as const}:{}),
     ...(requirements.some(item=>item.needs==='confirm_expensive')?{confirm_expensive:true as const}:{}),
   }:null;
   return {images,note,destination,ack,consents,ready,xaiUnsupported,addFiles,onPaste,onDrop,clear,remove,submission,
-    activeImages,selectedHandles,activeState,activeCount,enabled,loadActiveImages,deleteActiveImage,clearActiveImages,toggleActive,sessionId,selectedTurn,
+    activeImages,selectedHandles,activeState,activeCount,enabled,agent,identityOf,loadActiveImages,deleteActiveImage,clearActiveImages,toggleActive,sessionId,selectedTurn,
     acknowledge:(checked:boolean)=>setAck(checked?destination?.binding||'':''),
     confirm:(need:SelectionNeed,checked:boolean)=>setConsents(current=>({...current,[need]:checked?destination?.binding||'':''})),
     refresh:()=>{refreshCatalog.current=true;setConsents({});setRefreshId(id=>id+1);}};
@@ -269,12 +306,22 @@ export function ComposerImages({draft,disabled=false,ro=false}:{draft:ReturnType
     if(draft.selectedTurn&&!draft.sessionId)return ro?'Se selectează conversația…':'Selecting conversation…';
     if(!d)return ro?'Verific destinația imaginii…':'Checking vision configuration…';
     if(d.ownerRequired)return ownerRequired;
+    if(d.blind)return ro?'Modelul acestui agent nu citește imagini. Alege alt agent sau alt model, ori schimbă din Setări felul în care ajung imaginile la agent („Images attached in the app”).':
+      'This agent’s model does not read images. Choose another agent or model, or change how images reach the agent in Settings (“Images attached in the app”).';
     if(!d.configured)return ro?'Modelul vizual nu este disponibil. Elimină imaginile pentru a trimite doar text.':'Vision model unavailable. Remove image selections to send text.';
     const provider=PROVIDER_NAMES[d.backend||'']||d.backend;
     const automatic=d.selection_source?`${ro?'Selectat automat':'Automatically selected'} ${provider} · `:'';
     const location=ro?(d.local?'pe acest dispozitiv':'serviciu extern'):(d.local?'loopback':'remote');
     return `${automatic}${d.model} · ${d.destination} · ${location} · ${ro?'conexiune neverificată':'reachability not probed'}`;
   }
+  // What the agent itself will have of the picture, said before Send (H522).
+  const reaches=d?.configured?({
+    native:ro?'Modelul agentului primește imaginile direct.':'The agent’s own model gets the images.',
+    described:ro?`Acest model vizual scrie o descriere, iar agentul (${draft.agent}) răspunde pe baza ei, fără să vadă imaginile. Descrierea ajunge acolo unde rulează modelul agentului.`:
+      `This vision model writes a description, and the agent (${draft.agent}) answers from it without seeing the images. The description goes wherever the agent’s model runs.`,
+    separate:ro?'Acest model vizual răspunde în locul agentului.':'This vision model answers in place of the agent.',
+  } as const)[d.input_mode as InputMode]:undefined;
+  const described=d?.input_mode==='described';
   return <div style={{padding:'6px 8px',fontSize:'var(--n-fs-meta)'}}>
     <div style={{display:'flex',gap:6,alignItems:'center',flexWrap:'wrap'}}>
       <button type="button" className="tool-btn" disabled={disabled} onClick={draft.loadActiveImages}>{previous}</button>
@@ -301,14 +348,16 @@ export function ComposerImages({draft,disabled=false,ro=false}:{draft:ReturnType
       {!image.data&&!image.error&&<span>{ro?' Se citește…':' Reading…'}</span>}{image.error&&<span>{image.error}</span>}
     </div>)}</div>
     {(draft.enabled||draft.note)&&<div role="status">{draft.note || destinationLabel()}</div>}
+    {reaches&&<div data-input-mode={d?.input_mode}>{reaches}</div>}
     {draft.xaiUnsupported&&<div role="status" style={{color:'var(--amber)'}}>{ro?'xAI acceptă imagini PNG sau JPEG. Elimină imaginile GIF și WebP înainte de trimitere.':'xAI accepts PNG or JPEG images. Remove GIF/WebP images before sending.'}</div>}
     {d?.configured&&d.warning&&<div style={{color:'var(--amber)'}}>{d.warning}</div>}
-    {d?.configured&&d.backend==='openai-responses'&&d.data_policy_note&&<div>{d.data_policy_note}</div>}
+    {d?.configured&&(d.backend==='openai-responses'||d.backend==='nous')&&d.data_policy_note&&<div>{d.data_policy_note}</div>}
     {d?.configured&&d.retry_notice&&<div role="status" style={{color:'var(--amber)'}}>{d.retry_notice}</div>}
     {draft.enabled&&<button type="button" className="tool-btn" onClick={draft.refresh}>{ro?'Verifică din nou destinația imaginii':'Refresh vision destination'}</button>}
     {d?.configured&&d.local!==true&&<label style={{display:'block'}}>
       <input type="checkbox" checked={draft.ack===d.binding} onChange={event=>draft.acknowledge(event.target.checked)}/>
-      {ro?`Trimit imaginile și contextul conversației către ${d.destination}. Contextul poate include mesaje anterioare, informații despre agent și un punct de restaurare. Sunt de acord ca aceste date să părăsească dispozitivul.`:
+      {described?(ro?`Trimit imaginile și această întrebare către ${d.destination}. Sunt de acord ca ele să părăsească dispozitivul.`:
+        `Send these images and this question to ${d.destination}. I acknowledge they leave this host.`):ro?`Trimit imaginile și contextul conversației către ${d.destination}. Contextul poate include mesaje anterioare, informații despre agent și un punct de restaurare. Sunt de acord ca aceste date să părăsească dispozitivul.`:
         `Send these images and the assembled conversation prompt to ${d.destination}. The prompt may include earlier messages, agent context and a checkpoint. I acknowledge they leave this host.`}
     </label>}
     {d?.configured&&d.selection_requirements?.map(requirement=><label key={requirement.needs} style={{display:'block'}}>
@@ -321,7 +370,11 @@ export function ComposerImages({draft,disabled=false,ro=false}:{draft:ReturnType
       {savedTurn
         ? (ro?'Întrebarea și răspunsul se salvează în conversație. Imaginea este păstrată local peste reporniri timp de cel mult 7 zile sau până când o ștergi.':
           'The question and answer are saved in this conversation. Retained locally across restarts for up to 7 days or until you delete it.')
+        : described ? (ro?'Imaginile și descrierea nu se păstrează. Întrebarea și răspunsul agentului se salvează în conversație.':
+          'The images and the description are not kept. The question and the agent’s answer are saved in this conversation.')
         : (ro?'Imaginile sunt temporare și nu intră în memoria agentului.':'Images are temporary and are not added to agent memory.')}
+      {ro?' Dacă serverul modelului refuză imaginile din cauza mărimii, primește o singură dată copii mai mici.':
+        ' If the model’s server refuses the images for their size, it is sent smaller copies, once.'}
     </div>}
   </div>;
 }

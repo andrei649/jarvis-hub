@@ -130,12 +130,12 @@ class JarvisOSApp {
     }
   }
 
-  _renderFilterReasons(counts = {}) {
+  _renderFilterReasons(counts = {}, unread = []) {
     const list = document.getElementById("vault-filter-reasons");
     if (!list) return;
     const reasons = [
-      ["privacy", "Privacy setting", "These notes have a privacy setting other than public. Galaxy keeps them out of the graph."],
-      ["format", "Unreadable format", "Galaxy could not verify the note header or read the file as UTF-8."],
+      ["privacy", "Privacy setting", "These notes have a privacy setting other than public, or one that Galaxy could not read. Galaxy keeps them out of the graph and does not name them."],
+      ["format", "Unreadable format", "Galaxy could not read the header between the --- lines with certainty, or the file is not UTF-8. Put quotes around the value that it cannot read."],
       ["local", "Local notes", "Files ending in .local.md stay outside the graph."],
       ["size", "File size", "Galaxy reads notes smaller than 350,000 bytes."],
       ["offline", "Offline files", "Make these files available on this device. Galaxy checks again automatically."],
@@ -149,6 +149,17 @@ class JarvisOSApp {
       const detail = document.createElement("dd");
       term.textContent = `${label} · ${count}`;
       detail.textContent = help;
+      const named = (Array.isArray(unread) ? unread : []).filter((note) => note?.reason === key && typeof note.path === "string");
+      if (named.length) {
+        const files = document.createElement("ul");
+        for (const note of named) {
+          const file = document.createElement("li");
+          file.textContent = note.path;
+          files.append(file);
+        }
+        if (count > named.length) files.append(Object.assign(document.createElement("li"), { textContent: `and ${count - named.length} more` }));
+        detail.append(files);
+      }
       rows.push(term, detail);
     }
     list.replaceChildren(...rows);
@@ -417,7 +428,7 @@ class JarvisOSApp {
         const coverage = document.getElementById("vault-coverage");
         const coverageNote = document.getElementById("vault-coverage-note");
         coverage.hidden = coverageNote.hidden = !(st.vaultAvailable && st.indexReady);
-        this._renderFilterReasons(coverage.hidden ? {} : st.filterReasons);
+        this._renderFilterReasons(coverage.hidden ? {} : st.filterReasons, st.unreadNotes);
         if (st.vaultAvailable) coverage.textContent = `Markdown notes · ${st.indexedNotes} indexed · ${Number.isInteger(st.filteredNotes) ? st.filteredNotes : "—"} filtered`;
         if (st.vaultAvailable && st.indexReady) document.getElementById("mobile-galaxy-summary").textContent = `Notes indexed · ${st.indexedNotes}`;
         if (!st.vaultAvailable || st.vaultMode === "demo_550") {
@@ -454,6 +465,7 @@ class JarvisOSApp {
       document.getElementById("cfg-openrouter-url").value = st.openrouterUrl || "";
       document.getElementById("cfg-openrouter-model").value = st.openrouterModel || "";
       document.getElementById("cfg-elevenlabs-voice").value = st.elevenlabsVoiceId || "";
+      document.getElementById("cfg-elevenlabs-consent").checked = st.elevenlabsVoiceConsent === true;
 
       // Claude Subscription Badge
       const cSub = st.claudeSubscription || {};
@@ -1255,6 +1267,11 @@ class JarvisOSApp {
       this.refreshAIStatus(true);
     });
 
+    // A consent is for one voice: another voice ID starts without one.
+    document.getElementById("cfg-elevenlabs-voice").addEventListener("input", () => {
+      document.getElementById("cfg-elevenlabs-consent").checked = false;
+    });
+
     // Save AI Connections
     const saveAllSettings = async (statusElId) => {
       const payload = {
@@ -1273,6 +1290,7 @@ class JarvisOSApp {
         openrouterKey: document.getElementById("cfg-openrouter-key").value,
         elevenlabsKey: document.getElementById("cfg-elevenlabs").value,
         elevenlabsVoiceId: document.getElementById("cfg-elevenlabs-voice").value,
+        elevenlabsVoiceConsent: document.getElementById("cfg-elevenlabs-consent").checked,
       };
       // On the hub, providers, keys and paths are the hub's own: only re-index.
       let data = { activeEngine: "nerva hub" };
@@ -1325,12 +1343,17 @@ class JarvisOSApp {
         data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || "The hub could not confirm the save.");
       } catch (err) {
-        msgEl.textContent = `Check the vault before retrying. ${err.message || "Could not confirm the save."}`;
+        msgEl.textContent = data?.reason ? data.error :        // refused before anything was written
+          `Check the vault before retrying. ${err.message || "Could not confirm the save."}`;
         return;
       } finally {
         saveButton.disabled = false;
       }
-      if (data.ok) {
+      if (data.pending) {
+        titleInput.value = "";
+        bodyInput.value = "";
+        msgEl.textContent = "Not saved yet: it waits for your approval in the hub, under Memory → Long-Term Memory.";
+      } else if (data.ok) {
         titleInput.value = "";
         bodyInput.value = "";
         msgEl.textContent = `Saved to ${data.path}!`;

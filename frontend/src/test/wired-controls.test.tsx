@@ -33,6 +33,19 @@ describe('BuildMode — skill install is live', () => {
       expect(JSON.parse(call![1].body)).toHaveProperty('name');
     });
   });
+
+  it.each([
+    [200, { ok: true, quarantined: true }, 'held for review'],
+    [403, { error: 'refused', reason: 'scan_dangerous' }, 'refused by the package check'],
+    [404, { error: 'skill not found' }, 'not in registry'],
+  ])('an answer of %s says what happened instead of INSTALLED', async (status, body, said) => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: status < 400, status, json: async () => body }) as any;
+    render(<BuildMode t={t} />);
+    const before = screen.queryAllByText('INSTALLED').length;
+    fireEvent.click(screen.getAllByText('INSTALL').filter((b) => !(b as HTMLButtonElement).disabled)[0]);
+    expect(await screen.findByText(said)).toBeTruthy();
+    expect(screen.queryAllByText('INSTALLED').length).toBe(before);
+  });
 });
 
 describe('AutonomyMode — global AUTO/ASK/OFF is live', () => {

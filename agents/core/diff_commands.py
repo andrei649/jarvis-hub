@@ -8,6 +8,7 @@ import shlex
 
 from . import review_command, worktrees
 from .channels.outbound_safety import sanitize_text
+from .commands import note_outside_words
 from .diff_paths import validate_paths
 
 CAPTURE_BYTES = 192_000
@@ -89,6 +90,7 @@ def _fenced(text: str) -> str:
 
 
 def _display(text: str) -> str:
+    note_outside_words()               # H443: what is in the project's files
     lines = text.splitlines()
     clipped = "\n".join(lines[:DISPLAY_LINES])
     truncated = len(lines) > DISPLAY_LINES or len(clipped) > DISPLAY_CHARS
@@ -127,6 +129,8 @@ def _untracked(top, pathspecs: tuple[str, ...] = ()) -> str:
 
 def _read_diff(orch, mode: str, stat_only: bool, paths: tuple[str, ...] = ()) -> str:
     """All filesystem and Git reads run on the worker, with fixed output messages."""
+    if gone := worktrees.gone_tree(getattr(orch, "session_id", None) or "default"):
+        return gone
     if mode == "session":
         return _read_session_diff(orch, stat_only, paths)
     root = review_command.project_root(orch)

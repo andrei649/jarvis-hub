@@ -89,6 +89,9 @@ export interface AdminDepartment extends Department {
 export interface SessionInfo {
   enabled: true;
   setup_required: boolean;
+  /** Whether this browser may sign in from where it is; `reason` says why not. */
+  sign_in_available: boolean;
+  reason?: 'https_required' | 'origin_mismatch';
   sso_available: boolean;
   authenticated: boolean;
   user?: WorkspaceUser;
@@ -384,6 +387,8 @@ export interface WorkspaceDocument {
   department_name?: string | null;
   /** A request to publish it company-wide is waiting for an admin. */
   publish_pending?: boolean;
+  /** OCR read its text, in whole or in part: figures may be misread. */
+  ocr?: boolean;
 }
 
 export interface DocumentDetail extends WorkspaceDocument { preview: string }
@@ -403,6 +408,8 @@ export interface DocumentCitation {
       or moved since). Absent on the live `sources` event, whose passages were just retrieved
       in the reader's own scope. */
   can_open?: boolean;
+  /** The document was read by OCR (null on the live `sources` event while that is not known). */
+  ocr?: boolean | null;
 }
 
 export interface ReportCitation {

@@ -105,6 +105,7 @@ def _conflict(own_action=None) -> str | None:
                     or own_action.get("status") != "running"):
                 return "action_changed"
             if any(record.get("status") == "running" and record is not own_action
+                   and not record.get("adopted")   # only reports how the last restart went
                    for record in hub_update._ACTIONS.values()):
                 return "action_running"
         return None
@@ -146,7 +147,7 @@ async def request_restart(orch, *, principal, source) -> dict:
         worker, queue = _bound(orch)
         if worker is None:
             return {"refused": "signed_queue_required"}
-        conflict = _conflict()
+        conflict = _conflict() or _stopped(orch, worker)
         if conflict:
             return {"refused": conflict}
         requester = {"provider_key": source.provider_id, "bot_id": source.bot_id,
@@ -178,6 +179,15 @@ async def request_restart(orch, *, principal, source) -> dict:
         return {"refused": "restart_intake_unavailable"}
 
 
+def _stopped(orch, worker) -> str | None:
+    """The stop that holds this restart, read as the restart from the HUD reads it (H084).
+
+    The worker's own check covers the kill switch only: the emergency stop pauses the loop
+    that ticks it, so one engaged after the tick began is read here."""
+    switch = getattr(orch, "kill_switch", None)
+    return hub_update.restart_halt(switch if switch is not None else getattr(worker, "_kill_switch", None))
+
+
 def _kernel_current(orch, task, *, worker, queue, policy, check) -> bool:
     from .kernel import Action, Verdict, kernel_enabled
 
@@ -188,6 +198,7 @@ def _kernel_current(orch, task, *, worker, queue, policy, check) -> bool:
                     and queue.mediation_mode == "enforce" and not worker._halted()
                     and not worker._halted("owner")
                     and not (task.mediation_scope and worker._halted(task.mediation_scope))
+                    and _stopped(orch, worker) is None
                     and check() is True)
         except Exception:
             return False
@@ -265,8 +276,10 @@ async def after_completion(orch, task_id: int, intent_digest: str) -> dict:
         token = runtime.close_admission()
         if token is None:
             return {"status": "refused"}
+        hub_update._log(record, "restart approved in chat; work in progress finishes first")
         if not await runtime.wait_idle(token, DRAIN_SECONDS, orch.restart_work_pending):
             return {"status": "refused"}
+        hub_update.carry_over(record)   # before the last authority check: nothing slow after it
         if not _kernel_current(orch, task, worker=worker, queue=queue, policy=policy, check=current):
             return {"status": "refused"}
         # No await between this last authority check and the stopper. The signed
@@ -293,6 +306,8 @@ async def after_completion(orch, task_id: int, intent_digest: str) -> dict:
         if token is not None and not stopping_or_unknown:
             runtime.reopen(token)
         if record is not None and not stopping_or_unknown:
+            hub_update._log(record, "not restarted: work in progress did not finish in time, or the restart "
+                                    "is no longer allowed")
             hub_update._finish(record, "failed", {"status": outcome})
         # A requested stop keeps both admission and the local sibling-action
         # reservation closed until this process exits. It is not complete yet.
@@ -309,6 +324,21 @@ async def after_boot(orch) -> None:
         if queue is None or getattr(orch, "autonomy_queue", None) is not queue:
             return
         queue.recover_restart_attempts(BOOT_ID)
+        try:
+            from .channel_reply import recover_interrupted, reply_mirror
+
+            loop, mirror = asyncio.get_running_loop(), reply_mirror(orch)
+            await asyncio.to_thread(
+                recover_interrupted, queue, getattr(orch, "channel_inbox", None),
+                lambda *sent: loop.call_soon_threadsafe(mirror, *sent))   # a copy starts on the loop
+        except Exception:   # the owner's restart notice does not depend on it
+            logger.warning("interrupted channel replies not recovered", exc_info=True)
+        try:
+            from .browser_attached import settle_interrupted
+
+            await asyncio.to_thread(settle_interrupted, queue)
+        except Exception:   # nor on this
+            logger.warning("interrupted browser plans not settled", exc_info=True)
         from .restart_notice import notify_completed_restart
 
         await notify_completed_restart(orch, boot_id=BOOT_ID)

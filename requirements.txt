@@ -43,7 +43,7 @@ tzdata>=2026.6
 # Voice (optional — install manually or use requirements-beta.txt)
 # openwakeword
 # faster-whisper
-# kokoro-onnx
+# kokoro-onnx  (its model and voices files are a separate download: docs/VOICE.md)
 
 # Memory (optional — install manually or use requirements-beta.txt)
 # numpy>=1.26

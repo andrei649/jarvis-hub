@@ -53,6 +53,17 @@ describe('MediaDirectorPanel (H29)', () => {
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/api/media/session'))).toBe(true);
   });
 
+  it('says "private content" where the hub does not tell this reader what plays', async () => {
+    const row = (device_id, privacy, value) => ({ device_id, privacy, mode: 'play', state: 'playing', content: { type: 'local', value } });
+    mockRoutes({
+      '/api/media/devices': { enabled: true, devices: [] },
+      '/api/media/session': { enabled: true, sessions: [row('attic', 'private', ''), row('desk', 'private', '/films/mine.mp4')] },
+    });
+    render(<MediaDirectorPanel />);
+    await waitFor(() => expect(screen.getByText('playing · private content')).toBeTruthy());
+    expect(screen.getByText('playing · local:/films/mine.mp4')).toBeTruthy();      // the owner reads it
+  });
+
   it('shows the default-off state and exposes no actuation control while disabled', async () => {
     mockRoutes({
       '/api/media/devices': { enabled: false, hint: 'set JARVIS_MEDIA_DIRECTOR=1' },
@@ -135,6 +146,24 @@ describe('MediaDirectorPanel (H29)', () => {
     await waitFor(() => expect(screen.getByText(/queued for approval/i)).toBeTruthy());
     expect(screen.getByText(/approval_required/)).toBeTruthy();
     expect(screen.queryByText(/verified success/i)).toBeNull();
+  });
+
+  it('names the card to approve and links to the page that decides it', async () => {
+    mockRoutes({
+      '/api/media/devices': {
+        enabled: true,
+        devices: [{ id: 'desk', name: 'Desk player', kind: 'local', supports: ['play'] }],
+      },
+      '/api/media/session': { enabled: true, sessions: [{ device_id: 'desk', content: { type: 'local', value: '/m/a.mp4' }, state: 'playing' }] },
+      '/api/media/restore/desk': { enabled: true, status: 'queued', reason: 'ask', output: null, task_id: 41 },
+    });
+    render(<MediaDirectorPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'restore desk' }));
+
+    const link = await screen.findByRole('link', { name: 'decision #41' });
+    expect(link.getAttribute('href')).toBe('/v2/console/decision-inbox?card=41');
+    expect(screen.getByText(/it runs after you approve/i)).toBeTruthy();
+    expect(screen.queryByText(/success/i)).toBeNull();
   });
 
   it('renders a kernel refusal as denied without implying device actuation', async () => {

@@ -312,7 +312,7 @@ async def test_the_sessions_command_leaves_imported_chats_out_for_a_guest(cp, us
                              )["session_id"] for i in range(6)]         # newer than the native chat, a full window
     orch = SimpleNamespace(checkpoints=cp)
     guest = await build_default_registry().dispatch("/sessions", orch=orch,
-                                                    principal=Principal(channel="telegram", admin=False))
+                                                    principal=Principal(channel="web", admin=False))
     assert "native" in guest.reply and not any(sid in guest.reply for sid in imported)
     owner = await build_default_registry().dispatch("/sessions", orch=orch,
                                                     principal=Principal(channel="cli", admin=True))

@@ -4,12 +4,17 @@
 export const VIEW = { w: 640, h: 380 } as const;
 export const ZOOM = { min: 0.2, max: 5 } as const;
 
-export type NodeKind = 'memory' | 'skill';
+/* memory = a knowledge-graph entity, note = one fact it keeps, skill = an installed skill */
+export type NodeKind = 'memory' | 'note' | 'skill';
 export type GNode = {
   id: string; kind: NodeKind; label: string; type: string;
   ts: number | null;          // seconds since epoch the store first saw it (live maps)
   rel: number | null;         // 0..4095 position on an imported map's own time span
   state: 'active' | 'disabled'; essential?: boolean;
+  seq?: number;               // its place in the hub's oldest-first order
+  /* H445 — a learned entry: the exact id its edit and delete take, its store and its text. */
+  entryId?: string; store?: 'memory' | 'user' | 'facts' | 'skill'; text?: string; cut?: boolean;
+  learned?: boolean; learnedTs?: number | null; pinned?: boolean; pending?: boolean;
 };
 export type GEdge = { id: string; from: string; to: string; label: string; fact: boolean };
 export type Camera = { x: number; y: number; k: number };
@@ -19,16 +24,18 @@ const RING_FIRST = 62;
 const RING_STEP = 50;
 const ringCapacity = (ring: number) => 6 + 6 * ring;
 
-/** Rings from the core outwards: oldest first (nodes with no known time last), skills
- *  in their own outer rings grouped by category. With a focus, that node sits in the
+/** Rings from the core outwards: entities, learned facts and learned skills together, oldest
+ *  first (nodes with no known time last); skills with no date, which it did not learn, in
+ *  their own outer rings grouped by category. With a focus, that node sits in the
  *  centre and its neighbours take the first ring. */
 export function layout(nodes: GNode[], edges: GEdge[], focusId: string | null): Map<string, Point> {
   const out = new Map<string, Point>();
   const byLabel = (a: GNode, b: GNode) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id);
   const age = (a: GNode, b: GNode) => (a.ts === null && a.rel === null ? 1 : 0) - (b.ts === null && b.rel === null ? 1 : 0)
-    || (a.ts ?? a.rel ?? 0) - (b.ts ?? b.rel ?? 0) || byLabel(a, b);
-  const memory = nodes.filter(n => n.kind === 'memory').sort(age);
-  const skills = nodes.filter(n => n.kind === 'skill').sort((a, b) => a.type.localeCompare(b.type) || byLabel(a, b));
+    || (a.ts ?? a.rel ?? 0) - (b.ts ?? b.rel ?? 0) || (a.ts === null ? 0 : (a.seq ?? 0) - (b.seq ?? 0)) || byLabel(a, b);
+  const outer = (n: GNode) => n.kind === 'skill' && n.ts === null && n.rel === null;
+  const memory = nodes.filter(n => !outer(n)).sort(age);
+  const skills = nodes.filter(outer).sort((a, b) => a.type.localeCompare(b.type) || byLabel(a, b));
   let ring = 0;
   const place = (group: GNode[]) => {
     let i = 0;

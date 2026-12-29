@@ -34,7 +34,7 @@ async def test_keyed_send_withholds_when_ledger_is_unavailable(monkeypatch, repl
     monkeypatch.setattr(delivery_ledger, "store", lambda: None)
     send = manager.send_channel_reply if reply else manager.send
 
-    assert await send("telegram", "notice", chat_id=7, delivery_key="restart:123:notice") is False
+    assert bool(await send("telegram", "notice", chat_id=7, delivery_key="restart:123:notice")) is False
     assert adapter.sent == []
 
 
@@ -43,7 +43,7 @@ async def test_unkeyed_send_remains_best_effort_without_ledger(monkeypatch):
     manager, adapter = _manager()
     monkeypatch.setattr(delivery_ledger, "store", lambda: None)
 
-    assert await manager.send("telegram", "notice", chat_id=7) is True
+    assert bool(await manager.send("telegram", "notice", chat_id=7)) is True
     assert adapter.sent == [("notice", {"chat_id": 7})]
 
 
@@ -57,9 +57,9 @@ async def test_keyed_open_failure_withholds_but_unkeyed_send_survives(monkeypatc
     manager, adapter = _manager()
     monkeypatch.setattr(delivery_ledger, "store", lambda: _BrokenOpen())
 
-    assert await manager.send("telegram", "one", chat_id=7, delivery_key="notice:1") is False
+    assert bool(await manager.send("telegram", "one", chat_id=7, delivery_key="notice:1")) is False
     assert adapter.sent == []
-    assert await manager.send("telegram", "two", chat_id=7) is True
+    assert bool(await manager.send("telegram", "two", chat_id=7)) is True
     assert adapter.sent == [("two", {"chat_id": 7})]
 
 
@@ -96,7 +96,7 @@ async def test_keyed_failed_attempt_transition_withholds_before_transport(monkey
     claim = _Claim(checked=False)
     monkeypatch.setattr(delivery_ledger, "store", lambda: _ClaimStore(claim))
 
-    assert await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1") is False
+    assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1")) is False
     assert claim.attempts == 1
     assert adapter.sent == []
 
@@ -119,7 +119,7 @@ async def test_supplied_invalid_key_never_becomes_an_unkeyed_send(monkeypatch, b
     opened = []
     monkeypatch.setattr(delivery_ledger, "store", lambda: opened.append(True))
 
-    assert await manager.send("telegram", "notice", chat_id=7, delivery_key=bad_key) is False
+    assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key=bad_key)) is False
     assert opened == []
     assert adapter.sent == []
 
@@ -130,7 +130,7 @@ async def test_silent_send_does_not_accept_invalid_supplied_key(monkeypatch):
     opened = []
     monkeypatch.setattr(delivery_ledger, "store", lambda: opened.append(True))
 
-    assert await manager.send("telegram", "SILENT", chat_id=7, delivery_key="bad\nkey") is False
+    assert bool(await manager.send("telegram", "SILENT", chat_id=7, delivery_key="bad\nkey")) is False
     assert opened == []
     assert adapter.sent == []
 
@@ -143,7 +143,7 @@ async def test_keyed_duplicate_already_sent_is_truthful_without_transport(monkey
     claim.already_sent = True
     monkeypatch.setattr(delivery_ledger, "store", lambda: _ClaimStore(claim))
 
-    assert await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1") is True
+    assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1")) is True
     assert claim.attempts == 0
     assert adapter.sent == []
 
@@ -153,7 +153,7 @@ async def test_keyed_missing_claim_withholds(monkeypatch):
     manager, adapter = _manager()
     monkeypatch.setattr(delivery_ledger, "store", lambda: _ClaimStore(None))
 
-    assert await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1") is False
+    assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1")) is False
     assert adapter.sent == []
 
 
@@ -164,10 +164,10 @@ async def test_real_keyed_failed_retry_then_duplicate_sent(tmp_path, monkeypatch
     monkeypatch.setattr(delivery_ledger, "store", lambda: store)
     try:
         adapter.success = False
-        assert await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1") is False
+        assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1")) is False
         adapter.success = True
-        assert await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1") is True
-        assert await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1") is True
+        assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1")) is True
+        assert bool(await manager.send("telegram", "notice", chat_id=7, delivery_key="notice:1")) is True
         assert len(adapter.sent) == 2
         counts = store.stats()["by_state"]
         assert (counts["failed"], counts["sent"], counts["skipped"]) == (1, 1, 1)

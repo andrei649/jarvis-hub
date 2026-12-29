@@ -57,8 +57,7 @@ def redact_sensitive_text(text, *, force=False):
 
 
 def load_config():
-    require_context()
-    return {"kanban": {"auto_subscribe_on_create": False}}
+    return {"kanban": {"auto_subscribe_on_create": require_context().notify is not None}}
 
 
 def cfg_get(config, *keys, default=None):

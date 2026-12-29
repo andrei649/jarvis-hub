@@ -115,7 +115,8 @@ export function MissionCheckpointStrip({ lang }: MissionCheckpointStripProps) {
                 return (
                   <li key={cpId} className="n-ws-strip__cprow">
                     <code>{cpId.slice(0, 18)}</code>
-                    <span>{cp.summary || cp.path || cp.kind || ''}</span>
+                    <span>{cp.summary || cp.path || cp.root || cp.kind || ''}</span>
+                    {cp.branch && <span className="n-tag">{String(cp.branch)}</span>}
                     <button
                       type="button"
                       className="n-btn"

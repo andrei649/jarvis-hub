@@ -103,7 +103,11 @@ def test_invalid_workdir_and_revoked_roots_do_not_write_metadata(board_projects,
     assert client.patch('/api/kanban/boards/safe', json={'default_workdir': str(folder)}).status_code == 200
     before = path.read_bytes()
     monkeypatch.setenv('JARVIS_FILE_ROOTS', str(outside))
-    assert client.get('/api/kanban/boards').status_code == 403
+    # The list stays, and offers no folder that was taken away; a card there and a change of the board are refused.
+    boards = {row['slug']: row for row in client.get('/api/kanban/boards').json()['boards']}
+    assert boards['safe']['default_workspace_kind'] is None and boards['default']['default_workspace_kind'] == 'scratch'
+    card = client.post('/api/kanban/tasks', params={'board': 'safe'}, json={'title': 'x', 'workspace_kind': 'dir'})
+    assert card.status_code in (400, 403), card.text
     assert client.patch('/api/kanban/boards/safe', json={'name': 'Revoked'}).status_code == 403
     assert path.read_bytes() == before
 

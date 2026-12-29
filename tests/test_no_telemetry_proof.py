@@ -17,9 +17,14 @@ because it manufactures false assurance.
 
 **What this proves (measured):** during a default, unconfigured install's boot, an
 **authenticated** `/chat` turn, a status read and shutdown, this process attempts **zero**
-non-loopback socket egress — across TCP connect, connected and unconnected UDP, and raw
-sends — and starts no child process matching the network-tool denylist (which is refused
+non-loopback socket egress — across name lookups, TCP connect, connected and unconnected UDP,
+and raw sends — but for one public file, and starts no child process matching the network-tool denylist (which is refused
 *before* it executes, so the gate can never itself cause egress).
+
+**The one public file.** While the hub has no list of word parts to count tokens with
+(`agents/core/llm/tokenizer.py`), each start asks `VOCABULARY_HOST` for it, with a plain GET that
+carries nothing of the owner's. `docs/PRIVACY.md` names it. The first start is measured without a
+copy, so this is the only host seen; with `NERVA_STRICT_LOCAL=1` nothing is asked for at all.
 
 **What this does NOT prove (stated, not implied):**
 
@@ -75,6 +80,9 @@ TELEMETRY_HOSTS = (
 # the socket layer of *this* process, so it is bounded by spawn inspection instead.
 NETWORK_BINARIES = ("curl", "wget", "nc", "ncat", "netcat", "telnet", "ssh", "scp", "rsync")
 
+# Where the one public file comes from (docs/PRIVACY.md, "One public file").
+VOCABULARY_HOST = "openaipublic.blob.core.windows.net"
+
 _LOOPBACK_NAMES = {"localhost", "ip6-localhost", "localhost.localdomain"}
 
 # Operations that must be instrumented on EVERY platform for a pass to mean anything.
@@ -82,7 +90,7 @@ _LOOPBACK_NAMES = {"localhost", "ip6-localhost", "localhost.localdomain"}
 # through `sendto`, which is required here. Without this floor the recorder could patch
 # nothing on some future platform and still report a clean run.
 MUST_INSTRUMENT = (
-    "connect", "connect_ex", "sendto", "send", "sendall",
+    "getaddrinfo", "connect", "connect_ex", "sendto", "send", "sendall",
     "subprocess.Popen", "os.system", "os.popen",
 )
 
@@ -217,6 +225,17 @@ def recording_egress(monkeypatch):
         _guard_spawn(str(command), "os.popen")
         return real_os_popen(command, *args, **kwargs)
 
+    real_lookup = socket.getaddrinfo
+
+    def _getaddrinfo(host, *args, **kwargs):
+        """A computer without a network stops here: without this, an attempt by name is invisible there."""
+        if rec.note("getaddrinfo", (host,)):
+            raise socket.gaierror("blocked by the no-telemetry proof")
+        return real_lookup(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _getaddrinfo)
+    rec.instrumented.append("getaddrinfo")
+
     replacements = {
         "connect": _connect, "connect_ex": _connect_ex, "sendto": _sendto,
         "sendmsg": _sendmsg, "send": _send, "sendall": _sendall,
@@ -282,12 +301,47 @@ def offline_endpoint(monkeypatch):
         yield
 
 
-def test_offline_install_attempts_no_outbound_egress(monkeypatch, offline_endpoint):
+@pytest.fixture
+def no_vocabulary(monkeypatch, tmp_path):
+    """A first start: no list of word parts is on this computer, and no proxy hides who is asked."""
+    from agents.core.llm import tokenizer
+
+    monkeypatch.setattr(tokenizer, "_ENCODING", tokenizer._UNREAD)
+    monkeypatch.setattr(tokenizer, "VOCABULARY_FILE", "not-here.tiktoken")
+    monkeypatch.setattr(tokenizer.tempfile, "gettempdir", lambda: str(tmp_path))
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(name, "")
+
+
+def test_a_first_start_asks_for_the_one_public_file_and_for_nothing_else(monkeypatch, offline_endpoint, no_vocabulary):
+    pytest.importorskip("tiktoken")                 # without the library nothing is fetched
+    _check_default_install(monkeypatch, allowed=(VOCABULARY_HOST,))
+
+
+def test_the_privacy_page_names_the_one_public_file_and_the_way_without_it():
+    import inspect
+
+    from agents.core.llm import tokenizer
+
+    page = " ".join((repo_root / "docs" / "PRIVACY.md").read_text(encoding="utf-8").split())
+    said = page[page.index("## One public file"):page.index("## What's stored, and where")]
+    for fact in (VOCABULARY_HOST, "cl100k_base.tiktoken", tokenizer.VOCABULARY_FILE, "NERVA_STRICT_LOCAL=1", "each start"):
+        assert fact in said
+    assert "cl100k_base" in inspect.getsource(tokenizer.load_encoding)
+
+
+def test_offline_install_attempts_no_outbound_egress(monkeypatch, offline_endpoint, no_vocabulary):
+    """No model server, no list of word parts, and everything has to stay here: nothing is asked for."""
+    monkeypatch.setenv("JARVIS_STRICT_LOCAL", "1")
     _check_default_install(monkeypatch)
 
 
-def test_a_default_install_attempts_no_outbound_egress(monkeypatch, offline_endpoint):
-    """Complete a real local HTTP turn within the CI deadline, independent of host inference."""
+def test_a_default_install_attempts_no_outbound_egress(monkeypatch, offline_endpoint, no_vocabulary):
+    """Complete a real local HTTP turn within the CI deadline, independent of host inference. It is a
+    start after the first one: the list of word parts was read, or was not to be had."""
+    from agents.core.llm import tokenizer
+
+    monkeypatch.setattr(tokenizer, "_ENCODING", None)
     model = "privacy-fixture:latest"
     reply = "Local privacy check complete."
 
@@ -334,7 +388,7 @@ def test_live_ollama_attempts_no_outbound_egress(monkeypatch, reasoning):
     assert any(call["provider"] == "ollama" for call in result.get("model_calls", []))
 
 
-def _check_default_install(monkeypatch, *, reasoning=None):
+def _check_default_install(monkeypatch, *, reasoning=None, allowed=()):
     """Count attempts across startup, authenticated request handling and shutdown."""
     from fastapi.testclient import TestClient
 
@@ -355,7 +409,9 @@ def _check_default_install(monkeypatch, *, reasoning=None):
         # exiting runs shutdown — a flush-on-exit beacon lands here
 
     network_spawns = [cmd for cmd in rec.subprocesses if _network_capable(cmd)]
-    assert not rec.attempts, (
+    if allowed:
+        assert rec.hosts == sorted(allowed), f"asked {rec.hosts}, and only {sorted(allowed)} is disclosed"
+    assert not [host for host in rec.hosts if host not in allowed], (
         "A default install attempted non-loopback egress during boot / a chat turn / "
         "shutdown, contradicting docs/PRIVACY.md ('zero outbound telemetry'). Either the "
         "call is owner-opt-in (gate it behind explicit config and disclose it) or "

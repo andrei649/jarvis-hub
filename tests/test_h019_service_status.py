@@ -81,7 +81,8 @@ def _probe(ident, *, platform="linux", env=None, present=(), unreadable=(), answ
 def test_a_hub_systemd_runs_reports_its_unit_running_and_managing():
     row, calls = _probe(_ident("systemd", confirmed=True))
     assert row == {"manager": "systemd", "confirmed": True, "unit": "jarvis-hub.service",
-                   "installed": True, "active": True, "managing": True, "state": "managed"}
+                   "installed": True, "active": True, "managing": True, "state": "managed",
+                   "other_units": []}
     assert calls == [], "a hub the manager runs asks it nothing"
 
 
@@ -121,8 +122,8 @@ def test_not_installed_unsupported_and_unknown_are_honest():
     assert no_systemd["state"] == "unsupported" and no_systemd["installed"] is None
     assert no_systemd["unit"] is None
 
-    mac, _ = _probe(_ident(), platform="darwin")
-    assert mac["state"] == "unsupported"
+    other, _ = _probe(_ident(), platform="freebsd14")
+    assert other["state"] == "unsupported"
 
     unreadable, _ = _probe(_ident(), present={service_status.SD_BOOTED},
                            unreadable={"/etc/systemd/system/jarvis-hub.service"})
@@ -130,7 +131,7 @@ def test_not_installed_unsupported_and_unknown_are_honest():
 
     failed, _ = _probe(_ident(detected=False))
     assert failed == {"manager": "unknown", "confirmed": False, "unit": None, "installed": None,
-                      "active": None, "managing": None, "state": "unknown"}
+                      "active": None, "managing": None, "state": "unknown", "other_units": []}
 
 
 def test_launchd_names_its_job_label():
@@ -142,6 +143,34 @@ def test_launchd_names_its_job_label():
     assert bad["unit"] is None
 
 
+def test_the_launch_agent_is_found_and_asked_whether_it_runs():
+    """H016: `nerva service install` writes one on macOS."""
+    absent, calls = _probe(_ident(), platform="darwin")
+    assert (absent["state"], absent["unit"], calls) == ("not_installed", "ai.nerva.hub", [])
+    plist = "/home/u/Library/LaunchAgents/ai.nerva.hub.plist"
+    for answer, state, active in (("", "installed_stopped", False), (None, "installed_not_managing", None),
+                                  ("x = {\n\tstate = not running\n}", "installed_stopped", False),
+                                  ("x = {\n\tstate = running\n}", "installed_not_managing", True)):
+        row, calls = _probe(_ident(), platform="darwin", present={plist}, answer=answer)
+        assert (row["state"], row["active"]) == (state, active)
+        assert len(calls) == 1 and calls[0][:2] == ["/bin/launchctl", "print"] and calls[0][2].endswith("/ai.nerva.hub")
+
+
+def test_the_windows_task_is_found_where_there_is_no_service():
+    """H016: its state is a number, whatever the language of Windows."""
+    def task(answer, **kw):
+        return _probe(_ident(), platform="win32", registry=lambda name: False, answer=answer, **kw)
+
+    row, calls = task('"PC","\\JarvisHub","N/A","Wird ausgeführt","Nur interaktiv","27.12.2026","267009","PC\\me"\n')
+    assert (row["state"], row["unit"], row["active"]) == ("installed_not_managing", "JarvisHub", True)
+    assert calls == [["C:\\Windows\\System32\\schtasks.exe", "/Query", "/TN", "JarvisHub", "/FO", "CSV", "/V", "/NH"]]
+    assert task('"PC","\\JarvisHub","N/A","Bereit","Nur interaktiv","27.12.2026","78"\n')[0]["state"] == "installed_stopped"
+    assert task("")[0]["state"] == "not_installed" and task(None)[0]["state"] == "unknown"
+    assert task("?", isfile=lambda path: False)[0]["state"] == "not_installed"
+    managed, _ = _probe(_ident(), platform="win32", env={"NERVA_SERVICE_WRAPPER": "task-scheduler"})
+    assert (managed["manager"], managed["state"]) == ("task-scheduler", "managed")
+
+
 def test_windows_nssm_marker_and_the_service_registry():
     managed, _ = _probe(_ident(), platform="win32", env={"NERVA_SERVICE_WRAPPER": "nssm"})
     assert (managed["manager"], managed["state"], managed["managing"]) == ("nssm", "managed", True)
@@ -151,10 +180,66 @@ def test_windows_nssm_marker_and_the_service_registry():
     assert (stopped["state"], stopped["unit"]) == ("installed_stopped", "JarvisHub")
     assert calls == [["C:\\Windows\\System32\\sc.exe", "query", "JarvisHub"]]
 
-    absent, _ = _probe(_ident(), platform="win32", registry=lambda name: False)
+    absent, _ = _probe(_ident(), platform="win32", registry=lambda name: False, answer="")
     assert absent["state"] == "not_installed"
     unknown, _ = _probe(_ident(), platform="win32", registry=lambda name: None)
     assert unknown["state"] == "unknown"
+
+
+# ── the current and the future service names (RB-3) ──────────────────────────
+
+ETC = "/etc/systemd/system/"
+
+
+@pytest.mark.parametrize("unit", ["jarvis-hub.service", "nerva.service"])
+def test_a_hub_under_either_unit_name_is_managed_and_found_when_it_is_stopped(unit):
+    row, _ = _probe(_ident("systemd", confirmed=True), present={ETC + unit},
+                    cgroup=f"0::/system.slice/{unit}\n")
+    assert (row["state"], row["unit"], row["other_units"]) == ("managed", unit, [])
+
+    row, calls = _probe(_ident(), present={service_status.SD_BOOTED, ETC + unit}, answer="inactive\n")
+    assert (row["state"], row["unit"], row["other_units"]) == ("installed_stopped", unit, [])
+    assert calls == [["/usr/bin/systemctl", "is-active", unit]]
+
+
+@pytest.mark.parametrize("name", ["JarvisHub", "Nerva"])
+def test_a_windows_service_under_either_name_is_managed_and_found_when_it_is_stopped(name):
+    row, _ = _probe(_ident(), platform="win32", env={"NERVA_SERVICE_WRAPPER": "nssm"},
+                    registry=lambda asked: asked == name)
+    assert (row["state"], row["other_units"]) == ("managed", []), "one registered name is the hub's own"
+    row, calls = _probe(_ident(), platform="win32", registry=lambda asked: asked == name,
+                        answer="        STATE              : 1  STOPPED\n")
+    assert (row["state"], row["unit"], row["other_units"]) == ("installed_stopped", name, [])
+    assert calls == [[SC_EXE, "query", name]]
+
+
+def test_a_managed_hub_names_the_second_service_beside_it():
+    both = {ETC + "jarvis-hub.service", "/home/u/.config/systemd/user/nerva.service"}
+    row, _ = _probe(_ident("systemd", confirmed=True), present=both)
+    assert (row["state"], row["other_units"]) == ("managed", ["nerva.service"])
+    row, _ = _probe(_ident("systemd", confirmed=True), present=both, cgroup="0::/app.slice/nerva.service\n")
+    assert row["other_units"] == ["jarvis-hub.service"]
+    row, _ = _probe(_ident(), platform="win32", env={"NERVA_SERVICE_WRAPPER": "nssm"}, registry=lambda name: True)
+    assert row["other_units"] == ["JarvisHub", "Nerva"], "nothing says which of the two runs this hub"
+
+
+def test_with_both_units_the_active_one_is_reported_and_the_other_is_named():
+    both = {service_status.SD_BOOTED, ETC + "jarvis-hub.service", ETC + "nerva.service"}
+    unit = service_status.shipped_unit(platform="linux", stat=_stat(both), isfile=lambda path: True,
+                                       run=lambda argv: "active\n" if argv[-1] == "nerva.service" else "inactive\n")
+    assert (unit["unit"], unit["active"], unit["other_units"]) == ("nerva.service", True, ["jarvis-hub.service"])
+
+
+def test_a_unit_that_is_only_another_name_of_the_same_file_is_not_a_second_service():
+    same = SimpleNamespace(st_dev=1, st_ino=7)
+
+    def stat(path):
+        if path in (service_status.SD_BOOTED, ETC + "jarvis-hub.service", ETC + "nerva.service"):
+            return same
+        raise FileNotFoundError(path)
+
+    unit = service_status.shipped_unit(platform="linux", stat=stat, isfile=lambda path: False)
+    assert (unit["installed"], unit["other_units"]) == (True, [])
 
 
 # ── the service manager's binary is never searched for ───────────────────────
@@ -323,13 +408,13 @@ async def test_a_turn_holding_two_leases_is_one_slot_and_slots_free_after():
             else:
                 await gate.wait()
 
-    assert orch.turn_slots() == {"running": 0, "per_session": 1, "cap": None}
+    assert orch.turn_slots() == {"running": 0, "per_session": 1, "cap": 12}
     first = asyncio.ensure_future(turn("base:telegram", "session-a"))
     second = asyncio.ensure_future(turn("session-b"))
     await asyncio.sleep(0.02)
     held = sorted(key for key, lock in orch._turn_leases.items() if lock.locked())
     assert held == ["base:telegram", "session-a", "session-b"]
-    assert orch.turn_slots() == {"running": 2, "per_session": 1, "cap": None}
+    assert orch.turn_slots() == {"running": 2, "per_session": 1, "cap": 12}
     gate.set()
     await asyncio.gather(first, second)
     assert orch.turn_slots()["running"] == 0
@@ -510,7 +595,7 @@ def test_status_reads_the_real_orchestrator_counters(monkeypatch):
     orch.running_channels = []
     orch.subagents = None
     slots = _status(orch, monkeypatch)["slots"]
-    assert slots["turns"] == {"running": 0, "per_session": 1, "cap": None}
+    assert slots["turns"] == {"running": 0, "per_session": 1, "cap": 12}
 
 
 HOLDER_ROWS = [
@@ -754,6 +839,40 @@ def test_status_with_no_hub_says_what_the_service_unit_is_doing(monkeypatch):
     assert "jarvis-hub.service: could not tell whether it is installed" in out
 
 
+def test_status_names_a_second_service_under_the_service_line():
+    out = _status_out(service=_service("managed", manager="systemd", unit="nerva.service",
+                                       other_units=["jarvis-hub.service", "x\x1b[2J"]))
+    assert "service:     systemd — running as nerva.service" in out and "\x1b" not in out
+    assert ("jarvis-hub.service is installed too: two hub services can start two hubs on one data folder; "
+            "remove one of them") in out
+    out = _status_out(service=_service("managed", manager="nssm", unit=None, other_units=["JarvisHub", "Nerva"]))
+    assert "JarvisHub and Nerva are both installed: two hub services" in out
+    assert "two hub services" not in _status_out(service=_service("managed", manager="systemd", other_units=[]))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="windows-lane install-ownership: systemd units are POSIX only")
+@pytest.mark.parametrize("units, line", [
+    (["jarvis-hub.service"], "service:     jarvis-hub.service is installed but stopped"),
+    (["nerva.service"], "service:     nerva.service is installed but stopped"),
+    (["nerva.service", "jarvis-hub.service"], "nerva.service is installed too: two hub services"),
+])
+def test_status_with_no_hub_reads_either_unit_from_this_machine(monkeypatch, tmp_path, units, line):
+    """The real detector behind `nerva status`: unit files on disk and a stand-in systemctl."""
+    (tmp_path / "bin").mkdir()
+    systemctl = tmp_path / "bin" / "systemctl"
+    systemctl.write_text("#!/bin/sh\necho inactive\n")
+    systemctl.chmod(0o755)
+    for unit in units:
+        (tmp_path / unit).write_text("[Service]\n")
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(service_status, "SD_BOOTED", str(tmp_path))
+    monkeypatch.setattr(service_status, "SYSTEM_UNIT_DIRS", (str(tmp_path),))
+    monkeypatch.setattr(service_status, "USER_UNIT_DIRS", ())
+    monkeypatch.setattr(service_status, "POSIX_SYSTEM_BIN_DIRS", (str(tmp_path / "bin"),))
+    code, out, _err = _cli(["status"], _Hub(down=True))
+    assert code == EXIT_NO_HUB and line in out
+
+
 def test_status_with_no_hub_stays_quiet_off_this_machine_or_in_json(monkeypatch):
     asked = []
     monkeypatch.setattr(service_status, "shipped_unit", lambda: asked.append(1) or {
@@ -828,13 +947,16 @@ ENGAGED = {"engaged": True, "state": {"engaged_at": "2026-11-01T09:00:00Z", "rea
 
 
 def test_an_engaged_estop_is_a_banner_right_under_the_header():
+    from agents.cli import owner_time
+
     lines = _status_out(estop=ENGAGED).splitlines()
+    since = owner_time.shown(ENGAGED["state"]["engaged_at"])                      # H284: the owner's clock
     assert lines[0] == "nerva 1.0.0 — http://127.0.0.1:8080"
-    assert lines[1] == ("  PAUSED — emergency stop ENGAGED since 2026-11-01T09:00:00Z — smoke; "
+    assert lines[1] == (f"  PAUSED — emergency stop ENGAGED since {since} — smoke; "
                         "`nerva estop resume` lifts it")
     assert lines[2].startswith("  backend:")
     # the e-stop line keeps its place and wording
-    assert lines[-1] == "  e-stop:      ENGAGED since 2026-11-01T09:00:00Z — smoke"
+    assert lines[-1] == f"  e-stop:      ENGAGED since {since} — smoke"
 
 
 def test_no_banner_when_the_estop_is_off_or_unreadable():

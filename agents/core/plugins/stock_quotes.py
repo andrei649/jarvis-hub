@@ -79,7 +79,7 @@ def _parse_stooq_csv(text: str) -> tuple[dict[str, float], str]:
     empty dict when nothing parseable is present.
     """
     quotes: dict[str, float] = {}
-    as_of = ""
+    times: list[str] = []
     reader = csv.DictReader(io.StringIO(text.strip()))
     for row in reader:
         close = (row.get("Close") or "").strip()
@@ -92,9 +92,9 @@ def _parse_stooq_csv(text: str) -> tuple[dict[str, float], str]:
             continue
         date = (row.get("Date") or "").strip()
         time = (row.get("Time") or "").strip()
-        if date and not as_of:
-            as_of = f"{date} {time}".strip()
-    return quotes, as_of
+        if date:
+            times.append(f"{date} {time}".strip())
+    return quotes, min(times, default="")       # of the oldest: none of them is older than this says
 
 
 class StockQuotesPlugin:

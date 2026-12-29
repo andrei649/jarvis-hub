@@ -29,7 +29,7 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     )
     sub = parser.add_subparsers(dest="project_action")
     create = sub.add_parser("create", help="Create a new project")
-    create.add_argument("name", help="Human name, e.g. 'Hermes Agent'")
+    create.add_argument("name", help="Human name, e.g. 'Kitchen rebuild'")
     create.add_argument("folders", nargs="*", help="Folder paths to include (first = primary)")
     create.add_argument("--slug", default=None, help="Explicit slug override")
     create.add_argument("--primary", default=None, metavar="PATH", help="Primary repo path")

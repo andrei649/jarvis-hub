@@ -99,7 +99,7 @@ def test_skills_import_without_kernel_refuses_even_with_admin_and_dev_off(monkey
 
     monkeypatch.setattr(binding, "make_action_kernel", lambda orch: None)
     client = TestClient(web.app)
-    resp = client.post("/skills/import", json={"skill": "github"}, headers=_HDR)
+    resp = client.post("/skills/import", json={"skill": "spike"}, headers=_HDR)
     assert resp.status_code == 503
     assert resp.json()["reason"] == "authorization_unavailable"
 
@@ -120,11 +120,11 @@ def test_skills_import_hermes_success(monkeypatch):
     monkeypatch.setattr(web, "DEV_MODE", True)
     _grant_remote_kernel(monkeypatch)
     client = TestClient(web.app)
-    resp = client.post("/skills/import", json={"skill": "github", "source": "hermes"}, headers=_HDR)
+    resp = client.post("/skills/import", json={"skill": "spike", "source": "hermes"}, headers=_HDR)
     assert resp.status_code == 200
     data = resp.json()
     assert data["ok"] is True
-    assert data["skill"] == "github"
+    assert data["skill"] == "spike"
     assert data["source"] == "hermes"
 
 
@@ -185,7 +185,7 @@ def test_remote_skill_import_requires_admin_even_with_user_access(monkeypatch):
     monkeypatch.setattr(web, "ADMIN_TOKEN", _TOKEN)
     monkeypatch.setattr(web, "orch", mock)
     monkeypatch.setattr(web, "DEV_MODE", True)
-    response = TestClient(web.app).post("/skills/import", json={"skill": "github"})
+    response = TestClient(web.app).post("/skills/import", json={"skill": "spike"})
     assert response.status_code == 401
     mock.skill_importer.import_from_hermes.assert_not_awaited()
 
@@ -199,7 +199,7 @@ def test_remote_hermes_kernel_denial_prevents_discovery(monkeypatch):
 
     monkeypatch.setattr(binding, "make_action_kernel", lambda orch: lambda action: Decision(Verdict.DENY))
     response = TestClient(web.app).post(
-        "/skills/import", json={"skill": "github", "source": "hermes"}, headers=_HDR
+        "/skills/import", json={"skill": "spike", "source": "hermes"}, headers=_HDR
     )
     assert response.status_code == 403
     assert response.json()["reason"] == "install_denied"
@@ -213,7 +213,7 @@ def test_remote_hermes_passes_server_pin_and_authorization_to_importer(monkeypat
     monkeypatch.setattr(web, "DEV_MODE", True)
     _grant_remote_kernel(monkeypatch)
     response = TestClient(web.app).post(
-        "/skills/import", json={"skill": "github", "source": "hermes"}, headers=_HDR
+        "/skills/import", json={"skill": "box", "source": "hermes"}, headers=_HDR
     )
     assert response.status_code == 200
     kwargs = mock.skill_importer.import_from_hermes.await_args.kwargs
@@ -442,7 +442,7 @@ def _usage_orch(tmp_path):
 
     def skill(name):
         return SimpleNamespace(name=name, version="1.0", description=name, agents=["jarvis"],
-                               commands_meta={}, hermes_meta=None, platforms=None, path=None,
+                               commands_meta={}, hermes_meta=None, platforms=None, path=tmp_path / name,
                                module=object(), trusted=True)
 
     orch = SimpleNamespace(skills=SimpleNamespace(skills={"Weather Intel": skill("Weather Intel"),

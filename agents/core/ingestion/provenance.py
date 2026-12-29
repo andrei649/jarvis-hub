@@ -211,4 +211,6 @@ def default_ledger_if_enabled(env=None) -> ProvenanceLedger | None:
     surface) stay off unless the owner enables it; the ingestion path is
     byte-identical when this returns ``None``."""
     e = os.environ if env is None else env
-    return ProvenanceLedger() if e.get("JARVIS_PROVENANCE") else None
+    from agents.core.env_config import truthy
+
+    return ProvenanceLedger() if truthy(e.get("JARVIS_PROVENANCE"), False) else None

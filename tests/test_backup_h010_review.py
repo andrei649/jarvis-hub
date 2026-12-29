@@ -85,7 +85,7 @@ def _out(root: Path) -> Path:
 # ── finding 1: *.sqlite / *.sqlite3 state DBs ────────────────────────────────
 
 def test_a_quick_snapshot_holds_every_sqlite_state_db_whatever_its_suffix(root):
-    quick = bk.create_backup(source_root=str(root), quick=True)
+    quick = bk.create_backup(source_root=str(root), quick=True, encrypt=False)
     with tarfile.open(quick["archive"], "r:gz") as tar:
         names = sorted(tar.getnames())
     assert names == ["backup_manifest.json", "channel_routes.sqlite",
@@ -278,7 +278,7 @@ def test_the_coordinator_marks_itself_and_waits_before_it_opens_the_stores():
 
 def test_an_approved_restore_leaves_an_audit_trace_the_restore_cannot_erase(root, monkeypatch):
     monkeypatch.setenv("JARVIS_HOME", str(root))
-    name = Path(bk.create_backup()["archive"]).name
+    name = Path(bk.create_backup(encrypt=False)["archive"]).name
     task = SimpleNamespace(id=17, payload=None, decided_by="admin")
     path = bk.resolve_backup(name)
     task.payload = bk.restore_request(name)["payload"]

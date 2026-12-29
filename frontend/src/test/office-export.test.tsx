@@ -100,6 +100,25 @@ describe('Office export from normal chat', () => {
     await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledTimes(4), { timeout: 1800 });
   });
 
+  it('offers a second Excel download that keeps formulas, and says how many cells stay text', async () => {
+    const fetchMock = vi.fn(async (_path: string, _init: RequestInit) => ok('xlsx'));
+    vi.stubGlobal('fetch', fetchMock);
+    const table = (cell: string) => `| Price | Units | Total | Note |\n| --- | --- | --- | --- |\n| 2 | 3 | =A2*B2 | ${cell} |`;
+    const rows = [['Price', 'Units', 'Total', 'Note'], ['2', '3', '=A2*B2', '=HYPERLINK(A1)']];
+    const view = render(<Conversation messages={[{ ...reply, text: table('=HYPERLINK(A1)') }]} thinking={null} exportAllowed lang="en" />);
+    expect(screen.getByText('Stay text in both files: 1 cell with an unsupported formula.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Download Excel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download Excel with formulas' }));
+    await waitFor(() => expect(clicked).toHaveLength(2));
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body as string))).toEqual([
+      { format: 'xlsx', rows }, { format: 'xlsx', rows, formulas: true }]);
+    view.rerender(<Conversation messages={[{ ...reply, text: table('fine') }]} thinking={null} exportAllowed lang="ro" />);
+    expect(screen.getByRole('button', { name: 'Descarcă Excel cu formule' })).toBeTruthy();
+    expect(screen.queryByText(/Rămân text/)).toBeNull();
+    view.rerender(<Conversation messages={[reply]} thinking={null} exportAllowed lang="en" />);
+    expect(screen.queryByRole('button', { name: 'Download Excel with formulas' })).toBeNull();
+  });
+
   it('sends the signed-in owner CSRF token with a cookie-backed export', async () => {
     const fetchMock = vi.fn(async (path: string, _init: RequestInit) => String(path) === '/api/auth/login'
       ? { ok: true, status: 200, json: async () => ({ signed_in: true, csrf: 'csrf-office' }) }

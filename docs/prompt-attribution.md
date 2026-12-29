@@ -33,14 +33,24 @@ that a legacy ledger opens with an unknown port. This establishes physical attri
 for the tested HTTP path. A proxy may change the physical next hop. The event records
 admission before transport and cannot establish successful delivery or which weights answered.
 
+`tests/test_h381_every_wire_arrives_where_the_ledger_says.py` does the same for the cloud wires: Claude, Gemini,
+OpenRouter, an OpenAI-compatible provider, DeepInfra, OpenAI Responses, xAI and an adopted provider (DeepSeek), each
+for a plain answer, a stream and a tool turn. The hub's own HTTP client, certificate check and address checks run
+unchanged. Outside the process the test answers name lookups and ends every connection at one TLS server, which tells
+from the connection, not from a header, for which host the bytes were meant. The prompt arrives once, at the host and
+port that the one row on disk names, and a redirect takes it nowhere else.
+
 `tests/test_h381_no_bare_model_client.py` scans prompt-carrying Python modules for
 client construction outside the ledgered entry point. Its dynamic-class probes cover
 `type(client)(...)`, an alias of that class, `client.__class__(...)`, and `__mro__` /
-`__bases__` reads. It also checks a host attribute assigned after construction on a
+`__bases__` reads. In the modules that carry prompts the rule does not depend on what the
+object is: an object's class may be compared or named, and any other use of it has to be
+listed with a reason, as has every store that puts another transport into a client. The scan
+also checks a host attribute assigned after construction on a
 known sender instance, including direct assignment, `setattr`, `vars`, and `__dict__`.
 The Qdrant and Neo4j cases are pinned by regression tests. The scan is static, so
-arbitrary reflection, object aliases it cannot resolve, and native extensions remain
-outside its proof.
+a class that arrives through a container or another module's function, code made from text,
+and native extensions remain outside its proof.
 
 The admin network calls API exposes each recent event's `port`. The desktop
 Network Monitor shows the requested host and port for model events. Older

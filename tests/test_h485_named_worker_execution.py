@@ -129,6 +129,7 @@ async def test_named_smart_terminal_executes_only_selected_signed_approval(queue
         return {"status": "ok"}
 
     worker = AutonomyWorker(queue, executor=executor)
+    worker.smart_terminal_approved = lambda _task_id: True   # the reviewer still stands by it
 
     def signed(command):
         task_id = queue.enqueue(

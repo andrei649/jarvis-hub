@@ -202,7 +202,7 @@ def _expected(o, principal, origin):
     resolver = tp.ToolProfileResolver(
         settings=o.get_setting, agent_patterns=lambda agent_id: None,
         principal=lambda: principal, origin=lambda: origin, shared_session=lambda: True,
-        check_fns={"execute_code": lambda: False})
+        check_fns=o.tool_rpc.availability_checks)        # H294: what the hub itself asks
     registry = [t for t in o.tool_rpc.tools() if allows(str(t.get("name") or ""))]
     offered, _decision = resolver("jarvis", registry)
     return [t["name"] for t in offered]
@@ -258,9 +258,14 @@ async def test_the_owner_on_whatsapp_sees_the_channel_list_at_work(tmp_path):
 async def test_an_offered_web_tool_says_when_no_search_backend_is_set_up(tmp_path):
     # No websearch plugin loaded: both web tools answer "unavailable" at call time.
     o = _orch(tmp_path)
-    payload = await ins.build_inspector(o, "jarvis", view="owner", sections=["tools"])
-    assert payload["tools"]["setup"] == {"web_search": ins.WEB_PLUGIN_NOTE,
-                                         "web_extract": ins.WEB_PLUGIN_NOTE}
+
+    async def web_setup(orch):
+        # The owner at the HUD is offered the media tools too: test_h030_channel_tool_setup.py.
+        setup = (await ins.build_inspector(orch, "jarvis", sections=["tools"]))["tools"]["setup"]
+        return {name: note for name, note in setup.items() if name.startswith("web_")}
+
+    assert await web_setup(o) == {"web_search": ins.WEB_PLUGIN_NOTE,
+                                  "web_extract": ins.WEB_PLUGIN_NOTE}
 
     class Search:
         def __init__(self, ready):
@@ -273,11 +278,11 @@ async def test_an_offered_web_tool_says_when_no_search_backend_is_set_up(tmp_pat
             return None
 
     ready = _orch(tmp_path, plugins={"websearch": Search(True)})
-    assert (await ins.build_inspector(ready, "jarvis", sections=["tools"]))["tools"]["setup"] == {}
+    assert await web_setup(ready) == {}
     # The plugin is loaded but no backend of the owner's answers: web_extract reads pages
     # without one, web_search needs one.
     keyless = _orch(tmp_path, plugins={"websearch": Search(False)})
-    setup = (await ins.build_inspector(keyless, "jarvis", sections=["tools"]))["tools"]["setup"]
+    setup = await web_setup(keyless)
     assert setup == {"web_search": ins.SEARCH_BACKEND_NOTE}
     assert "search" in setup["web_search"] and "nerva config env --credentials" in setup["web_search"]
     # A channel that does not offer the web tools gets no setup note for them.
@@ -631,9 +636,9 @@ async def test_a_channel_entry_that_reaches_no_registered_tool_is_named(tmp_path
     listed = ["time", "speak", "@voice", "@nowhere", "web_*"]
     o = _orch(tmp_path, settings={"llm.channel_tools": {"whatsapp": listed}})
     payload = await ins.build_inspector(o, "jarvis", view="inbound-owner@whatsapp", sections=["tools"])
-    assert _names(payload) == ["time", "web_extract", "web_search"]
-    assert payload["tools"]["channel_unmatched"] == ["speak", "@voice", "@nowhere"]
+    assert _names(payload) == ["text_to_speech", "time", "web_extract", "web_search"]   # @voice has it (H524)
+    assert payload["tools"]["channel_unmatched"] == ["speak", "@nowhere"]
     code, out, _err, _calls = _cli(["inspect", "--as", "inbound-owner", "--channel", "whatsapp",
                                     "--section", "tools"], payload)
     assert code == 0
-    assert "channel whatsapp: no tool registered on this hub matches speak, @voice, @nowhere" in out
+    assert "channel whatsapp: no tool registered on this hub matches speak, @nowhere" in out

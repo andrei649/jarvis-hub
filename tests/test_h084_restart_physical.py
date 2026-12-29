@@ -97,6 +97,8 @@ async def test_timeout_is_known_no_effect_and_reopens_only_owned_gate(rig, monke
     assert await restart.after_completion(rig.orch, 7, 'a' * 64) == {'status': 'refused'}
     assert rig.runtime.snapshot()['accepting']
     assert rig.events == ['claim committed', ('finished', 'refused')]
+    log = restart.hub_update.snapshot()                      # H160: the page shows how it ended
+    assert log['status'] == 'failed' and log['lines'][-1].startswith('not restarted: ')
     lease.release()
 
 

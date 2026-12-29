@@ -18,7 +18,9 @@ from core.screen_reflex import (  # noqa: E402
     build_observation,
 )
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"pixels" * 4     # stand-in screenshot bytes
+from tests.test_composer_vision import PICTURE  # noqa: E402
+
+PNG = PICTURE                                 # stand-in screenshot
 
 
 class _FakeVLM:

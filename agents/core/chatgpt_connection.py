@@ -3,13 +3,30 @@
 One selected registration per Nerva profile. Short encrypted transactions fence sends
 and token rotation across processes. The OAuth browser binding and PKCE material expire
 after ten minutes. Local disconnect forgets the account while preserving this host ID.
+
+H366 — an access token lives an hour, so whoever needs it renews it: the page's model list and
+the owner's own chat turn (:func:`renew_for_chat`). A refresh token works once and its
+replacement comes in the answer, so a renewal runs in a task of its own that a stopped turn
+does not cancel, one at a time over all processes, and what came back is stored unless the
+owner has disconnected or signed in again meanwhile. The sign-in ends when the provider says
+that the refresh token is spent, or when its answer has no usable tokens for the same account
+and permission. A network that does not answer, and a refusal that does not say so, keep it.
+
+OpenAI offers this sign-in to open-source tools and to projects that run on the user's own
+computer: https://developers.openai.com/siwc/token-sharing-open-source (read 2026-12-24). Claude has no
+such sign-in: "Anthropic does not permit third-party developers to offer Claude.ai login into
+their own applications, or to route requests through Free, Pro, Max, or Ultra plan credentials
+on behalf of their users" (https://code.claude.com/docs/en/legal-and-compliance, read
+2026-12-24). Do not add one here; Claude is reached with an API key.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
+import logging
 import math
 import re
 import secrets
@@ -42,16 +59,43 @@ SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use
 PLAN_SCOPES = {"openid", "offline_access", "resource.invoke", "chatgpt.tokens.use.direct"}
 FLOW_TTL = 600
 MAX_PENDING = 8
+#: A token with less than this left is renewed before a request is made with it.
+MARGIN = 60
+#: The same before a chat answer, which may take ``responses.TIMEOUT`` (120 s) to arrive and is
+#: checked against the sign-in again when it is complete.
+CHAT_MARGIN = 240
+#: One renewal gives up after RENEWAL_SECONDS. Its claim holds RENEWAL_LEASE, so one that a
+#: crash cut off does not stop the next.
+RENEWAL_SECONDS = 45
+RENEWAL_LEASE = 60
+#: The provider's codes for a refresh token that will never work again.
+_SPENT = frozenset({"invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
+                    "refresh_token_invalidated", "refresh_token_reused"})
+#: Reasons after which only a new sign-in helps.
+_ENDED = frozenset({"invalid_identity", "account_changed", "reauthorization_required",
+                    "plan_permission_required", "invalid_token_response"})
+_RENEWING: set[asyncio.Task] = set()
 _now = time.time
+logger = logging.getLogger("jarvis.chatgpt_plan")
 
 
 class ConnectionError(Exception):
     """Only the static reason and HTTP status are suitable for the owner-facing route."""
 
+    #: The status of a provider that refused without ending the sign-in, for ``provider_http_status``.
+    response: httpx.Response | None = None
+
     def __init__(self, reason: str, status: int = 400):
         self.reason = reason
         self.status = status
         super().__init__(reason)
+
+    @property
+    def failure_kind(self) -> str:
+        """What a chat turn that met this says to the owner (``provider_errors.FAILURE_KINDS``)."""
+        if self.reason in _ENDED or self.reason in ("not_connected", "provider_denied"):
+            return "auth"
+        return "unreachable" if self.reason == "provider_unavailable" else "not_sent"
 
 
 def _store(*, create=False):
@@ -105,9 +149,54 @@ def _text(value, maximum=16_384):
     return isinstance(value, str) and 0 < len(value) <= maximum and all(32 < ord(c) < 127 for c in value)
 
 
+def _account(claims):
+    """The address the owner knows the account by, from a verified ID token; "" without one."""
+    address = claims.get("email")
+    return address if _text(address, 254) and "@" in address else ""
+
+
+def _crosses_kernel(title):
+    """A sign-in lets this hub spend from another account, so adding or renewing one crosses the
+    action kernel as a ``permission.grant``. The decision is the owner's, who is asking."""
+    from agents.core.acquisition.promotion import cross_skill_gate
+    from agents.core.kernel import Action, kernel_enabled
+
+    def gate(payload):
+        if not kernel_enabled():
+            return "queue"
+        from agents.core.app_state import get_orch
+        from agents.core.kernel import binding
+
+        decide = binding.make_action_kernel(get_orch())
+        return "queue" if decide is None else decide(
+            Action(kind="permission.grant", agent="jarvis", title=title, payload=payload)).verdict.value
+
+    refused = cross_skill_gate(gate, {"kind": "permission.grant", "surface": "provider-sign-in", "key": "chatgpt-plan",
+                                      "scope": "always", "requested_by": "owner", "risk_tier": 3,
+                                      "reversible": True, "approval_mode": "owner"})
+    if refused:
+        raise ConnectionError("kernel_denied", 403)
+
+
+def _record_event(preview, action):
+    """One row of the hash-chained audit log. The account's address is not in it."""
+    from agents.core.app_state import get_orch
+    from agents.core.security.types import SecurityEvent, SecurityEventType
+
+    try:
+        get_orch().audit.log(SecurityEvent(event_type=SecurityEventType.SETTINGS_CHANGE, timestamp=time.time(),
+                                           content_preview=preview, action_taken=action))
+    except Exception:  # noqa: BLE001 - what it says has already happened at the provider
+        logger.warning("could not audit a change of the ChatGPT plan's sign-in (%s)", action)
+
+
 def status():
     record = _read()
     result = {"connected": bool(record.get("tokens"))}
+    if record.get("account"):
+        result["account"] = record["account"]
+    if record.get("ended") and not result["connected"]:
+        result["ended"] = True          # it was connected, and the provider ended it
     model = record.get("chat", {}).get("model")
     if model and _selected_chat(record, model):
         result["selected_model"] = model
@@ -137,6 +226,7 @@ def start(redirect_uri: str, binding: str):
         raise ConnectionError("invalid_redirect")
     if not _text(binding, 512):
         raise ConnectionError("invalid_binding")
+    _crosses_kernel("Sign in with a ChatGPT plan")
     from agents.core.security.website_policy import website_refusal
     try:
         blocked = website_refusal(AUTHORIZE)
@@ -194,14 +284,28 @@ def _http():
     return PluginHTTPClient("chatgpt-plan")
 
 
-async def _json(method, endpoint, generation, **kwargs):
-    """Only fixed destinations. Policy/estop and the selected registration apply to each leg."""
+def _spent(body) -> bool:
+    try:
+        error = json.loads(body).get("error")
+        code = (error.get("code") or error.get("type")) if isinstance(error, dict) else error
+        return isinstance(code, str) and code in _SPENT
+    except (AttributeError, ValueError):
+        return False
+
+
+async def _json(method, endpoint, generation, *, in_turn=False, **kwargs):
+    """Only fixed destinations. Policy/estop and the selected registration apply to each leg.
+
+    *in_turn*: a renewal inside a chat turn. The turn's own guards hold the conversation to one
+    destination and one generation, and this request has nothing of it; the turn passed them
+    before it asked for the renewal, and passes them again before anything is sent."""
     _available()
     _current(generation)
     request = httpx.Request(method, endpoint, **kwargs)
     try:
         physical_local.check_physical_local_request(request, None, "chatgpt-plan")
-        await data_handling.check_physical_request(request)
+        if not in_turn:
+            await data_handling.check_physical_request(request)
         async with (_http() as client,
                     client.stream(method, endpoint, follow_redirects=False, **kwargs) as response):
             # Account model catalogs include long model instructions and tool descriptions.
@@ -212,15 +316,12 @@ async def _json(method, endpoint, generation, **kwargs):
                     raise ConnectionError("invalid_provider_response", 502)
                 body.extend(chunk)
             if response.status_code != 200:
-                if endpoint == TOKEN and response.status_code == 400:
-                    try:
-                        error = json.loads(body).get("error")
-                    except (AttributeError, ValueError):
-                        error = None
-                    if error == "invalid_grant":
-                        raise ConnectionError("reauthorization_required", 409)
+                if endpoint == TOKEN and response.status_code in (400, 401, 403) and _spent(body):
+                    raise ConnectionError("reauthorization_required", 409)
                 if response.status_code in (401, 403):
-                    raise ConnectionError("provider_denied", 403)
+                    denied = ConnectionError("provider_denied", 403)
+                    denied.response = httpx.Response(response.status_code)
+                    raise denied
                 raise ConnectionError("provider_unavailable", 502)
             result = json.loads(body)
             if not isinstance(result, dict):
@@ -245,10 +346,13 @@ def _number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-async def _identity(token, client, nonce, generation, *, refreshing=False):
+async def _identity(token, client, nonce, generation, *, jwks=None):
+    """The claims of a verified ID token. *jwks*: the keys read before a renewal."""
     if not _text(token):
         raise ConnectionError("invalid_identity", 403)
-    jwks = await _json("GET", JWKS, generation)
+    refreshing = jwks is not None
+    if jwks is None:
+        jwks = await _json("GET", JWKS, generation)
     try:
         header, payload, signature = token.split(".")
         meta = json.loads(_decode(header))
@@ -282,12 +386,22 @@ async def _identity(token, client, nonce, generation, *, refreshing=False):
             not _text(claims.get("nonce"), 256) or not hmac.compare_digest(claims["nonce"], nonce)
         ):
             raise ValueError
-        return claims["sub"]
+        return claims
     except Exception:
         raise ConnectionError("invalid_identity", 403) from None
 
 
-def _tokens(data, *, previous=None):
+def _other_client(token, client) -> bool:
+    """Whether an access token says it was issued to another registration. It is read, not
+    verified: the provider judges it on every request."""
+    try:
+        claims = json.loads(_decode(token.split(".")[1]))
+    except (IndexError, ValueError):
+        return False
+    return isinstance(claims, dict) and claims.get("client_id", client) != client
+
+
+def _tokens(data, client, *, previous=None):
     scope = data.get("scope", previous["scope"] if previous else None)
     if not isinstance(scope, str) or len(scope) > 2048 or not PLAN_SCOPES.issubset(scope.split()):
         raise ConnectionError("plan_permission_required", 403)
@@ -296,6 +410,8 @@ def _tokens(data, *, previous=None):
         _text(data.get(name)) for name in ("access_token", "refresh_token")
     ):
         raise ConnectionError("invalid_token_response", 502)
+    if _other_client(data["access_token"], client):
+        raise ConnectionError("invalid_identity", 403)
     expires = data.get("expires_in")
     if type(expires) is not int or not 0 < expires <= 2**31:
         raise ConnectionError("invalid_token_response", 502)
@@ -304,6 +420,7 @@ def _tokens(data, *, previous=None):
 
 
 async def complete(state, binding, *, code=None, client_id=None, error=None):
+    await asyncio.to_thread(_crosses_kernel, "Sign in with a ChatGPT plan")
     offer, generation, selected, subject = _take(state, binding)
     _available()
     _writable()
@@ -317,11 +434,12 @@ async def complete(state, binding, *, code=None, client_id=None, error=None):
     data = await _json("POST", TOKEN, generation, data={"grant_type": "authorization_code",
                        "client_id": client, "redirect_uri": offer["redirect"], "resource": RESOURCE,
                        "code": code, "code_verifier": offer["verifier"]})
-    identity = await _identity(data.get("id_token"), client, offer["nonce"], generation)
+    claims = await _identity(data.get("id_token"), client, offer["nonce"], generation)
+    identity = claims["sub"]
     if subject and identity != subject:
         raise ConnectionError("account_changed", 409)
     try:
-        tokens = _tokens(data)
+        tokens = _tokens(data, client)
     except ConnectionError as exc:
         if exc.reason != "plan_permission_required":
             raise
@@ -333,8 +451,10 @@ async def complete(state, binding, *, code=None, client_id=None, error=None):
         _current(generation, record)
         _writable()
         _available()
-        record.update(client=client, subject=identity, generation=secrets.token_urlsafe(24), offers={})
+        record.update(client=client, subject=identity, account=_account(claims),
+                      generation=secrets.token_urlsafe(24), offers={})
         record.pop("chat", None)
+        record.pop("ended", None)
         if tokens:
             record["tokens"] = tokens
         else:
@@ -345,48 +465,83 @@ async def complete(state, binding, *, code=None, client_id=None, error=None):
     return {"connected": True}
 
 
-async def _refresh(generation):
-    """Reserve before sending. A crashed/ambiguous rotation requires a fresh sign-in."""
-    reservation = secrets.token_urlsafe(24)
+async def _refresh(generation, margin, in_turn):
+    """Claim the renewal, send it, store the replacement. A claim whose holder died is taken over."""
+    claim = secrets.token_urlsafe(24)
     with _transaction() as current:
         _current(generation, current)
         if not current.get("tokens"):
             raise ConnectionError("reauthorization_required", 409)
-        if current["tokens"]["expires"] > _now() + 60:
+        if current["tokens"]["expires"] > _now() + margin:
             return current["tokens"]["access"]
-        if current.get("refreshing"):
-            raise ConnectionError("refresh_in_progress" if _now() < current["refreshing"]["until"]
-                                  else "reauthorization_required", 409)
+        if 0 < current.get("refreshing", {}).get("until", 0) - _now() <= RENEWAL_LEASE:
+            raise ConnectionError("refresh_in_progress", 409)
         _writable()
-        current["refreshing"] = {"id": reservation, "until": _now() + 60}
+        current["refreshing"] = {"id": claim, "until": _now() + RENEWAL_LEASE}
         previous, client, subject = current["tokens"], current["client"], current["subject"]
+    reason = "provider_unavailable"
     try:
-        data = await _json("POST", TOKEN, generation, data={"grant_type": "refresh_token", "client_id": client,
-                           "refresh_token": previous["refresh"], "resource": RESOURCE})
-        updated = _tokens(data, previous=previous)
+        async with asyncio.timeout(RENEWAL_SECONDS):
+            await asyncio.to_thread(_crosses_kernel, "Renew the ChatGPT plan sign-in")
+            # Before the refresh token is spent: after that, only the new tokens are worth anything.
+            jwks = await _json("GET", JWKS, generation, in_turn=in_turn)
+            data = await _json("POST", TOKEN, generation, in_turn=in_turn,
+                               data={"grant_type": "refresh_token", "client_id": client,
+                                     "refresh_token": previous["refresh"], "resource": RESOURCE})
+        updated = _tokens(data, client, previous=previous)
         updated.update(id_token=previous["id_token"], nonce=previous["nonce"])
+        account = None
         if "id_token" in data:
-            identity = await _identity(data["id_token"], client, previous["nonce"], generation, refreshing=True)
-            if identity != subject:
+            claims = await _identity(data["id_token"], client, previous["nonce"], generation, jwks=jwks)
+            if claims["sub"] != subject:
                 raise ConnectionError("account_changed", 409)
-            updated["id_token"] = data["id_token"]
+            updated["id_token"], account = data["id_token"], _account(claims)
         with _transaction() as current:
             _current(generation, current)
-            _writable()
-            _available()
-            if current.get("refreshing", {}).get("id") != reservation:
+            if current.get("refreshing", {}).get("id") != claim:
                 raise ConnectionError("connection_changed", 409)
             current["tokens"] = updated
             current.pop("refreshing")
+            if account:
+                current["account"] = account
+        await asyncio.to_thread(_record_event, "ChatGPT plan sign-in renewed", "chatgpt_plan_renewed")
         return updated["access"]
+    except TimeoutError:
+        raise ConnectionError(reason, 502) from None
     except ConnectionError as exc:
-        if exc.reason in {"invalid_identity", "account_changed", "reauthorization_required", "plan_permission_required",
-                          "invalid_token_response", "provider_denied"}:
-            with _transaction() as current:
-                if current.get("refreshing", {}).get("id") == reservation:
-                    current.pop("tokens", None)
-                    current.pop("refreshing")
+        reason = exc.reason
         raise
+    finally:
+        await _release(claim, reason)
+
+
+async def _release(claim, reason):
+    """Let go of a renewal that is still claimed: it did not end in new tokens."""
+    with _transaction() as current:
+        if current.get("refreshing", {}).get("id") != claim:
+            return
+        current.pop("refreshing")
+        ended = reason in _ENDED
+        if ended:
+            current.pop("tokens", None)
+            current["ended"] = True
+    if ended:
+        await asyncio.to_thread(_record_event, f"ChatGPT plan sign-in ended: {reason}", "chatgpt_plan_ended")
+
+
+async def _renewed(generation, margin, *, in_turn=False):
+    """A usable access token. The renewal is a task of its own: a turn that is stopped must not
+    lose the one answer that has the next refresh token in it."""
+    task = asyncio.create_task(_refresh(generation, margin, in_turn))
+    _RENEWING.add(task)
+    task.add_done_callback(_renewal_done)
+    return await asyncio.shield(task)
+
+
+def _renewal_done(task):
+    _RENEWING.discard(task)
+    if not task.cancelled():
+        task.exception()        # read, so one that nobody waits for is not reported as lost
 
 
 async def models():
@@ -395,8 +550,8 @@ async def models():
         raise ConnectionError("not_connected", 409)
     generation = record["generation"]
     access = record["tokens"]["access"]
-    if record["tokens"]["expires"] <= _now() + 60:
-        access = await _refresh(generation)
+    if record["tokens"]["expires"] <= _now() + MARGIN:
+        access = await _renewed(generation, MARGIN)
     catalog = await _json("GET", CATALOG, generation, headers={"Authorization": "Bearer " + access})
     entries = catalog.get("models")
     if not isinstance(entries, list):
@@ -460,8 +615,52 @@ def selected_chat_generation(model):
     return _selected_chat(_read(), model)
 
 
+async def renew_for_chat(model, generation):
+    """Before the owner's own chat message is sent: a sign-in that is about to run out is renewed,
+    and a renewal that is already under way is waited for. The selection is not renewed."""
+    give_up = time.monotonic() + RENEWAL_LEASE
+    while True:
+        record = _read()
+        if not generation or _selected_chat(record, model) != generation:
+            raise ConnectionError("selection_changed", 409)
+        if record["tokens"]["expires"] > _now() + CHAT_MARGIN:
+            return
+        try:
+            await _renewed(record["generation"], CHAT_MARGIN, in_turn=True)
+            return
+        except ConnectionError as exc:
+            if exc.reason != "refresh_in_progress" or time.monotonic() > give_up:
+                if exc.reason not in _ENDED and record["tokens"]["expires"] > _now() + MARGIN:
+                    return              # what is left is enough to ask with now
+                raise
+        await asyncio.sleep(0.1)
+
+
+def access_refused(token):
+    """The provider refused *token* before its time. The next use renews it, which also finds out
+    whether the owner has withdrawn the access."""
+    try:
+        with _transaction() as record:
+            if record.get("tokens", {}).get("access") == token:
+                record["tokens"]["expires"] = 0
+    except ConnectionError:
+        logger.warning("a refused ChatGPT plan sign-in could not be marked for renewal")
+
+
+def signed_in():
+    """``(account, which sign-in, its access token)`` as stored now, for the proof on the
+    Integrations page (``selection_proof``); empty when there is none or it cannot be read."""
+    try:
+        record = _read()
+    except ConnectionError:
+        return "", "", ""
+    if not record.get("tokens"):
+        return "", "", ""
+    return record.get("account", ""), record["generation"], record["tokens"]["access"]
+
+
 def access_for_chat(model, generation):
-    """A text turn may use its reviewed selection and a usable token. Only setup renews it."""
+    """A text turn may use its reviewed selection and a usable token (:func:`renew_for_chat`)."""
     from agents.core.security.website_policy import website_refusal
 
     _available()
@@ -471,6 +670,6 @@ def access_for_chat(model, generation):
     if not generation or _selected_chat(record, model) != generation:
         raise ConnectionError("selection_changed", 409)
     tokens = record["tokens"]
-    if tokens["expires"] <= _now() + 60:
+    if tokens["expires"] <= _now() + MARGIN:
         raise ConnectionError("refresh_connection", 409)
     return tokens["access"]

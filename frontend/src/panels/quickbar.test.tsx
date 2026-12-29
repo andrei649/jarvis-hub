@@ -13,6 +13,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { onComposerLine } from '../composer-line';
 import { QuickbarPanel, describePlan, readHistory, pushHistory } from './quickbar';
 
 import { readWorkshopImport, clearWorkshopImport } from '../workshop-import';
@@ -70,6 +71,58 @@ describe('QuickbarPanel — a preview, never an execution', () => {
     fireEvent.click(screen.getByTitle('resolve this line'));
     await waitFor(() =>
       expect(screen.getByText('would ask friday: what is on my calendar')).toBeTruthy());
+  });
+
+  const ask = async (plan, line) => {
+    const fetchMock = mockFetch({ '/api/quickbar/resolve': ok({ ok: true, plan }), '/api/quickbar/help': ok(HELP) });
+    render(<QuickbarPanel />);
+    fireEvent.change(screen.getByLabelText('quickbar line'), { target: { value: line } });
+    fireEvent.keyDown(screen.getByLabelText('quickbar line'), { key: 'Enter' });
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/api/quickbar/resolve'))).toBe(true));
+    return fetchMock;
+  };
+  const SESSIONS = { kind: 'command', name: 'sessions', command: '/sessions', line: '/sessions last', description: 'the recent sessions', usage: '', tier: 'user' };
+
+  it('offers the choices of a mistyped command, and puts the chosen one in the message box unsent', async () => {
+    const lines = [];
+    const off = onComposerLine((line) => { lines.push(line); return true; });
+    const fetchMock = await ask({ kind: 'unresolved', reason: 'unknown command /sesion', input: '/sesion last',
+      choices: [SESSIONS, { kind: 'navigate', mode: 'memory', command: 'open memory', description: 'go to memory' }] }, '/sesion last');
+    fireEvent.click(await screen.findByRole('button', { name: 'Put /sessions last in the message box' }));
+    off();
+    expect(lines).toEqual(['/sessions last']);
+    expect(screen.getByRole('button', { name: 'open memory' })).toBeTruthy();
+    expect(screen.queryByText(/already holds a draft/)).toBeNull();
+    expect(fetchMock.mock.calls.map((c) => String(c[0])).filter((u) => /chat/.test(u))).toEqual([]);
+    expect(readHistory()).toEqual([]);       // it named nothing yet
+  });
+
+  it('picks neither meaning of a name that is a page and a command', async () => {
+    await ask({ kind: 'ambiguous', reason: '/memory has more than one meaning', input: '/memory', choices: [
+      { ...SESSIONS, name: 'memory', command: '/memory', line: '/memory' },
+      { kind: 'navigate', mode: 'memory', command: 'open memory', description: 'go to memory' }] }, '/memory');
+    const at = window.location.pathname;
+    expect(await screen.findByText('/memory has more than one meaning — choose one')).toBeTruthy();
+    expect(window.location.pathname).toBe(at);
+    fireEvent.click(screen.getByRole('button', { name: 'open memory' }));
+    expect(window.location.pathname).toBe('/v2/memory');
+  });
+
+  it('says so when the message box already holds a draft', async () => {
+    await ask({ ...SESSIONS, input: '/sessions last' }, '/sessions last');
+    expect(await screen.findByText('would run /sessions in chat — the recent sessions')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Put /sessions last in the message box' }));     // nobody takes it
+    expect(screen.getByText(/already holds a draft/)).toBeTruthy();
+  });
+
+  it('asks as the same person, about the same recipient, as the chat', async () => {
+    localStorage.setItem('hud.admin_token', 'existing-owner-token');
+    sessionStorage.setItem('nerva.chat.recipient', JSON.stringify({ agent: 'friday' }));
+    const fetchMock = await ask({ kind: 'empty', input: '' }, '/brif');
+    const [, sent] = fetchMock.mock.calls.find((c) => String(c[0]).includes('/api/quickbar/resolve'));
+    expect(JSON.parse(sent.body)).toEqual({ text: '/brif', agent: 'friday' });
+    expect(sent.headers['X-Admin-Token']).toBe('existing-owner-token');
+    sessionStorage.clear();
   });
 
   it('gives an unresolved line its own state with the backend reason', async () => {

@@ -237,7 +237,7 @@ def test_route_change_during_wire_refuses_commit(selected):
 @pytest.mark.asyncio
 async def test_turn_preparation_selects_from_the_current_agent_prompt(selected):
     orch = selected.orch
-    orch._session_id_default = "selected_s"
+    orch._session_id_default = orch.session_id = "selected_s"
     orch.get_setting = lambda key, default: default
 
     async def history(session, last_n):

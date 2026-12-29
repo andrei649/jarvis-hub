@@ -185,7 +185,7 @@ class _FailingPluginClient:
 
     async def post(self, url, **kwargs):
         self.calls.append({"url": str(url), **kwargs})
-        raise RuntimeError(RAW_FAILURE)
+        raise httpx.ConnectError(RAW_FAILURE)       # a kind of failure that another request can cure (H394)
 
 
 async def _no_sleep(_delay: float) -> None:

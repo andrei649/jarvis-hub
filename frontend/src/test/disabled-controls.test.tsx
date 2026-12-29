@@ -22,7 +22,15 @@ describe('CommsMode — seeded channel inbox rows stay disabled', () => {
     expect((screen.getByText(/^Reply via/) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByText('Hand to agent') as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByText('Archive') as HTMLButtonElement).disabled).toBe(true);
+    // The inbox is real: a disabled button says what is missing, not that the inbox is a preview.
+    for (const name of ['Hand to agent', 'Archive']) {
+      const title = screen.getByText(name).getAttribute('title');
+      expect(title).toMatch(/^not available/);
+      expect(title).not.toMatch(/preview/i);
+    }
     // Let the embedded RoomsPanel's mount fetch settle (rejected) inside act().
     await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+    // A sample row has no thread on the hub, so none is asked for.
+    expect(global.fetch.mock.calls.filter(([url]) => String(url).includes('/api/channels/inbox'))).toEqual([]);
   });
 });

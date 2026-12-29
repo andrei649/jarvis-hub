@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiPost } from '../api/client';
+import { SessionImportMany, undoImport } from './SessionImportMany';
+import { requestId } from './SessionPrune';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 type ArchiveOrigin = 'manual' | 'auto_idle' | 'imported';
@@ -13,7 +15,7 @@ type PlacementExtras = {
 type Preview = { preview_sha256: string; source_session_id: string; turn_count: number;
   title: string | null; archived: boolean; pinned: boolean; legacy: boolean; existing: boolean } & PlacementExtras;
 type Imported = { session_id: string; turn_count: number; title: string | null;
-  archived: boolean; pinned: boolean; existing: boolean } & PlacementExtras;
+  archived: boolean; pinned: boolean; existing: boolean; revision?: string | null } & PlacementExtras;
 
 const VALID_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -45,7 +47,8 @@ function validPreview(value: any): value is Preview {
 }
 function validImported(value: any): value is Imported {
   return validSummary(value) && typeof value.session_id === 'string'
-    && VALID_ID_RE.test(value.session_id) && typeof value.existing === 'boolean';
+    && VALID_ID_RE.test(value.session_id) && typeof value.existing === 'boolean'
+    && (value.revision === undefined || value.revision === null || /^[a-f0-9]{64}$/.test(value.revision));
 }
 function safeError(error: any): string {
   if (error?.name === 'AbortError') return 'File selection cancelled.';
@@ -59,6 +62,10 @@ export function SessionRestore({ onImported }: { onImported: (result: Imported) 
   const [pending, setPending] = useState<{ raw: string; preview: Preview } | null>(null);
   const [imported, setImported] = useState<Imported | null>(null);
   const [error, setError] = useState('');
+  const [many, setMany] = useState<File[] | null>(null);   // H141: several files, or a .jsonl
+  const [undo, setUndo] = useState<{ busy: boolean; undone: boolean; text: string } | null>(null);
+  const undoRequest = useRef('');                          // H141: one for every undo from this panel
+  if (!undoRequest.current) undoRequest.current = requestId();
   const generation = useRef(0);
   const confirming = useRef(false);
   const input = useRef<HTMLInputElement>(null);
@@ -66,11 +73,13 @@ export function SessionRestore({ onImported }: { onImported: (result: Imported) 
 
   const clear = () => {
     ++generation.current;
-    setPending(null); setImported(null); setError(''); setStage('idle');
+    setPending(null); setImported(null); setError(''); setStage('idle'); setMany(null); setUndo(null);
     if (input.current) input.current.value = '';
   };
-  const choose = async (file?: File) => {
+  const choose = async (files: File[]) => {
     if (confirming.current) return;
+    if (files.length > 1 || /\.jsonl$/i.test(files[0]?.name || '')) { clear(); setMany(files); return; }
+    const file = files[0];
     clear();
     if (!file) return;
     const request = ++generation.current;
@@ -119,16 +128,25 @@ export function SessionRestore({ onImported }: { onImported: (result: Imported) 
       if (generation.current === request) { setError(safeError(failure)); setPending(null); setStage('idle'); }
     } finally { confirming.current = false; }
   };
+  const undoOne = async () => {
+    if (!imported || undo?.busy) return;
+    const request = generation.current;
+    setUndo({ busy: true, undone: false, text: 'undoing…' });
+    const answer = await undoImport({ session_id: imported.session_id, revision: imported.revision ?? undefined }, undoRequest.current);
+    if (generation.current === request) setUndo({ busy: false, ...answer });
+    if (answer.undone) onImported(imported);
+  };
   return <section aria-label="Restore a portable chat" style={{ borderTop: '1px solid var(--panel-line)', paddingTop: 8, marginBottom: 8, overflowWrap: 'anywhere' }}>
-    <div style={{ fontSize: 'var(--n-fs-label)', marginBottom: 4 }}>Restore one portable chat</div>
+    <div style={{ fontSize: 'var(--n-fs-label)', marginBottom: 4 }}>Restore portable chats</div>
     <label style={{ display: 'block', fontSize: 'var(--n-fs-meta)' }}>Choose portable chat JSON
-      <input ref={input} aria-label="Choose portable chat JSON" type="file" accept=".json,application/json"
-        disabled={stage === 'importing'} onChange={(event) => void choose(event.target.files?.[0])}
+      <input ref={input} aria-label="Choose portable chat JSON" type="file" multiple accept=".json,.jsonl,application/json"
+        disabled={stage === 'importing'} onChange={(event) => void choose(Array.from(event.target.files || []))}
         style={{ display: 'block', maxWidth: '100%', marginTop: 4 }} />
     </label>
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
-      Up to 2 MiB, strict UTF-8. Choosing a file sends it to this hub for preview. No chat is saved until you confirm.
+      Up to 2 MiB a chat, strict UTF-8. Choose several files, or a .jsonl file with one chat per line, to pick from them. Choosing a file sends it to this hub for preview. No chat is saved until you confirm.
     </div>
+    {many && <SessionImportMany files={many} undoRequest={undoRequest.current} onImported={onImported} onClose={clear} />}
     {(stage === 'reading' || stage === 'previewing' || stage === 'importing') &&
       <div role="status">{stage === 'importing' ? 'Restoring chat…' : 'Checking portable chat…'}</div>}
     {pending && stage === 'ready' && <div style={{ marginTop: 6 }}>
@@ -158,6 +176,9 @@ export function SessionRestore({ onImported }: { onImported: (result: Imported) 
       {' · '}{imported.pinned ? 'pinned' : 'unpinned'}
       {imported.project_status === 'attached' && imported.project_id ? ` · project ${imported.project_id}` : ''}
       {imported.project_status === 'absent' && imported.requested_project_id ? ` · detached from missing project ${imported.requested_project_id}` : ''}.
+      {!imported.existing && imported.revision && !undo?.undone && <> <button className="tool-btn" disabled={!!undo?.busy}
+        aria-label={`undo import of ${imported.title || imported.session_id}`} onClick={() => void undoOne()}>undo import</button></>}
+      {undo && <> {undo.text}</>}
     </div>}
     {error && <div role="alert" style={{ color: 'var(--red)', fontSize: 'var(--n-fs-meta)', marginTop: 5 }}>{error}</div>}
   </section>;

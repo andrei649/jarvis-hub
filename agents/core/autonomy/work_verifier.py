@@ -47,6 +47,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from agents.core.autonomy.goal_probes import ProbeMiss
+
 logger = logging.getLogger("jarvis.work_verifier")
 
 # A check's outcome. `unverifiable` is deliberately distinct from `failed`: the
@@ -147,6 +149,11 @@ async def _run_probe(check: Check) -> CheckOutcome:
         value = check.probe()
         if inspect.isawaitable(value):
             value = await value
+    except ProbeMiss as miss:  # it looked, and says why the property does not hold
+        return CheckOutcome(
+            result="failed", check_id=check.id, describe=check.describe,
+            detail=_text(miss), required=check.required,
+        )
     except Exception as exc:  # a probe that blew up established nothing
         logger.warning("work verifier probe failed: %s", check.id, exc_info=True)
         return CheckOutcome(
@@ -173,9 +180,12 @@ async def _run_probe(check: Check) -> CheckOutcome:
     )
 
 
-def _added_criteria(snapshot: Mapping[str, Any], checks: Sequence[Check]) -> list[Check]:
+def _added_criteria(
+    snapshot: Mapping[str, Any], checks: Sequence[Check],
+    probe: Callable[[str], Callable[[], Any] | None] | None = None,
+) -> list[Check]:
     """The criteria the owner added mid-run (H462 ``/subgoal``) that ``checks`` does
-    not already cover, as REQUIRED checks with no probe.
+    not already cover, as REQUIRED checks, with the probe ``probe(text)`` finds, if any.
 
     Folded in here, at the grader, rather than left to whoever builds ``checks``: a
     wiring that forgot them would otherwise pass a run the owner said was not done
@@ -192,7 +202,8 @@ def _added_criteria(snapshot: Mapping[str, Any], checks: Sequence[Check]) -> lis
         describe = _text(row.get("describe"))
         if check_id and describe and check_id not in covered:
             covered.add(check_id)
-            added.append(Check(id=check_id, describe=describe, probe=None, required=True))
+            added.append(Check(id=check_id, describe=describe, required=True,
+                               probe=probe(describe) if probe is not None else None))
     return added
 
 
@@ -208,8 +219,12 @@ class WorkVerifier:
         checks: Sequence[Check],
         *,
         record: bool = True,
+        subgoal_probe: Callable[[str], Callable[[], Any] | None] | None = None,
     ) -> VerificationReport:
         """Probe every check, then hand the verdict to the ledger.
+
+        ``subgoal_probe`` finds the probe for a criterion the owner added mid-run, or
+        ``None``: that criterion then grades ``unverifiable``.
 
         ``record=False`` returns the report without writing it — used by the
         supervisor to look ahead mid-run without spending the run's one verdict.
@@ -220,7 +235,7 @@ class WorkVerifier:
         for attempt in range(_MAX_REGRADES + 1):
             snapshot = self._ledger.snapshot(run_id)
             unauthorised = tuple(int(seq) for seq in snapshot.get("unauthorised_steps", ()))
-            graded = [*declared, *_added_criteria(snapshot, declared)]
+            graded = [*declared, *_added_criteria(snapshot, declared, subgoal_probe)]
             outcomes = tuple([await _run_probe(check) for check in graded])
             report = self._grade(outcomes, unauthorised, snapshot)
             if not record:

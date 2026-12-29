@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from ..extensions.events import EXTENSION_EVENTS, prepare_smart_event_fields
-from .smart_approvals import SmartApprovalResult, terminal_args
+from .smart_approvals import SmartApprovalResult, guarded_request, request_line
 
 logger = logging.getLogger("jarvis.autonomy.smart_observers")
 
@@ -38,7 +38,7 @@ _CURRENT: ContextVar[SmartObservation | object | None] = ContextVar("smart_obser
 def _identity(snapshot: Mapping) -> str | None:
     """Bind one observation to the immutable copied queued request, not model text."""
     try:
-        if terminal_args(snapshot) is None:
+        if guarded_request(snapshot) is None:
             return None
         data = {key: snapshot[key] for key in (
             "id", "task_id", "snapshot_sha256", "tool", "agent", "summary", "args",
@@ -89,6 +89,13 @@ def score_scope(snapshot: Mapping):
             yield observation
 
 
+def _webhooks_hear(event: str) -> bool:
+    """H409: whether a webhook the owner registered hears *event*."""
+    from ..outbound_webhooks import OUTBOUND
+
+    return OUTBOUND.hears(event)
+
+
 def _hooks_watch(event: str) -> bool:
     try:
         from ..hooks.store import active_for
@@ -107,17 +114,19 @@ def requested(snapshot: Mapping) -> None:
         if observation.requested or _identity(snapshot) != observation.identity:
             return
         observation.requested = True  # Native retries cannot emit a second request.
-        args = terminal_args(snapshot)
-        if args is None or type(snapshot.get("summary")) is not str:
+        request = guarded_request(snapshot)
+        if request is None or type(snapshot.get("summary")) is not str:
             return
         raw = {"request_id": observation.request_id, "surface": "smart",
-               "command": args["command"], "description": snapshot["summary"]}
+               "command": request_line(*request), "description": snapshot["summary"]}
         clean = prepare_smart_event_fields("approval.smart.requested", raw)
         # Reuse only an already-redacted bounded excerpt for the decided event.
         observation.excerpts = {key: clean[key][:200] for key in ("command", "description")}
         report = EXTENSION_EVENTS.emit("approval.smart.requested", **clean)
-        # G17: an owner hook that watches the decision pairs with this request too.
-        observation.dispatched = report is not None or _hooks_watch("approval.decided")
+        # G17: an owner hook that watches the decision pairs with this request too, and so
+        # does a registered webhook (H409).
+        observation.dispatched = (report is not None or _hooks_watch("approval.decided")
+                                  or _webhooks_hear("approval.smart.decided"))
     except Exception:  # noqa: BLE001 — observers never decide whether a request proceeds
         logger.debug("smart request observation skipped")
 

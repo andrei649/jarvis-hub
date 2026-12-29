@@ -30,6 +30,11 @@ def _hash(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()[:12]
 
 
+def text_hash(content: str) -> str:
+    """A version's hash as the file reads back: a read turns every line ending into ``\\n``."""
+    return _hash(content.replace("\r\n", "\n").replace("\r", "\n"))
+
+
 class SoulVersionStore(JsonStore):
     # base default _serialize/_deserialize operate on self._data:
     # {agent_id: {"versions": [..], "ab": {...}}}
@@ -64,7 +69,8 @@ class SoulVersionStore(JsonStore):
             return dict(entry)
 
     def history(self, agent_id: str) -> list[dict]:
-        """Version metadata (no content), newest first."""
+        """Version metadata (no content), newest first. ``is_current`` is the newest one; which
+        one a running agent uses is ``soul_edit.version_in_force``."""
         with self._lock:
             versions = list(self._agent(agent_id)["versions"])
         head = versions[-1]["version"] if versions else None

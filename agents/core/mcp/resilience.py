@@ -14,10 +14,10 @@ were read as reference only):
   ping, a sampling answer and an elicitation card are all refused while either is engaged.
 
 Stdio idle / lifetime recycling is driven by the manager's supervisor pass
-(:meth:`MCPManager.tick`, state ``recycled``); process groups, the orphan reaper and the
-cross-process discovery lock are in ``process_guard.py``. What is *not* here (H556 stays
-partial): a schema cache with lazy connect, a resident parent-death watchdog, and a
-separate per-server connect cooldown.
+(:meth:`MCPManager.tick`, state ``recycled``); the saved tool lists behind the ``lazy``
+state are in ``schema_cache.py``; process groups, the watchdog, the orphan reaper and the
+cross-process discovery lock are in ``process_guard.py``. There is no connect cooldown
+besides the backoff, the breaker and the parked state.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import random
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,6 +41,17 @@ STATE_DISCONNECTED = "disconnected"
 STATE_REFUSED = "refused"
 #: H556 - stopped on purpose (idle or lifetime recycling); reconnected on its next use.
 STATE_RECYCLED = "recycled"
+#: H556 - registered from its saved tool list, never started in this run; starts on first use.
+STATE_LAZY = "lazy"
+#: Down on purpose, with nothing wrong: the next use starts it.
+DORMANT = frozenset({STATE_LAZY, STATE_RECYCLED})
+#: The states in which a live transport counts as connected. ``idle``: no connect was recorded,
+#: so only the transport speaks.
+UP = frozenset({STATE_CONNECTED, STATE_IDLE})
+
+
+#: How many connection events one server's record keeps, in memory.
+HISTORY = 50
 
 
 @dataclass(frozen=True)
@@ -77,14 +89,32 @@ class ServerHealth:
     next_retry_at: float | None = None
     breaker_open_until: float | None = None
     connect_ms: float | None = None
+    #: D41 — the owner signed in since the last connect began (:meth:`owner_acted`).
+    acted: bool = False
     reconnects: int = 0
     failures: list[float] = field(default_factory=list)
     counters: dict[str, int] = field(default_factory=dict)
+    #: What lay under the last failure (``http_status:403``, ``exited:1``): a stable word the
+    #: connect sets before it records the outcome. ``manage.explain`` reads both.
+    detail: str | None = None
+    #: The newest :data:`HISTORY` changes (connected, failed, stopped), reasons only.
+    history: deque = field(default_factory=lambda: deque(maxlen=HISTORY))
 
     # ── transitions ──────────────────────────────────────────────────────
 
+    def note(self, event: str, reason: str = "", *, now: float | None = None) -> None:
+        """Keep one event; the same one again only moves its time and its count."""
+        at = time.time() if now is None else now
+        last = self.history[-1] if self.history else None
+        detail = (self.detail or "") if reason else ""
+        if last and (last["event"], last["reason"], last["detail"]) == (event, reason, detail):
+            last["at"], last["count"] = at, last["count"] + 1
+            return
+        self.history.append({"at": at, "event": event, "reason": reason, "detail": detail, "count": 1})
+
     def begin(self, now: float | None = None) -> None:
         self.state = STATE_CONNECTING
+        self.acted = False
         self.attempts += 1
         self.last_attempt_at = time.time() if now is None else now
 
@@ -93,6 +123,8 @@ class ServerHealth:
         if self.consecutive_failures or self.state in (STATE_BACKOFF, STATE_OPEN, STATE_PARKED):
             self.reconnects += 1
         self.state = STATE_CONNECTED
+        self.detail = None
+        self.note("connected", now=now)
         # ``consecutive_failures`` is NOT reset here: a connect only proves itself by
         # staying up for the breaker window (:meth:`lost`). A server that connects and
         # dies again and again therefore keeps counting and parks after max_retries.
@@ -111,6 +143,7 @@ class ServerHealth:
         now = time.time() if now is None else now
         p = self.policy
         self.last_error = str(reason or "connect_failed")[:200]
+        self.note("failed", self.last_error, now=now)
         self.consecutive_failures += 1
         self.failures = [t for t in self.failures if t > now - p.breaker_window] + [now]
         if self.consecutive_failures > p.max_retries:
@@ -137,6 +170,13 @@ class ServerHealth:
                 self.consecutive_failures = 0
             self.failed(reason, now=now)
 
+    def ended(self) -> None:
+        """A connected server answered that it no longer keeps what was agreed (it was replaced or
+        restarted, or forgot the session): nothing failed, so the next use may agree again at once."""
+        if self.state == STATE_CONNECTED:
+            self.state = STATE_BACKOFF
+            self.next_retry_at = None
+
     def stable(self, now: float | None = None) -> bool:
         """Connected for at least the breaker window."""
         now = time.time() if now is None else now
@@ -144,15 +184,36 @@ class ServerHealth:
                 and now - self.last_ok_at >= self.policy.breaker_window)
 
     def refused(self, reason: str) -> None:
-        """A configuration refusal (unsafe command, transport off): retrying cannot help."""
+        """A configuration refusal (unsafe command, transport off), or access the server denied:
+        retrying cannot help, so nothing is scheduled until the owner acts. One who signed in
+        meanwhile has acted: what was refused is the sign-in before, and the new one is tried."""
+        if self.acted:
+            self.failed(reason)
+            return
         self.last_error = str(reason or "refused")[:200]
+        self.note("refused", self.last_error)
         self.state = STATE_REFUSED
         self.next_retry_at = None
         self.breaker_open_until = None
 
+    def owner_acted(self) -> None:
+        """D41 — the owner did what a refusal waited for (signed in): one that is wanted up may
+        be tried again now. Whether it is wanted is the server's to say, not this record's."""
+        self.acted = True
+        if self.state == STATE_REFUSED:
+            self.state = STATE_BACKOFF
+
     def stopped(self) -> None:
         """The owner disconnected or removed the server: no retries are scheduled."""
+        if self.state not in (STATE_IDLE, STATE_DISCONNECTED):
+            self.note("disconnected")
         self.state = STATE_DISCONNECTED
+        self.next_retry_at = None
+        self.breaker_open_until = None
+
+    def lazy(self) -> None:
+        """Wanted, but not started: its saved tool list is offered (``schema_cache.py``)."""
+        self.state = STATE_LAZY
         self.next_retry_at = None
         self.breaker_open_until = None
 

@@ -32,7 +32,7 @@ async def test_early_reason_reply_waits_for_prompt_registration_without_stalling
             return httpx.Response(200, json={'ok': True, 'result': {'message_id': 77}})
         return httpx.Response(200, json={'ok': True, 'result': {'message_id': 88}})
 
-    async def model_turn(chat_id, user_id, text, *, spoken=False):
+    async def model_turn(chat_id, user_id, text, *, spoken=False, **_meta):
         model_turns.append((chat_id, text))
         if chat_id == 43:
             other_finished.set()
@@ -97,7 +97,7 @@ async def test_unknown_reply_falls_back_once_before_later_chat_turn(tmp_path):
             return httpx.Response(200, json={'ok': True, 'result': {'message_id': 77}})
         return httpx.Response(200, json={'ok': True, 'result': {'message_id': 88}})
 
-    async def model_turn(chat_id, user_id, text, *, spoken=False):
+    async def model_turn(chat_id, user_id, text, *, spoken=False, **_meta):
         model_turns.append((chat_id, text))
         if chat_id == 43:
             other_finished.set()

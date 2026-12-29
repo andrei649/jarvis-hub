@@ -19,8 +19,18 @@ that something happened. Four properties make that different in kind from a hook
   and returns. Delivery happens on its own task, because an observer runs in a
   container and a container start is measured in seconds while the hot paths that
   emit here budget milliseconds.
-* **The backlog is bounded.** Past `max_pending` deliveries in flight, events are
-  dropped and counted. A slow or crashed observer costs a counter, never the chat.
+* **In order, one at a time.** Each extension has one line (`event_lanes`): it is told
+  of the next event when it is done with the one before, in the order they happened. A
+  slow extension delays only itself.
+* **The backlog is bounded.** Past `MAX_PENDING_EACH` deliveries of one extension, or
+  `max_pending` of all, events are dropped and counted. A slow or crashed observer costs
+  a counter, never the chat.
+* **It ends with the agreement.** `cancel` drops what waits for an extension and ends the
+  delivery that runs; the runtime calls it when the extension is deactivated.
+
+Every event here is of the ``observe`` class (:data:`EFFECT`). Those that decide
+(``tool.before``, ``verify.before_stop``, ``command.before`` and ``message.before``) exist for the
+owner's own hooks only (``hooks.store.EVENTS``) and cannot be declared by an extension.
 
 The cost of that isolation is real and worth naming: one container per delivered
 event. This is not a hot-path hook system and is not trying to be one.
@@ -31,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import itertools
 import logging
 import threading
@@ -38,6 +49,7 @@ import time
 import uuid
 from typing import Any
 
+from ..event_lanes import EventLanes
 from .manifest import EVENTS
 
 logger = logging.getLogger("jarvis.extensions.events")
@@ -52,28 +64,32 @@ FIELDS: dict[str, tuple[str, ...]] = {
     "tool.completed": ("tool", "status"),
     "approval.smart.requested": ("request_id", "surface", "command", "description"),
     "approval.smart.decided": ("request_id", "surface", "command", "description", "choice", "decided_by"),
+    "message.received": ("channel", "session_id", "turn_id", "chars"),
+    "turn.completed": ("channel", "session_id", "turn_id", "status", "duration_ms"),
+    "session.reset": ("session_id", "previous_session_id"),
+    "model.requested": ("request_id", "turn_id", "session_id", "agent_id", "provider", "model"),
+    "model.completed": ("request_id", "turn_id", "session_id", "agent_id", "provider", "model", "http_status",
+                        "duration_ms"),
+    "model.failed": ("request_id", "turn_id", "session_id", "agent_id", "provider", "model", "reason", "http_status",
+                     "duration_ms"),
+    "subagent.started": ("subagent_id", "agent_id", "session_id", "child_session_id"),
+    "subagent.stopped": ("subagent_id", "agent_id", "session_id", "child_session_id", "status", "duration_ms"),
+    "task.claimed": ("task_id", "board", "agent_id", "run_id"),
+    "task.completed": ("task_id", "board", "agent_id", "run_id"),
+    "task.blocked": ("task_id", "board", "agent_id", "run_id"),
+    "reaction.changed": ("channel", "chat_kind", "chat_ref", "message_ref", "sender_ref", "added", "removed"),
+    "approval.waiting": ("task_id", "kind", "agent_id", "risk_tier"),
+    "job.completed": ("job_id", "run_id", "status", "duration_ms"),
+    "context.compacted": ("session_id", "kind", "method", "messages_left_out"),
 }
+#: What an extension can do with any of them: see it. ``hooks.store`` names the other class.
+EFFECT = "observe"
 SMART_EVENTS = frozenset({"approval.smart.requested", "approval.smart.decided"})
 MAX_FIELD_CHARS = 200
 MAX_PENDING = 64
+#: The most of them that one extension may hold, so that one which hangs leaves room.
+MAX_PENDING_EACH = 32
 DELIVERY_TIMEOUT_SECONDS = 60.0
-
-
-class _Reservation:
-    """One admission slot, released at most once on any completion path."""
-
-    def __init__(self, bus: ExtensionEventBus) -> None:
-        self.bus = bus
-        self.released = False
-
-    def release(self, *, dropped: bool = False) -> None:
-        with self.bus._admission_lock:
-            if self.released:
-                return
-            self.released = True
-            self.bus._reserved -= 1
-            if dropped:
-                self.bus.dropped += 1
 
 
 class ExtensionEventBus:
@@ -83,13 +99,14 @@ class ExtensionEventBus:
                  timeout: float = DELIVERY_TIMEOUT_SECONDS, loop=None) -> None:
         self.runtime = runtime
         self._clock = clock
-        self._max_pending = max(1, int(max_pending))
+        #: extension id -> what its observer did not take since the hub started, for the owner to see.
+        self.trouble: dict[str, dict] = {}
+        self._trouble_lock = threading.Lock()
+        self._lanes = EventLanes(each=min(MAX_PENDING_EACH, max(1, int(max_pending))), total=max_pending)
         self._timeout = max(0.001, float(timeout))
         self._sequence = itertools.count(1)
-        self._pending: set[asyncio.Task] = set()
-        self._admission_lock = threading.Lock()
-        self._reserved = 0
-        self.dropped = 0
+        self._loop_lock = threading.Lock()
+        self._unscheduled = 0
         # Captured so an emitter that is *not* on the event loop still reaches it.
         # The tool loop hands its events to a worker thread, so without this the
         # busiest of the four events would silently never be delivered.
@@ -97,6 +114,15 @@ class ExtensionEventBus:
         if self._loop is None:
             with contextlib.suppress(RuntimeError):
                 self._loop = asyncio.get_running_loop()
+        # An extension that is deactivated hears nothing more, and stops hearing what it hears.
+        retired = getattr(runtime, "on_retire", None)
+        if isinstance(retired, list):
+            retired.append(self.cancel)
+
+    @property
+    def dropped(self) -> int:
+        """Deliveries that were given up: no room, or no loop to run on."""
+        return self._lanes.dropped + self._unscheduled
 
     # ── the payload ──────────────────────────────────────────────────────────
     def _payload(self, event: str, fields: dict) -> dict:
@@ -185,64 +211,43 @@ class ExtensionEventBus:
         try:
             async with asyncio.timeout(self._timeout):
                 await self.runtime.observe(extension_id, event, payload)
-        except Exception:
-            # An observer's failure is its own. It is logged and it ends there.
+        except TimeoutError:
+            logger.info("extension %s did not observe %s: it took longer than %g seconds and was stopped",
+                        extension_id, event, self._timeout)
+            self._note(extension_id, "failed", "extension_timeout")
+        except Exception as exc:
+            # An observer's failure is its own. It is logged and counted, and it ends there.
             logger.info("extension %s did not observe %s", extension_id, event, exc_info=True)
+            reason = getattr(exc, "reason", None)
+            self._note(extension_id, "failed", reason if isinstance(reason, str) else "extension_failed")
 
-    def _reserve(self) -> _Reservation | None:
-        """Count callbacks waiting on the loop as well as tasks already running."""
-        with self._admission_lock:
-            if self._reserved >= self._max_pending:
-                self.dropped += 1
-                return None
-            self._reserved += 1
-            return _Reservation(self)
-
-    def _count_dropped(self, count: int) -> None:
-        with self._admission_lock:
-            self.dropped += count
-
-    def _finished(self, task: asyncio.Task, reservation: _Reservation) -> None:
-        self._pending.discard(task)
-        reservation.release()
-
-    def _spawn(self, loop, extension_id: str, event: str, payload: dict,
-               reservation: _Reservation) -> bool:
-        """Create a task on the pinned loop for an already admitted delivery."""
-        coroutine = self._deliver(extension_id, event, payload)
+    def _note(self, extension_id: str, what: str, reason: str) -> None:
+        """Count it against the package that runs now, so that a new version starts from nothing."""
+        active = getattr(self.runtime, "active", None)
         try:
-            if event in SMART_EVENTS:
-                task = loop.create_task(coroutine, context=contextvars.Context())
-            else:
-                task = loop.create_task(coroutine)
+            package = next((row.package_hash for row in active() if row.manifest.id == extension_id), None) if active else None
         except Exception:
-            coroutine.close()
-            reservation.release(dropped=True)
-            return False
-        try:
-            self._pending.add(task)
-            task.add_done_callback(lambda done: self._finished(done, reservation))
-        except Exception:
-            self._pending.discard(task)
-            with contextlib.suppress(Exception):
-                task.cancel()
-            reservation.release(dropped=True)
-            return False
-        return True
+            package = None
+        with self._trouble_lock:
+            row = self.trouble.get(extension_id)
+            if row is None or (package is not None and row["package_hash"] != package):
+                row = self.trouble[extension_id] = {"package_hash": package, "failed": 0, "dropped": 0, "reason": ""}
+            row[what] += 1
+            row["reason"] = reason
 
     def _target_loop(self):
-        """The loop to deliver on, and whether this thread is already running it."""
+        """The loop to deliver on, or None when there is none."""
         try:
             running = asyncio.get_running_loop()
         except RuntimeError:
             running = None
-        with self._admission_lock:
+        with self._loop_lock:
             if self._loop is None and running is not None:
                 self._loop = running
             loop = self._loop
         if loop is None or loop.is_closed():
-            return None, False
-        return loop, loop is running
+            return None
+        return loop
 
     def emit(self, event: str, **fields) -> dict:
         """Schedule observation without awaiting delivery; invalid payloads raise.
@@ -265,40 +270,40 @@ class ExtensionEventBus:
                   "observers": list(targets), "delivered": [], "dropped": 0}
         if not targets:
             return report
-        loop, inline = self._target_loop()
+        loop = self._target_loop()
         if loop is None:
             # Nothing to schedule on. Say so rather than blocking a sync caller on a
             # container start.
             report["dropped"] = len(targets)
-            self._count_dropped(len(targets))
+            with self._loop_lock:
+                self._unscheduled += len(targets)
             return report
+        # The guardian's events leave the approval's context behind; the others keep the
+        # context they were emitted in, as a task made on the spot would.
+        context = contextvars.Context() if event in SMART_EVENTS else None
         for extension_id in targets:
-            reservation = self._reserve()
-            if reservation is None:
-                report["dropped"] += 1
-                continue
-            if inline:
-                if not self._spawn(loop, extension_id, event, dict(payload), reservation):
-                    report["dropped"] += 1
-                    continue
+            delivery = functools.partial(self._deliver, extension_id, event, dict(payload))
+            if self._lanes.put(extension_id, extension_id, delivery, loop=loop,
+                               context=context.copy() if context is not None else None):
+                report["delivered"].append(extension_id)
             else:
-                try:
-                    loop.call_soon_threadsafe(self._spawn, loop, extension_id, event,
-                                              dict(payload), reservation)
-                except Exception:
-                    reservation.release(dropped=True)
-                    report["dropped"] += 1
-                    continue
-            report["delivered"].append(extension_id)
+                report["dropped"] += 1
+                if not loop.is_closed():
+                    self._note(extension_id, "dropped", "too_many_events_waiting")
         return report
 
+    def cancel(self, extension_id: str) -> int:
+        """Tell this extension nothing more: drop what waits for it and end the delivery under
+        way (its container is stopped). Waits for nothing. Returns how many never started."""
+        return self._lanes.cancel(extension_id, running=True)
+
     async def drain(self, timeout: float | None = None) -> int:
-        """Await a snapshot of created tasks, not callbacks still queued on the loop."""
-        pending = tuple(self._pending)
-        if not pending:
-            return 0
-        await asyncio.wait(pending, timeout=timeout)
-        return len(pending)
+        """Wait until nothing is under way or waiting on this loop; how many there were."""
+        return await self._lanes.drain(timeout)
+
+    async def aclose(self, grace: float) -> None:
+        """The hub stops: what is under way gets *grace* seconds, the rest is dropped."""
+        await self._lanes.aclose(grace)
 
 
 def prepare_smart_event_fields(event: str, fields: dict) -> dict:
@@ -333,10 +338,15 @@ class _BoundBus:
     def unbind(self) -> None:
         self.bus = None
 
+    def cancel(self, extension_id: str) -> int:
+        """End what this extension is being told (:meth:`ExtensionEventBus.cancel`)."""
+        return self.bus.cancel(extension_id) if self.bus is not None else 0
+
     def emit(self, event: str, **fields) -> dict | None:
         if event not in EVENTS or event not in FIELDS:
             raise ValueError("unknown_event")
         _owner_hooks(event, fields)
+        _outbound(event, fields)
         bus = self.bus
         if bus is None:
             return None
@@ -357,6 +367,10 @@ OWNER_HOOK_EVENTS = {
     "tool.completed": "tool.after",
     "approval.smart.requested": "approval.requested",
     "approval.smart.decided": "approval.decided",
+    **{name: name for name in (
+        "message.received", "turn.completed", "session.reset", "model.requested", "model.completed", "model.failed",
+        "subagent.started", "subagent.stopped", "task.claimed", "task.completed", "task.blocked", "reaction.changed",
+        "approval.waiting", "job.completed", "context.compacted")},
 }
 
 
@@ -378,8 +392,42 @@ def _owner_hooks(event: str, fields: dict) -> None:
         logger.debug("owner hook observation failed", exc_info=True)
 
 
+def _outbound(event: str, fields: dict) -> None:
+    """H409: the same event for the webhooks the owner registered (``outbound_webhooks``).
+    With none that wants it this is one lookup; it never waits and never raises."""
+    from agents.core.outbound_webhooks import publish
+
+    publish(event, fields)
+
+
 EXTENSION_EVENTS = _BoundBus()
 
 
-__all__ = ["DELIVERY_TIMEOUT_SECONDS", "EXTENSION_EVENTS", "FIELDS", "MAX_PENDING",
-           "ExtensionEventBus", "prepare_smart_event_fields"]
+def tell(event: str, **fields) -> None:
+    """Emit from a place that must not fail for it: a wrong event or field is logged."""
+    try:
+        EXTENSION_EVENTS.emit(event, **fields)
+    except Exception:  # noqa: BLE001 — observation never breaks what it observes
+        logger.warning("the lifecycle event %s could not be sent", event, exc_info=True)
+
+
+def tell_session_moved(previous: object, created: object) -> None:
+    """A conversation took the place of another one (or is the first there): the old one
+    ended, the new one started, and, when there was an old one, which replaced which."""
+    if previous:
+        tell("session.ended", session_id=str(previous))
+    tell("session.started", session_id=str(created))
+    if previous:
+        tell("session.reset", session_id=str(created), previous_session_id=str(previous))
+
+
+async def close_observers(grace: float) -> None:
+    """The hub stops: end what the owner's hooks and the extensions are still being told."""
+    from ..hooks import runner
+
+    bus = EXTENSION_EVENTS.bus
+    await asyncio.gather(runner.aclose(grace), *([bus.aclose(grace)] if bus is not None else []))
+
+
+__all__ = ["DELIVERY_TIMEOUT_SECONDS", "EFFECT", "EXTENSION_EVENTS", "FIELDS", "MAX_PENDING", "MAX_PENDING_EACH",
+           "ExtensionEventBus", "close_observers", "prepare_smart_event_fields", "tell", "tell_session_moved"]

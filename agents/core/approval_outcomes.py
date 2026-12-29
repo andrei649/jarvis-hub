@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -11,6 +12,8 @@ from dataclasses import dataclass, field
 from .commands import Principal
 from .security.quarantine import fence_tool_result
 
+logger = logging.getLogger('jarvis.approval_outcomes')
+
 MAX_OBSERVATIONS = 8
 MAX_BYTES = 4096
 MAX_PER_TURN = 64
@@ -19,6 +22,10 @@ TERMINAL_RETENTION_DAYS = 30
 DENIAL_NOTICE = 'The security reviewer denied this operation. Explain the denial and ask the owner for guidance.'
 # H486: the owner's own rejections, and approvals nobody answered before their
 # deadline, feed the same tally as the reviewer's denials.
+DENIAL_STOP_NOTICE = (
+    'Nothing was queued: the owner or the security reviewer has just refused several requests of this '
+    'conversation. Say what you wanted to do and why, and ask the owner. The owner\'s next message '
+    'lets you ask again.')
 DENIAL_BREAKER_NOTICE = (
     'Repeated operations were denied by the security reviewer or the owner, or expired '
     'unanswered. STOP attempting variations of the blocked operation. Explain the denial '
@@ -38,6 +45,8 @@ class ApprovalTurnContext:
     principal_key: str = field(repr=False)
     turn_id: str
     _session_is_live: Callable[[str, str], bool] = field(repr=False, compare=False)
+    _denial_stop: Callable[[ApprovalTurnContext], dict | None] | None = field(
+        default=None, repr=False, compare=False)
     _lifetime: _Lifetime = field(default_factory=_Lifetime, repr=False, compare=False)
     _invocation_outcomes: list[dict] = field(default_factory=list, repr=False, compare=False)
     _visible_invocation_revisions: set[str] = field(default_factory=set, repr=False, compare=False)
@@ -63,7 +72,9 @@ _TOOL: ContextVar[ToolApprovalContext | None] = ContextVar('chat_approval_tool',
 
 
 def open_approval_turn(*, session_id: str, session_instance: str, principal: Principal,
-                       session_is_live: Callable[[str, str], bool]) -> ApprovalTurnContext | None:
+                       session_is_live: Callable[[str, str], bool],
+                       denial_stop: Callable[[ApprovalTurnContext], dict | None] | None = None,
+                       ) -> ApprovalTurnContext | None:
     if not isinstance(principal, Principal) or principal.admin is not True:
         return None
     if principal.channel == 'web':
@@ -80,7 +91,7 @@ def open_approval_turn(*, session_id: str, session_instance: str, principal: Pri
         return None
     context = ApprovalTurnContext(session_id, session_instance,
                                   json.dumps(key, separators=(',', ':')), uuid.uuid4().hex,
-                                  session_is_live)
+                                  session_is_live, denial_stop)
     return context if context.live() else None
 
 
@@ -97,6 +108,33 @@ def close_approval_turn(context: ApprovalTurnContext | None, token) -> None:
 def current_approval_turn() -> ApprovalTurnContext | None:
     context = _TURN.get()
     return context if isinstance(context, ApprovalTurnContext) and context.live() else None
+
+
+_OWNERS_OWN: ContextVar[bool] = ContextVar('owners_own_request', default=False)
+
+
+@contextmanager
+def owners_own_request():
+    """Around a gated call the owner typed as a command (a quick command, ``/verify``): the
+    refusals the breaker counts were of the model's requests, so its hold is not for this."""
+    token = _OWNERS_OWN.set(True)
+    try:
+        yield
+    finally:
+        _OWNERS_OWN.reset(token)
+
+
+def denial_stop() -> dict | None:
+    """H486: why this turn may not queue another gated request, or None (also outside a chat)."""
+    context = current_approval_turn()
+    if context is None or context._denial_stop is None or _OWNERS_OWN.get():
+        return None
+    try:
+        return context._denial_stop(context)
+    except Exception:
+        # The same store takes the card: when it cannot be read, no card is made either.
+        logger.warning('the denial count could not be read for this turn', exc_info=True)
+        return None
 
 
 def record_invocation_outcome(context: ApprovalTurnContext, item: dict) -> None:
@@ -160,6 +198,24 @@ def tool_approval_scope(tool: str | None):
         if producer is not None:
             producer.lifetime.closed = True
         _TOOL.reset(token)
+
+
+# H554: an approved card runs outside any turn. This names the conversation that queued it.
+_APPROVED_FOR: ContextVar[tuple[str, str] | None] = ContextVar('approved_call_conversation', default=None)
+
+
+@contextmanager
+def approved_conversation_scope(conversation: tuple[str, str] | None):
+    token = _APPROVED_FOR.set(conversation)
+    try:
+        yield
+    finally:
+        _APPROVED_FOR.reset(token)
+
+
+def approved_conversation() -> tuple[str, str] | None:
+    """``(session_id, session_instance)`` behind the approved call that is running, or None."""
+    return _APPROVED_FOR.get()
 
 
 def current_tool_approval() -> ToolApprovalContext | None:

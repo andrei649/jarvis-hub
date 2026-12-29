@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 from agents.core.paths import data_path
 
 from .persistence import JsonStore
+from .session_access import signature
 
 DEFAULT_PATH = data_path("canvas.json")
 
@@ -74,13 +75,13 @@ def _list_of_str(v, max_items: int, item_len: int) -> list[str]:
 
 #: H309 — the HUD places a tip or a tour step only on an element that carries one of
 #: these ``data-anchor`` names (frontend/src/pointer.tsx holds the same list): the rail's
-#: modes, the message box, the Decision Inbox panel and the Console button. Nothing
+#: modes, the preview of a page, the message box, the Decision Inbox panel and the Console button. Nothing
 #: else on the page can be pointed at, and never a single approve or reject button.
 POINTER_ANCHORS = (
     "mode.cockpit", "mode.chat", "mode.projects", "mode.agents", "mode.trust", "mode.memory",
     "mode.autonomy", "mode.build", "mode.observe", "mode.interop", "mode.finance", "mode.health",
     "mode.knowledge", "mode.family", "mode.comms", "mode.admin",
-    "composer", "decisions", "console",
+    "preview", "composer", "decisions", "console",
 )
 MAX_TOUR_STEPS = 8
 MAX_CAPTION = 160
@@ -194,6 +195,7 @@ class CanvasStore(JsonStore):
             "payload": clean,
             "pinned": bool(pinned),
             "created_at": time.time(),
+            **signature(),                         # H435: a guest sees what guests put here
         }
         with self._lock:
             self._elements.append(el)

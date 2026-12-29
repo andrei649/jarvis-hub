@@ -11,10 +11,13 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
+from agents.core import retention
 from agents.core.security.audit import AuditLogger
 from agents.core.security.types import (
     ScanFinding,
@@ -178,6 +181,149 @@ def test_full_table_downgrade_is_rejected(tmp_path, monkeypatch):
         assert first_bad == 1
     finally:
         after.close()
+
+
+@pytest.mark.parametrize("label", ["sha256", "hmac-sha256"])
+def test_a_table_rewritten_without_hashes_is_rejected(tmp_path, monkeypatch, label):
+    """ADV-006/ADV-151: the same rewrite with no hash at all. A blank ``row_hash`` is read as a row
+    from before the hash columns, so blanking every row left nothing to check, and the
+    status page called the result tamper-evident when the rows kept their keyed label."""
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", "the-real-key")
+    db = str(tmp_path / "audit.db")
+    audit = AuditLogger(db_path=db)
+    _log_n(audit)
+    audit.close()
+    con = sqlite3.connect(db)
+    try:
+        con.execute("UPDATE security_events SET content_preview='attacker text', row_hash='', "
+                    "prev_hash='', hash_algo=?", (label,))
+        con.commit()
+    finally:
+        con.close()
+
+    after = AuditLogger(db_path=db)
+    try:
+        assert after.verify_chain() == (False, 1)
+        status = after.chain_status()
+        assert status["valid"] is False and status["tamper_evident"] is False
+    finally:
+        after.close()
+
+
+def test_one_row_added_without_the_key_does_not_read_as_written(tmp_path, monkeypatch):
+    """ADV-011: `newest` and `holds` read one row, and took a plain sha256 row for as good as a
+    signed one. A row from before the key still counts."""
+    import hashlib
+
+    db = str(tmp_path / "audit.db")
+    monkeypatch.delenv("JARVIS_AUDIT_KEY", raising=False)
+    old = AuditLogger(db_path=db)
+    old_hash = old.log(SecurityEvent(event_type=SecurityEventType.AUDIT_LOG, timestamp=1.0,
+                                     content_preview="", action_taken="note:old"))
+    old.close()
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", "the-real-key")
+    keyed = AuditLogger(db_path=db)
+    try:
+        assert keyed.holds(old_hash, "note:old") and keyed.newest("note:")[2] is True
+        tail = keyed.log(SecurityEvent(event_type=SecurityEventType.AUDIT_LOG, timestamp=2.0,
+                                       content_preview="", action_taken="note:signed"))
+        assert keyed.newest("note:")[1:] == ("note:signed", True)
+        forged = hashlib.sha256(f"{tail}|3.0|audit_log|[]||note:forged".encode()).hexdigest()
+        con = sqlite3.connect(db)
+        try:
+            con.execute("INSERT INTO security_events (timestamp, event_type, findings_json, content_preview, "
+                        "action_taken, row_hash, prev_hash, hash_algo) "
+                        "VALUES (3.0, 'audit_log', '[]', '', 'note:forged', ?, ?, 'sha256')", (forged, tail))
+            con.commit()
+        finally:
+            con.close()
+        assert keyed.newest("note:")[1:] == ("note:forged", False)
+        assert keyed.holds(forged, "note:forged") is False
+        assert keyed.holds(old_hash, "note:old") and keyed.holds(tail, "note:signed")
+    finally:
+        keyed.close()
+
+
+def test_a_row_with_a_whole_number_for_its_time_verifies(tmp_path, monkeypatch):
+    """The hash covered `5` and the database gives back `5.0`, so such a row read as tampered with."""
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", "the-real-key")
+    audit = AuditLogger(db_path=str(tmp_path / "audit.db"))
+    try:
+        audit.log(SecurityEvent(event_type=SecurityEventType.AUDIT_LOG, timestamp=5,
+                                content_preview="whole second", action_taken="logged"))
+        assert audit.verify_chain() == (True, None)
+    finally:
+        audit.close()
+
+
+def test_a_blank_row_that_calls_itself_keyed_is_rejected_at_the_head(tmp_path, monkeypatch):
+    """A keyed row never lacks its hash, so one put before the first real row is not a legacy row."""
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", "the-real-key")
+    db = str(tmp_path / "audit.db")
+    audit = AuditLogger(db_path=db)
+    _log_n(audit)
+    audit.close()
+    con = sqlite3.connect(db)
+    try:
+        con.execute("INSERT INTO security_events (id, timestamp, event_type, findings_json, content_preview, "
+                    "action_taken, row_hash, prev_hash, hash_algo) "
+                    "VALUES (0, 1.0, 'audit_log', '[]', 'planted', 'logged', '', '', 'hmac-sha256')")
+        con.commit()
+    finally:
+        con.close()
+    after = AuditLogger(db_path=db)
+    try:
+        assert after.verify_chain() == (False, 0)
+    finally:
+        after.close()
+
+
+def test_rows_from_before_the_hash_columns_still_verify_under_a_key(tmp_path, monkeypatch):
+    """The state the blank-row rule exists for: old rows without a hash, then keyed ones."""
+    monkeypatch.delenv("JARVIS_AUDIT_KEY", raising=False)
+    db = str(tmp_path / "audit.db")
+    old = AuditLogger(db_path=db)
+    _log_n(old, 2)
+    old.close()
+    con = sqlite3.connect(db)
+    try:
+        con.execute("UPDATE security_events SET row_hash='', prev_hash=''")
+        con.commit()
+    finally:
+        con.close()
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", "key-set-on-an-old-chain")
+    keyed = AuditLogger(db_path=db)
+    try:
+        assert keyed.verify_chain() == (False, 1)      # nothing keyed yet: not vouched for
+        _log_n(keyed, 1)
+        assert keyed.verify_chain() == (True, None)
+        assert keyed.chain_status()["integrity"] == "mixed"
+    finally:
+        keyed.close()
+
+
+def test_retention_does_not_sign_an_edited_row(tmp_path, monkeypatch):
+    """ADV-011: a prune hashes the rows that stay again, with the key. Over an edited row that
+    would turn a chain that does not verify into one that does."""
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", "the-real-key")
+    db = str(tmp_path / "audit.db")
+    audit = AuditLogger(db_path=db)
+    for i in range(4):
+        audit.log(SecurityEvent(event_type=SecurityEventType.AUDIT_LOG, timestamp=1000.0 + i,
+                                content_preview=f"payment {i} refused", action_taken="logged"))
+    try:
+        con = sqlite3.connect(db)
+        try:
+            con.execute("UPDATE security_events SET content_preview='payment approved' WHERE id=3")
+            con.commit()
+        finally:
+            con.close()
+        assert audit.verify_chain() == (False, 3)
+        assert retention.purge_old_audit(1, audit, now=1002.0 + 86400)["deleted"] == 0
+        assert audit.verify_chain() == (False, 3), "retention signed the edited row"
+        assert audit.count() == 4
+    finally:
+        audit.close()
 
 
 def test_legacy_chain_fails_closed_once_a_key_is_configured(tmp_path, monkeypatch):

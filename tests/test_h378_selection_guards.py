@@ -309,7 +309,7 @@ class Runner:
 
     def arm(self, **kw):
         self.armed.append(kw)
-        job = type("J", (), {"id": "j1", "action": {}, "options": kw.get("options") or {},
+        job = type("J", (), {"id": "j1", "name": kw.get("name"), "action": {}, "options": kw.get("options") or {},
                              "as_dict": lambda s: {"id": "j1"}})()
         self.jobs["j1"] = job
         return job, None, "armed"

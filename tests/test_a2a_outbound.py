@@ -250,14 +250,14 @@ def test_a_public_peer_name_that_resolves_to_the_lan_is_refused(registry, broker
 # ── keys ─────────────────────────────────────────────────────────────────────
 
 def test_a_peer_key_goes_only_to_that_peer(registry, broker, peers, tmp_path):
-    # alpha's card routes its RPC to beta: in a fan-out both are allowed origins, but
-    # alpha's credential handle must never be turned into alpha's token on beta's origin.
+    # alpha's card routes its RPC to beta. Each call of a fan-out may reach its own peer
+    # only, so alpha's credential handle never comes near beta's origin.
     peers.cards["alpha.example"] = {"name": "alpha", "supportedInterfaces": [
         {"protocolBinding": "JSONRPC", "url": "https://beta.example/a2a"}]}
     out = run(_outbound(registry, broker, peers, tmp_path).run(
         "a2a_orchestrate", {"capability": "research", "message": "hi", "mode": "all"}))
     # alpha's task is refused at the guard; beta still answers (per-peer results).
-    assert out["refused"] == ["credential_for_another_origin"]
+    assert out["refused"] == ["origin_not_allowed"]
     assert "hello from beta.example" in out["text"]
     for request in peers.requests:
         auth = request.headers.get("authorization", "")

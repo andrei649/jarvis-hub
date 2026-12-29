@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { say } from '../romanian/words';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
+import { readDataUrl } from '../native-files';
 import { Card } from '../panel-kit';
 import { LABEL } from '../theme/type';
+
+/** What the hatch route takes as base64 (1,500,000 characters), as a file. */
+const REFERENCE_BYTES = 1_120_000;
 
 export type AgentPetState = 'idle' | 'thinking' | 'tool' | 'finishing' | 'failing';
 
@@ -396,13 +401,10 @@ export function PetsPanel() {
   const onRefFile = (ev: React.ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setRefImageB64(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    readDataUrl(file, REFERENCE_BYTES).then(setRefImageB64, (err) => {
+      setRefImageB64('');
+      setStatusNote(`reference picture not taken: ${err.message}`);
+    });
   };
 
   const generateDrafts = async () => {
@@ -595,7 +597,7 @@ export function PetsPanel() {
             >
               {(['idle', 'thinking', 'tool', 'finishing', 'failing'] as AgentPetState[]).map((st) => (
                 <option key={st} value={st}>
-                  {st}
+                  {say(st)}
                 </option>
               ))}
             </select>
@@ -631,7 +633,7 @@ export function PetsPanel() {
             style={{ flex: 1, minWidth: 180, padding: '4px 6px' }}
           />
           <select
-            aria-label="Hatch image backend"
+            aria-label="Hatch drawing set"
             value={backendChoice}
             onChange={(ev) => setBackendChoice(ev.target.value)}
           >
@@ -645,6 +647,9 @@ export function PetsPanel() {
           <button className="tool-btn" onClick={generateDrafts}>
             generate 4 looks
           </button>
+        </div>
+        <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 8 }}>
+          The three sets are the same built-in drawing with a different start. No picture model is asked.
         </div>
 
         {activeJob && (

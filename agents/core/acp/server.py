@@ -12,17 +12,26 @@ tests inject a fake):
   ``mcpServers`` are remembered, not started: see *MCP servers* below.
 * ``session/prompt`` — the prompt runs as one ordinary hub turn (``POST /chat/stream``):
   the same router, agents, kernel, tool loop and audit as the HUD. Tokens stream back as
-  ``agent_message_chunk``; the hub's bounded tool events become ``tool_call`` cards; the
+  ``agent_message_chunk``; the hub's bounded tool events become ``tool_call`` cards, with the file
+  and lines of a file tool's call and no other argument (H544); the
   ``todo`` checklist becomes the plan panel; slash commands go to the hub's command
   registry exactly as typed in the HUD (advertised with ``available_commands_update``).
-* ``session/cancel`` — closes the turn's stream; the hub cancels a turn whose client went
-  away (``/chat/stream`` reaps its runner on disconnect). The prompt answers ``cancelled``.
+* Steering (H544) — while that turn runs, a prompt ``/steer <words>``, or the ``_session/steering``
+  request that agent-shell sends, passes words to it (``POST /chat/steer``): the model reads them
+  before its next step. They are guidance: no request is answered by them. Any other second prompt is
+  refused. A note about them waits until the text or the tool call that is being shown has ended, and
+  the hub's receipt at the end says which were never read.
+* ``session/cancel`` — closes the turn's stream and tells the hub to stop writing it: the hub
+  keeps a turn whose connection merely drops (H177). The prompt answers ``cancelled``.
 * ``session/list`` / ``session/load`` / ``session/resume`` / ``session/fork`` (H542) — the
   editor conversations the hub recorded, 50 a page; an earlier one bound to its folder
   again (``load`` replays its redacted transcript first, ``resume`` does not), or continued
   in a new conversation (``fork``). Each names a conversation an editor opened **for the
   same folder**; the hub refuses any other. ``mcpServers`` on any of them are handled as
   on ``session/new``: remembered, and asked about at the first prompt.
+* ``session/close`` (H056) — ends that one conversation as ``session/cancel`` would end its
+  turn, rejects the cards it still asks about, removes its MCP servers and lets it go on the
+  hub, so any editor can load it again at once.
 
 **Permissions (H543).** A turn that needs the owner queues an approval card on the hub and
 stops — that is Nerva's ordinary approval path, kernel and tier rules included. For each
@@ -35,6 +44,12 @@ consent for that card and is posted to the hub's consent route. There is no loca
 approval state and no bypass: no answer, a timeout, a cancel or a closed editor all
 **reject** the card. An irreversible card is marked as such and never offered "always";
 the hub still applies its own tier rules when the accept arrives.
+
+**Modes (H543).** ``session/set_mode``, or the one config option ``mode`` for an editor that knows
+options only (CodeCompanion), knows two: ``default``, where the hub's own settings decide
+what asks, and ``plan``, the hub's plan mode for this conversation, in which only tools that read
+run. The hub holds the mode and its kernel reads it at every call; what is kept here is what the
+editor was last told. A mode or an option that would ask less than the hub does is refused.
 
 **MCP servers (H545).** A server the editor hands over on ``session/new`` is a new MCP
 server for Nerva, so it needs the owner's consent like any other: at the session's first
@@ -49,6 +64,7 @@ What this module never does: run a tool, write a file, or decide an approval by 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import secrets
@@ -59,6 +75,7 @@ from typing import Any, Protocol
 
 from . import PROTOCOL_VERSION, render
 from .jsonrpc import (
+    INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
@@ -72,6 +89,9 @@ logger = logging.getLogger("nerva.acp")
 
 #: The hub's ``ChatRequest.message`` bound.
 MAX_PROMPT_CHARS = 4096
+#: What the hub passes to a running turn at once (``turn_steer.MAX_STEER_CHARS``; importing it here
+#: would load half the hub into the editor's process).
+MAX_STEER_CHARS = 4000
 #: Prompt blocks one ``session/prompt`` may carry.
 MAX_PROMPT_BLOCKS = 64
 #: Embedded resources one prompt may attach, and their size (the hub's attachment bounds).
@@ -96,11 +116,19 @@ DEFAULT_RESULT_WAIT = 120.0
 DEFAULT_LEASE_INTERVAL = 60.0
 #: Hub commands an editor thread does not offer: they move the hub's conversation, and in
 #: an editor a fresh conversation is a fresh thread.
-_SESSION_COMMANDS = frozenset({"new", "reset", "undo"})
+_SESSION_COMMANDS = frozenset({"new", "reset", "undo", "retry", "branch", "open", "topic"})
 _COMMAND_RE = re.compile(r"^/([A-Za-z][A-Za-z0-9_]*)(?:\s|$)")
 _MCP_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,32}\Z")
 _ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 _TERMINAL = {"done", "failed", "rejected", "quarantined", "expired"}
+
+
+#: The modes of a conversation, in the editor's own picker. They only narrow.
+MODES = (
+    {"id": "default", "name": "Default", "description": "Nerva's own settings decide what asks you first."},
+    {"id": "plan", "name": "Read only", "description": "Only tools that read run. Changes, commands and messages are "
+                                                       "refused, and you are not asked about them."},
+)
 
 
 class BackendRefused(Exception):
@@ -127,10 +155,24 @@ class Backend(Protocol):
     async def decide(self, task_id: int, action: str, reason: str | None) -> str: ...
     async def consent(self, task_id: int, revision: str, choice: str) -> str: ...
     async def task_status(self, task_id: int) -> str | None: ...
+    async def task_result(self, task_id: int) -> dict[str, Any]: ...
+    async def steer(self, session_id: str, text: str) -> dict[str, Any]: ...
     async def answer_question(self, prompt_id: str, answer: str | None) -> bool: ...
     async def add_session_mcp(self, session_id: str, server: dict[str, Any]) -> dict[str, Any]: ...
     async def todo(self, session_id: str) -> list[dict[str, Any]]: ...
-    async def renew(self, session_id: str) -> None: ...
+    async def renew(self, session_id: str) -> str | None: ...     # the mode it is in
+    async def set_mode(self, session_id: str, mode: str) -> None: ...
+
+
+@dataclass
+class _Call:
+    card: str
+    status: str
+    place: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def open(self) -> bool:
+        return self.status in ("pending", "in_progress")
 
 
 @dataclass
@@ -145,8 +187,23 @@ class _Session:
     cancel: asyncio.Event = field(default_factory=asyncio.Event)
     #: Cards asked about and not yet decided — rejected if the editor goes away.
     open_cards: set[int] = field(default_factory=set)
-    tool_calls: dict[str, str] = field(default_factory=dict)
+    #: The hub's call id -> the card it is shown as, and where that stands.
+    tool_calls: dict[str, _Call] = field(default_factory=dict)
+    #: The hub's call ids shown in this conversation so far, and how many cards that made.
+    shown: set[str] = field(default_factory=set)
+    drawn: int = 0
+    #: The hub's reply is being shown; what waits for a gap in it; and the words passed to it.
+    writing: bool = False
+    asides: list[str] = field(default_factory=list)
+    steers: list[tuple[str, int, str]] = field(default_factory=list)
+    #: The hub's receipt for the last reply that ended: how many of the words it took up.
+    receipt: dict[str, Any] = field(default_factory=dict)
     closed: bool = False
+    #: What the editor was last told of the mode the hub holds, and how often it chose one.
+    mode: str = ""
+    chosen: int = 0
+    #: One choice at a time, in the order they came: the hub is to end on the last one.
+    choosing: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def __post_init__(self) -> None:
         if not self.hub:
@@ -196,14 +253,33 @@ class AcpServer:
             await self._close(session)
         self.sessions.clear()
 
-    async def _close(self, session: _Session) -> None:
+    async def _close(self, session: _Session) -> bool:
+        """Let the session go on the hub; False when the hub did not take it."""
         if session.closed:
-            return
+            return True
         session.closed = True
         try:
             await self.backend.close_session(session.hub)
+        except BackendRefused as exc:
+            if exc.status in (404, 409, 410):       # let go already; another editor may have it now
+                return True
+            logger.warning("ACP session %s could not be closed on the hub", session.id)
+            return False
         except Exception:  # noqa: BLE001 - teardown is best effort, and logged
             logger.warning("ACP session %s could not be closed on the hub", session.id)
+            return False
+        return True
+
+    async def _close_session(self, params: Any) -> dict[str, Any]:
+        """``session/close``: this conversation alone; the others of the editor go on."""
+        session = self._session(params)
+        session.cancel.set()
+        self.sessions.pop(session.id, None)
+        await self._reject_open(session, "the editor closed the conversation")
+        if not await self._close(session):
+            raise RpcError(INTERNAL_ERROR, "the hub did not take this; it lets the conversation go by itself "
+                                           "within five minutes")
+        return {}
 
     async def _notify(self, session: _Session, update: dict[str, Any]) -> None:
         if self.conn is None:
@@ -216,6 +292,18 @@ class AcpServer:
     async def _say(self, session: _Session, text: str) -> None:
         await self._notify(session, {"sessionUpdate": "agent_message_chunk",
                                      "content": {"type": "text", "text": text}})
+
+    async def _aside(self, session: _Session, text: str) -> None:
+        """A note of our own beside a reply that is being written, where it splits nothing."""
+        session.asides.append(f"\n\n({text})\n\n")
+        if not session.writing:
+            await self._say_asides(session)
+
+    async def _say_asides(self, session: _Session) -> None:
+        if any(call.open for call in session.tool_calls.values()):
+            return
+        while session.asides:
+            await self._say(session, session.asides.pop(0))
 
     # ── dispatch ─────────────────────────────────────────────────────────────
 
@@ -232,10 +320,18 @@ class AcpServer:
             return await self._prompt(params)
         if method in ("session/load", "session/resume", "session/fork"):
             return await self._earlier_session(method.split("/", 1)[1], params)
+        if method == "_session/steering":
+            return await self._steering(params)
+        if method == "session/close":
+            return await self._close_session(params)
         if method == "session/list":
             return await self._list_sessions(params)
-        if method in ("session/set_mode", "session/set_model", "session/set_config_option"):
-            # Deliberately absent: an editor never widens Nerva's approval mode or model.
+        if method == "session/set_mode":
+            return await self._set_mode(params)
+        if method == "session/set_config_option":
+            return await self._set_option(params)
+        if method == "session/set_model":
+            # Deliberately absent: the model is the hub's own setting.
             raise RpcError(METHOD_NOT_FOUND, f"{method} is not supported")
         raise RpcError(METHOD_NOT_FOUND, "method not found")
 
@@ -254,17 +350,83 @@ class AcpServer:
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
                 "loadSession": True,
-                "sessionCapabilities": {"list": {}, "resume": {}, "fork": {}},
-                "promptCapabilities": {"image": False, "audio": False, "embeddedContext": True},
-                "mcpCapabilities": {"http": False, "sse": False},
+                "sessionCapabilities": {"list": {}, "resume": {}, "fork": {}, "close": {}},
+                # What is not named is not supported: images, audio, MCP servers over HTTP or SSE.
+                # agent-shell shows a capability sent as ``false`` as one the agent has.
+                "promptCapabilities": {"embeddedContext": True},
             },
             "authMethods": [],
+            # Not in the protocol: what agent-shell looks for before it sends _session/steering.
+            "_meta": {"steering": {"supported": True}},
             "agentInfo": {"name": "nerva", "title": "Nerva", "version": self.version or "dev"},
         }
 
     def _can_read_buffer(self) -> bool:
         fs = self.client_caps.get("fs")
         return isinstance(fs, dict) and fs.get("readTextFile") is True
+
+    # ── modes (H543) ─────────────────────────────────────────────────────────
+
+    async def _set_option(self, params: Any) -> dict[str, Any]:
+        session = self._session(params)
+        if params.get("configId") != "mode":
+            raise RpcError(INVALID_PARAMS, "the only option is mode; everything else is set in Nerva")
+        await self._choose(session, params.get("value"))
+        return {"configOptions": self._options(session)}
+
+    async def _set_mode(self, params: Any) -> dict[str, Any]:
+        await self._choose(self._session(params), params.get("modeId"))
+        return {}
+
+    @staticmethod
+    def _options(session: _Session) -> list[dict[str, Any]]:
+        return [{"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                 "currentValue": session.mode or "default",
+                 "options": [{"value": m["id"], "name": m["name"], "description": m["description"]} for m in MODES]}]
+
+    async def _choose(self, session: _Session, mode: Any) -> None:
+        if mode not in [m["id"] for m in MODES]:
+            raise RpcError(INVALID_PARAMS, "the mode is default or plan: an editor cannot make Nerva ask less")
+        async with session.choosing:
+            try:
+                await self._tell_mode(session, mode)
+            except BackendRefused as exc:
+                if exc.reason == "plan_mode_unreadable":
+                    raise RpcError(INVALID_REQUEST, "the hub cannot read which conversations are read-only, so all of "
+                                                    "them are; /plan off in a chat starts that list over") from None
+                raise RpcError(INVALID_REQUEST, _hub_refusal("the hub did not change the mode", exc)) from None
+            session.mode = mode
+            session.chosen += 1
+
+    async def _tell_mode(self, session: _Session, mode: str) -> None:
+        while True:
+            hub = session.hub
+            try:
+                return await self.backend.set_mode(hub, mode)
+            except BackendRefused as exc:
+                if exc.status != 410:
+                    raise
+                if hub == session.hub:      # the hub let go of it: ``_reopen`` puts the one that follows in this mode
+                    return None
+
+    async def _sync_mode(self, session: _Session) -> None:
+        """Renew the lease, and tell the editor when the mode is another one than it shows."""
+        chosen = session.chosen
+        mode = await self.backend.renew(session.hub)
+        if chosen != session.chosen or mode == session.mode or mode not in [m["id"] for m in MODES]:
+            return                      # the editor chose one meanwhile, and that is newer
+        session.mode = mode
+        await self._notify(session, {"sessionUpdate": "current_mode_update", "currentModeId": mode})
+        await self._notify(session, {"sessionUpdate": "config_option_update", "configOptions": self._options(session)})
+
+    async def _modes(self, session: _Session) -> dict[str, Any]:
+        """The mode of a conversation that opens, in both forms of the protocol."""
+        try:
+            session.mode = await self.backend.renew(session.hub) or ""
+        except Exception:  # noqa: BLE001 - it is told when the hub next answers
+            logger.info("the mode of editor session %s is unavailable", session.id)
+        return {"modes": {"currentModeId": session.mode or "default", "availableModes": [dict(m) for m in MODES]},
+                "configOptions": self._options(session)}
 
     # ── session/new ──────────────────────────────────────────────────────────
 
@@ -284,8 +446,9 @@ class AcpServer:
             raise RpcError(INVALID_REQUEST, _hub_refusal("the hub did not open a session", exc)) from None
         session = _Session(id=session_id, root=root, pending_mcp=servers)
         self.sessions[session_id] = session
+        modes = await self._modes(session)
         asyncio.ensure_future(self._advertise_commands(session))
-        return {"sessionId": session_id}
+        return {"sessionId": session_id, **modes}
 
     async def _earlier_session(self, how: str, params: Any) -> dict[str, Any]:
         """``session/load``, ``session/resume`` or ``session/fork`` of a conversation an
@@ -316,8 +479,9 @@ class AcpServer:
         self.sessions[session_id] = session
         if how == "load":
             await self._replay(session)
+        modes = await self._modes(session)
         asyncio.ensure_future(self._advertise_commands(session))
-        return {"sessionId": session_id} if how == "fork" else {}
+        return {"sessionId": session_id, **modes} if how == "fork" else modes
 
     async def _replay(self, session: _Session) -> None:
         """The conversation so far, as the hub's redacted transcript, before ``session/load``
@@ -338,6 +502,11 @@ class AcpServer:
                 continue
             kind = "user_message_chunk" if row.get("role") == "user" else "agent_message_chunk"
             await self._notify(session, {"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+            cut = row.get("interrupted_reply")
+            if isinstance(cut, dict):           # H678
+                words = render.safe_block(cut.get("text"), MAX_REPLAY_CHARS)
+                await self._say(session, f"{words}\n\n(This reply was cut off here.)\n\n" if words
+                                else "(The reply to this message was cut off. None of its text is kept.)\n\n")
 
     async def _list_sessions(self, params: Any) -> dict[str, Any]:
         params = params if isinstance(params, dict) else {}
@@ -361,9 +530,14 @@ class AcpServer:
             if not isinstance(row, dict) or not isinstance(row.get("session_id"), str):
                 continue
             item = {"sessionId": row["session_id"], "cwd": render.safe_line(row.get("cwd"), 4096)}
+            if row.get("empty") is True:
+                continue               # opened and never used: nothing to go back to
             if isinstance(row.get("created"), str):
                 item["updatedAt"] = render.safe_line(row["created"], 40)
-            if isinstance(row.get("parent"), str):
+            title = render.safe_line(row.get("title"), 200)
+            if title:
+                item["title"] = title
+            elif isinstance(row.get("parent"), str):
                 item["title"] = render.safe_line(f"fork of {row['parent']}", 200)
             sessions.append(item)
         following = page.get("next_cursor")
@@ -510,11 +684,13 @@ class AcpServer:
     async def _prompt(self, params: Any) -> dict[str, Any]:
         session = self._session(params)
         if session.running:
-            raise RpcError(INVALID_REQUEST, "a prompt is already running in this session")
+            return await self._second_prompt(session, params.get("prompt"))
         text, attachments = self._prompt_parts(session, params.get("prompt"))
         session.running = True
         session.cancel = asyncio.Event()
         try:
+            async with session.choosing:        # a mode chosen before this message counts for it
+                pass
             if session.pending_mcp:
                 await self._consent_mcp(session)
             if session.cancel.is_set():
@@ -525,6 +701,9 @@ class AcpServer:
                                          "new thread in the editor for a fresh one.")
                 return {"stopReason": "end_turn"}
             end = await self._run_turn(session, text, attachments)
+            if end is not None and not session.cancel.is_set():
+                with contextlib.suppress(Exception):    # /plan, /plan off; the next beat asks again
+                    await self._sync_mode(session)
             if session.cancel.is_set():
                 return {"stopReason": "cancelled"}
             await self._decide_cards(session, (end or {}).get("pending_approvals"))
@@ -537,12 +716,82 @@ class AcpServer:
             await self._reject_open(session, "the editor turn ended before an answer")
             session.running = False
 
+    # ── steering (H544) ──────────────────────────────────────────────────────
+
+    async def _second_prompt(self, session: _Session, blocks: Any) -> dict[str, Any]:
+        """A prompt while one runs: ``/steer`` passes its words on, anything else waits for its end."""
+        text, attachments = self._prompt_parts(session, blocks)
+        command = _COMMAND_RE.match(text)
+        if command is None or command.group(1).lower() != "steer":
+            raise RpcError(INVALID_REQUEST, "a prompt is already running in this session; wait, cancel it, or pass "
+                                            "words to it with /steer <words>")
+        words = self._guidance(text[command.end():], attachments)
+        if await self._steer(session, words):
+            await self._aside(session, f"Passed to the running answer: \u201c{render.safe_line(words, 200)}\u201d")
+        else:
+            await self._aside(session, "Not passed on: no answer is being written now. Send it as a "
+                                       "message when this one is over.")
+        return {"stopReason": "end_turn"}
+
+    async def _steering(self, params: Any) -> dict[str, Any]:
+        """``_session/steering``: the editor shows the words itself, or sends them as a prompt."""
+        session = self._session(params)
+        words = self._guidance(*self._prompt_parts(session, params.get("prompt")))
+        return {"outcome": "injected" if await self._steer(session, words) else "promptRequired"}
+
+    @staticmethod
+    def _guidance(words: str, attachments: list[dict[str, str]]) -> str:
+        if attachments:
+            raise RpcError(INVALID_PARAMS, "a running answer takes words only; send the attached text as a message "
+                                           "when it has ended")
+        if not words.strip():
+            raise RpcError(INVALID_PARAMS, "write what the running answer should mind: /steer <words>")
+        if len(words.strip()) > MAX_STEER_CHARS:
+            raise RpcError(INVALID_PARAMS, f"a running answer takes at most {MAX_STEER_CHARS} characters at once")
+        return words.strip()
+
+    async def _steer(self, session: _Session, words: str) -> bool:
+        """Pass *words* to the hub turn that runs in this session; False when none does."""
+        try:
+            receipt = await self.backend.steer(session.hub, words)
+        except BackendRefused as exc:
+            if exc.status == 404:
+                return False
+            if exc.status == 409:
+                raise RpcError(INVALID_REQUEST, "the running answer has as many words waiting as it takes; "
+                                                "try again after its next step") from None
+            raise RpcError(INVALID_REQUEST, _hub_refusal("the hub did not pass this on", exc)) from None
+        queue, position = receipt.get("queue"), receipt.get("position")
+        if not isinstance(queue, str) or type(position) is not int:
+            return True
+        if queue == session.receipt.get("queue"):       # the reply ended before this answer came
+            return not self._unread(session, queue, position)
+        session.steers.append((queue, position, words))
+        return True
+
+    @staticmethod
+    def _unread(session: _Session, queue: str, position: int) -> bool:
+        consumed = session.receipt.get("consumed")
+        return queue == session.receipt.get("queue") and type(consumed) is int and position > consumed
+
+    async def _say_unread(self, session: _Session, receipt: Any) -> None:
+        """The turn ended: name the words that no step of it took up."""
+        session.receipt = receipt if isinstance(receipt, dict) else {}
+        steers, session.steers = session.steers, []
+        for queue, position, words in steers:
+            if self._unread(session, queue, position):
+                await self._say(session, "\n\n(Not read, because the answer ended first: "
+                                         f"\u201c{render.safe_line(words, 200)}\u201d. Send it as a message.)")
+
     async def _run_turn(self, session: _Session, text: str,
                         attachments: list[dict[str, str]] | None = None) -> dict[str, Any] | None:
-        streamed = {"any": False}
+        streamed = {"any": False, "last": ""}
 
         async def on_event(event: dict[str, Any]) -> None:
             kind = event.get("type")
+            if session.asides and (kind == "clarify" or kind == "tool" or (kind == "token" and streamed["last"] != "token")):
+                await self._say_asides(session)
+            streamed["last"] = kind if kind in ("token", "tool", "clarify") else streamed["last"]
             if kind == "token" and isinstance(event.get("text"), str) and event["text"]:
                 streamed["any"] = True
                 await self._say(session, event["text"])
@@ -551,24 +800,43 @@ class AcpServer:
             elif kind == "clarify":
                 await self._clarify(session, event)
 
-        for attempt in (1, 2):
-            try:
-                end = await self.backend.stream_turn(session.hub, text, on_event, session.cancel,
-                                                     attachments=attachments or [])
-                break
-            except BackendRefused as exc:
-                if exc.status == 410 and attempt == 1 and await self._reopen(session):
-                    continue
-                await self._say(session, _hub_refusal("The hub refused this turn", exc))
-                return None
+        session.writing = True
+        try:
+            for attempt in (1, 2):
+                try:
+                    end = await self.backend.stream_turn(session.hub, text, on_event, session.cancel,
+                                                         attachments=attachments or [])
+                    break
+                except BackendRefused as exc:
+                    if exc.status == 410 and attempt == 1 and await self._reopen(session):
+                        continue
+                    await self._say(session, _hub_refusal("The hub refused this turn", exc))
+                    await self._say_asides(session)
+                    return None
+        finally:
+            session.writing = False
+        if end is None and not session.cancel.is_set():
+            # H177: the connection was lost for good, or the hub that ran the turn is gone.
+            await self._say(session, ("\n\n" if streamed["any"] else "")
+                            + "The hub's reply stopped before its end, so it may be incomplete. The request was "
+                              "not sent again; check what it did before you repeat it.")
         if end and not streamed["any"] and isinstance(end.get("text"), str) and end["text"]:
             await self._say(session, end["text"])
-        for call_id, state in list(session.tool_calls.items()):
-            if state in ("pending", "in_progress"):
+        names = [render.safe_line(row.get("name"), 120) for row in (end or {}).get("attachments") or []
+                 if isinstance(row, dict)]
+        if names:       # H580: an editor gets text only
+            await self._say(session, f"\n\nAttached: {', '.join(names)}. Open this conversation in Nerva to see or save it.")
+        for notice in (end or {}).get("notices") or []:
+            if isinstance(notice, dict) and notice.get("code") == "attachment_refused":
+                await self._say(session, "\n\n" + render.safe_line(notice.get("text"), 1000))
+        for call in list(session.tool_calls.values()):
+            if call.open:
                 # The turn ended (or was cancelled) with this call unfinished.
-                await self._notify(session, {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
+                await self._notify(session, {"sessionUpdate": "tool_call_update", "toolCallId": call.card,
                                              "status": "failed"})
         session.tool_calls.clear()
+        await self._say_asides(session)
+        await self._say_unread(session, (end or {}).get("steering"))
         return end
 
     async def _reopen(self, session: _Session) -> bool:
@@ -582,6 +850,15 @@ class AcpServer:
                                                   "open a new one", exc))
             session.closed = True
             return False
+        if session.mode == "plan":              # a new conversation is no way out of it
+            try:
+                await self.backend.set_mode(session.hub, "plan")
+            except BackendRefused as exc:
+                await self._say(session, _hub_refusal("The hub closed this editor session, and the new one could not be "
+                                                      "made read-only like it, so nothing was sent", exc))
+                with contextlib.suppress(Exception):    # its lease ends by itself; the next message tries again
+                    await self.backend.close_session(session.hub)
+                return False
         await self._say(session, "The hub had closed this editor session (a restart or an expired "
                                  "lease), so this thread now runs in a new Nerva conversation for the "
                                  "same folder. Earlier messages and editor MCP servers did not carry over.\n\n")
@@ -596,7 +873,7 @@ class AcpServer:
                 if session.closed:
                     continue
                 try:
-                    await self.backend.renew(session.hub)
+                    await self._sync_mode(session)
                 except BackendRefused as exc:
                     if exc.status in (404, 410):
                         logger.info("hub dropped editor session %s; reopened at its next prompt", session.id)
@@ -617,19 +894,41 @@ class AcpServer:
         raw_id = render.safe_line(event.get("call_id"), 64)
         if not raw_id:
             return
-        call_id = f"tool-{raw_id}"
-        status = render.tool_status(event)
-        if call_id not in session.tool_calls:
-            if len(session.tool_calls) >= 512:
+        status, call = render.tool_status(event), session.tool_calls.get(raw_id)
+        place = self._place(session, event)
+        if call is None or (name == "tool_requested" and not call.open):
+            if call is None and len(session.tool_calls) >= 512:
                 return
-            session.tool_calls[call_id] = status
-            await self._notify(session, {"sessionUpdate": "tool_call", "toolCallId": call_id,
+            session.drawn += 1
+            again = f"-{session.drawn}" if raw_id in session.shown else ""      # some model servers count from 1 each time
+            session.shown.add(raw_id)
+            call = session.tool_calls[raw_id] = _Call(f"tool-{raw_id}{again}", status, place)
+            await self._notify(session, {"sessionUpdate": "tool_call", "toolCallId": call.card,
                                          "title": render.tool_title(event.get("tool")),
-                                         "kind": render.tool_kind(event.get("tool")), "status": status})
+                                         "kind": render.tool_kind(event.get("tool")), "status": status, **place})
             return
-        session.tool_calls[call_id] = status
-        await self._notify(session, {"sessionUpdate": "tool_call_update", "toolCallId": call_id,
-                                     "status": status})
+        call.status = status
+        moved, call.place = place if place != call.place else {}, place or call.place
+        await self._notify(session, {"sessionUpdate": "tool_call_update", "toolCallId": call.card,
+                                     "status": status, **moved})
+
+    @staticmethod
+    def _place(session: _Session, event: dict[str, Any]) -> dict[str, Any]:
+        """``title`` and ``locations`` of a call whose file the hub named (H544), {} when it named none
+        or one that is not in the conversation's folder: a sub-agent works in a copy of its own."""
+        raw = event.get("path")
+        if not isinstance(raw, str) or render.has_unsafe(raw):
+            return {}
+        try:
+            path = confine(session.root, raw)
+        except AcpPathError:
+            return {}
+        first, last = (n if type(n) is int and n > 0 else None for n in (event.get("line"), event.get("end_line")))
+        inside = path.relative_to(session.root).as_posix() if path != session.root else path.name
+        title = f"{render.tool_title(event.get('tool'))} \u00b7 {render.place_text(inside, first, last)}"
+        if path.is_dir():               # an editor opens a place, and a folder is none
+            return {"title": title}
+        return {"title": title, "locations": [{"path": str(path), **({"line": first} if first else {})}]}
 
     async def _clarify(self, session: _Session, event: dict[str, Any]) -> None:
         """A question the turn asks the owner. With choices it is put to the editor as a
@@ -699,7 +998,7 @@ class AcpServer:
         replaces the disk file. The card's path is the absolute path the hub stored at
         intake, so the diff names the file that is written."""
         tool, raw_path, new_text = render.card_target(card)
-        if raw_path is None or new_text is None:
+        if raw_path is None or (new_text is None and tool != "file_patch"):
             return None, None
         try:
             path = confine(session.root, raw_path)
@@ -710,6 +1009,14 @@ class AcpServer:
         except AcpPathError as exc:
             return None, f"The current file could not be read ({exc.reason}); compare before accepting."
         note = None
+        if new_text is None:
+            if old is None:
+                return None, "As it is now, this edit would be refused: the file does not exist."
+            from agents.core.file_tools import edited_text
+
+            new_text, note = await asyncio.to_thread(edited_text, old, render.patch_args(card))
+            if new_text is None:
+                return None, note
         if self._can_read_buffer() and self.conn is not None and old is not None:
             try:
                 answer = await self.conn.request("fs/read_text_file",
@@ -718,8 +1025,9 @@ class AcpServer:
             except (RpcError, TimeoutError, ConnectionClosed):
                 buffer = None
             if isinstance(buffer, str) and buffer != old:
-                note = ("The editor has unsaved changes to this file. The diff is against the file "
-                        "on disk, which the write replaces; the unsaved changes are not in it.")
+                note = " ".join(filter(None, (
+                    "The editor has unsaved changes to this file. The diff is against the file "
+                    "on disk, which the write replaces; the unsaved changes are not in it.", note)))
         if len(new_text) > render.MAX_DIFF_CHARS or (old is not None and len(old) > render.MAX_DIFF_CHARS):
             return None, "The change is too large to draw here; review it in the HUD before accepting."
         return {"path": str(path), "oldText": old, "newText": new_text}, note
@@ -753,6 +1061,9 @@ class AcpServer:
         diff, note = await self._draw(session, card)
         call = render.card_tool_call(card, diff=diff, note=note)
         options = render.permission_options(card)
+        warnings = render.card_warnings(card, note)
+        if warnings:
+            await self._say(session, f"\n\nBefore you answer request #{task_id}: {warnings}\n\n")
         await self._notify(session, {"sessionUpdate": "tool_call", **call})
         session.open_cards.add(task_id)
         selected = await self._ask(session, call, options)
@@ -781,7 +1092,9 @@ class AcpServer:
                                      "status": "in_progress"})
         final = await self._follow(task_id, state)
         if final == "done":
-            await self._card_done(session, call, "completed", "Accepted; the hub ran it.")
+            edited = render.is_edit(card)
+            said, places = await self._new_problems(session, task_id) if edited else ("", [])
+            await self._card_done(session, call, "completed", "Accepted; the hub ran it." + said, places)
         elif final in _TERMINAL:
             await self._card_done(session, call, "failed", f"Accepted; the hub reports it {final}.")
         else:
@@ -798,11 +1111,31 @@ class AcpServer:
                 break
         return state
 
-    async def _card_done(self, session: _Session, call: dict[str, Any], status: str, text: str) -> None:
+    async def _new_problems(self, session: _Session, task_id: int) -> tuple[str, list[dict[str, Any]]]:
+        """H564: the mistakes a language server found that the edit brought in, as text and as
+        places the editor can open."""
+        try:
+            said, places = render.new_problems(await self.backend.task_result(task_id))
+        except Exception:  # noqa: BLE001 - the edit is done; this is what else is known about it
+            logger.debug("the check of edit #%s could not be read", task_id, exc_info=True)
+            return "", []
+        inside = []
+        for place in places:
+            try:
+                inside.append({**place, "path": str(confine(session.root, place["path"]))})
+            except AcpPathError:
+                continue
+        return said, inside
+
+    async def _card_done(self, session: _Session, call: dict[str, Any], status: str, text: str,
+                         places: list[dict[str, Any]] | None = None) -> None:
         await self._notify(session, {"sessionUpdate": "tool_call_update", "toolCallId": call["toolCallId"],
-                                     "status": status, "content": [*call["content"], render.text_block(text)]})
+                                     "status": status, "content": [*call["content"], render.text_block(text)],
+                                     **({"locations": places} if places else {})})
 
     async def _reject(self, session: _Session, task_id: int, reason: str) -> None:
+        if task_id not in session.open_cards:
+            return                      # answered already: the conversation was closed meanwhile
         session.open_cards.discard(task_id)
         try:
             await self.backend.decide(task_id, "reject", reason)

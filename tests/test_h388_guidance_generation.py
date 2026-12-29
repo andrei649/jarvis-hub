@@ -6,6 +6,7 @@ import pytest
 
 from agents.core.agent import Agent
 from agents.core.commands import Principal
+from agents.core.llm.base import _emit
 from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
 from tests.test_h388_guidance_wiring import wired
 
@@ -20,7 +21,7 @@ class TextBackend:
 
     async def generate_stream(self, **kwargs):
         self.requests.append(kwargs)
-        kwargs["on_token"]("synthetic answer")
+        await _emit(kwargs["on_token"], "synthetic answer")     # as every backend hands a piece over
         return "synthetic answer"
 
 

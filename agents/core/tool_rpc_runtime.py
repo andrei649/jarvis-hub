@@ -22,12 +22,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from agents.core.environments.file_rpc import FileRPCStore
+from agents.core.iteration_budget import time_for
+from agents.core.live_changes import asking
 from agents.core.sandbox import Sandbox, SandboxResult
 from agents.core.sandbox_invocation import (
     AUTHORITY_MISSING,
     InvocationRefused,
     SandboxInvocation,
 )
+from agents.core.security.credential_boundary import TOOL as BOUNDARY_TOOL
+from agents.core.security.credential_boundary import CredentialLease, child_source
 from agents.core.security.recall_taint import mark_turn_recall_tainted
 from agents.core.tool_rpc import ToolRPCServer, bind_tool_turn, reset_tool_turn
 
@@ -59,14 +63,17 @@ class ToolCallBroker:
     of its own.
     """
 
-    __slots__ = ("server", "invocation", "revoked", "tainted")
+    __slots__ = ("server", "invocation", "revoked", "tainted", "credentials")
 
     def __init__(self, server: ToolRPCServer, invocation: SandboxInvocation | None,
-                 *, revoked: Callable[[], bool] | None = None) -> None:
+                 *, revoked: Callable[[], bool] | None = None,
+                 credentials: CredentialLease | None = None) -> None:
         self.server = server
         self.invocation = invocation
         self.revoked = revoked
         self.tainted = False
+        # H035: this run's opaque tokens. Only this broker can have them exchanged.
+        self.credentials = credentials
 
     async def call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         # Authority first, and entirely before `handle`: a refusal after the call has
@@ -74,6 +81,8 @@ class ToolCallBroker:
         # put a card in the owner's inbox even though it never executes.
         if self.invocation is None:
             return {"ok": False, "reason": AUTHORITY_MISSING, "tool": tool}
+        if tool == BOUNDARY_TOOL:
+            return await self._credentialed(args)
         try:
             self.invocation.authorize(
                 tool, registered=self.server.allows, revoked=self.revoked,
@@ -88,9 +97,10 @@ class ToolCallBroker:
         # sent in its own transcript, so a tool never treats it as the turn's own words.
         turn = bind_tool_turn(None)
         try:
-            response = await self.server.handle(
-                {"tool": tool, "args": args}, actor=self.invocation.agent,
-            )
+            with asking(self.invocation.authority(tool)):
+                response = await self.server.handle(
+                    {"tool": tool, "args": args}, actor=self.invocation.agent,
+                )
         except Exception:
             logger.warning("file-rpc tool request failed: %s", tool, exc_info=True)
             response = {"ok": False, "reason": "tool_error", "tool": tool}
@@ -111,6 +121,25 @@ class ToolCallBroker:
             "reason": "bad_response",
             "tool": tool,
         }
+
+
+    async def _credentialed(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The run's only way to the network: one request, checked and sent by the hub.
+
+        Not a tool of the turn (the model is never offered it): what allows it is the token
+        this run holds, so it needs the run's live authority and nothing from the offer. The
+        answer is third-party text, so it taints what the run does next."""
+        try:
+            self.invocation.check_live(BOUNDARY_TOOL, revoked=self.revoked)
+        except InvocationRefused as refusal:
+            return refusal.as_response()
+        if self.credentials is None:
+            return {"ok": False, "reason": "no_credentials_granted", "tool": BOUNDARY_TOOL}
+        response = await self.credentials.request(args, tainted=self.tainted or _origin_untrusted())
+        if response.get("ok"):
+            self.tainted = True
+            mark_turn_recall_tainted()
+        return response
 
 
 def _answered_ok(response: Any) -> bool:
@@ -348,6 +377,7 @@ class ToolRPCSandboxRuntime:
         max_tool_calls: int = 50,
         poll_interval: float = 0.01,
         service_timeout: float | None = None,
+        credentials: CredentialLease | None = None,
     ) -> None:
         self.server = server
         self.sandbox = sandbox
@@ -356,6 +386,7 @@ class ToolRPCSandboxRuntime:
         # is refused, because the alternative is acting as the server's default agent.
         self.invocation = invocation
         self.revoked = revoked
+        self.credentials = credentials
         self.max_tool_calls = max(0, int(max_tool_calls))
         self.poll_interval = max(0.001, float(poll_interval))
         self.service_timeout = service_timeout
@@ -389,13 +420,15 @@ class ToolRPCSandboxRuntime:
         shim = sandbox_client_source(
             child_rpc_dir,
             max_tool_calls=self.max_tool_calls,
-            timeout_seconds=max(1.0, float(self.sandbox.timeout)),
+            timeout_seconds=time_for("script", max(1.0, float(self.sandbox.timeout))),
             poll_interval=self.poll_interval,
         )
         from .tool_rpc_stubs import tool_import_source
 
         offered = self.invocation.offered if self.invocation is not None else frozenset()
-        script = f"{shim}\n{tool_import_source(self.server.tools(), offered)}\n{code}"
+        credentials = child_source(self.credentials)
+        script = (f"{shim}\n{tool_import_source(self.server.tools(), offered)}\n"
+                  + (f"{credentials}\n" if credentials else "") + code)
         async def execute():
             if before_execute is not None:
                 before_execute()
@@ -413,10 +446,13 @@ class ToolRPCSandboxRuntime:
         # has had a chance to kill the process — otherwise task.cancel() below
         # could orphan a still-running container/subprocess. Bind the monotonic
         # clock once (rather than re-reading it each iteration).
-        service_window = max(
+        # H416: only the answer this script belongs to may end it sooner; the backends then
+        # stop their process as for any cancelled run.
+        own_window = max(
             float(self.service_timeout or 0.0),
             float(self.sandbox.timeout) + 5.0,
         )
+        service_window = time_for("script", own_window)
         deadline = loop.time() + service_window
 
         try:
@@ -429,7 +465,8 @@ class ToolRPCSandboxRuntime:
                         await task
                     return ToolRPCSandboxRun(
                         SandboxResult(
-                            stderr="File-RPC runtime timed out",
+                            stderr=("File-RPC runtime timed out" if service_window >= own_window else
+                                    f"Stopped after {service_window:.1f}s: that was all this answer had left for it"),
                             exit_code=-1,
                         ),
                         tool_calls=tool_calls,
@@ -505,7 +542,7 @@ class ToolRPCSandboxRuntime:
         # A broker per request is enough here: this loop services every request of the
         # run in one context, so the origin an untrusted read raised holds for the next.
         return await ToolCallBroker(
-            self.server, self.invocation, revoked=self.revoked,
+            self.server, self.invocation, revoked=self.revoked, credentials=self.credentials,
         ).call(tool, args)
 
     def _child_rpc_dir(self, run_id: str) -> str:

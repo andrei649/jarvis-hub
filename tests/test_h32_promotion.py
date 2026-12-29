@@ -52,7 +52,7 @@ def _contract():
     )
 
 
-async def _verified_artifact(tmp_path):
+async def _verified_artifact(tmp_path, name="acme_item_parser"):
     requests = CapabilityRequestStore(root=tmp_path / "requests")
     request = requests.capture(
         _contract().goal,
@@ -64,7 +64,7 @@ async def _verified_artifact(tmp_path):
 
     async def generate(_prompt):
         return {
-            "name": "acme_item_parser",
+            "name": name,
             "entrypoint": "run",
             "code": "def run(payload):\n    return [item['id'] for item in payload.get('items', [])]\n",
             "test": (

@@ -193,6 +193,16 @@ async def test_stop_settlement_does_not_use_work_capacity(ledger, clock):
     assert ledger.get(stopping.id).status == "stopped"
 
 
+async def test_a_blocked_run_whose_last_step_is_spent_waits_for_the_answer_and_then_ends(ledger, clock):
+    """H073: the owner may still answer the last step; once that is done nothing can resume the run."""
+    run = ledger.open_run(_goal(), budget=Budget(max_steps=1))
+    step = ledger.record_step(run.id, kind="ask", summary="needs approval", outcome="queued", task_id=5)
+    runtime = _runtime(ledger, _Tick(), clock)
+    assert runtime.due(ledger.get(run.id), now=clock.now) == "blocked"
+    ledger.resolve_step(run.id, step.seq, outcome="ok")
+    assert runtime.due(ledger.get(run.id), now=clock.now) == "budget_spent"
+
+
 async def test_a_blocked_run_is_not_poked(ledger, clock):
     """It is waiting on the owner's decision; a tick changes nothing and adds noise."""
     run = ledger.open_run(_goal())

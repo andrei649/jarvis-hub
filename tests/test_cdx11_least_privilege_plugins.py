@@ -93,6 +93,12 @@ def test_all_external_write_wildcards_are_restricted_under_hardening():
         "a2a",
         # H658: a remote room member's calls and their results cross to the peer machine.
         "room-peers",
+        # H345: encrypted settings and shared skills cross to the hubs the owner configured.
+        "e2e-sync",
+        # H639: a signed event of this hub is sent to the addresses the owner subscribed.
+        "outbound-webhooks",
+        # H091: answers go to the messengers the owner added as packages and turned on.
+        "packaged-channels",
     }
     assert targets == expected
     for pid in targets:

@@ -44,7 +44,8 @@ def test_transfer_export_requests_v2_and_projects_only_placement():
     assert result.code == EXIT_OK and not result.err
     assert json.loads(result.out) == document()
     assert "do not print" not in result.out
-    assert result.calls == [("GET", f"/sessions/{SID}/transcript?transfer=true", None)]
+    # Asked once more, since the transfer format cannot say that older messages are left out (H640).
+    assert result.calls == [("GET", f"/sessions/{SID}/transcript{query}", None) for query in ("?transfer=true", "")]
 
 
 def test_restore_preview_and_confirm_send_identical_file_bytes(tmp_path):

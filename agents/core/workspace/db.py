@@ -41,6 +41,7 @@ from typing import Annotated
 from fastapi import Depends
 
 from agents.core.paths import data_path
+from agents.core.security.store_seal import SealedConnection
 from agents.core.workspace import config
 from agents.core.workspace.errors import WorkspaceError
 
@@ -262,9 +263,16 @@ _SCHEMA_V8 = """
 ALTER TABLE messages ADD COLUMN error_reason TEXT;
 """
 
+# v9: whether the indexed text of a document came from OCR, in whole or in part (1) or from
+# the file's own text (0). NULL until a file is read: a new or failed upload, and every document
+# read before schema 9, which the scheduler settles (``documents.settle_scan_marks``).
+_SCHEMA_V9 = """
+ALTER TABLE documents ADD COLUMN ocr INTEGER CHECK (ocr IS NULL OR ocr IN (0, 1));
+"""
+
 MIGRATIONS: list[tuple[int, str]] = [(1, _SCHEMA_V1), (2, _SCHEMA_V2), (3, _SCHEMA_V3),
                                      (4, _SCHEMA_V4), (5, _SCHEMA_V5), (6, _SCHEMA_V6),
-                                     (7, _SCHEMA_V7), (8, _SCHEMA_V8)]
+                                     (7, _SCHEMA_V7), (8, _SCHEMA_V8), (9, _SCHEMA_V9)]
 
 _migrate_lock = threading.Lock()
 
@@ -313,7 +321,8 @@ def connect_read_only(path: Path) -> sqlite3.Connection:
     """
     wal = path.with_name(f"{path.name}-wal")
     mode = "mode=ro" if wal.exists() else "mode=ro&immutable=1"
-    conn = sqlite3.connect(f"{path.resolve().as_uri()}?{mode}", uri=True, check_same_thread=False)
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?{mode}", uri=True, check_same_thread=False,
+                           factory=SealedConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     return conn
@@ -577,7 +586,9 @@ def connect() -> sqlite3.Connection:
     path = db_path()
     _create_private_db(path)
     _secure_once(path.parent)
-    conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+    # H495: a credential in a text (a report's instructions, a page of a document) is encrypted in
+    # the file and reads back as it was. What nobody needs exactly is masked before it gets here.
+    conn = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None, factory=SealedConnection)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout = 5000")

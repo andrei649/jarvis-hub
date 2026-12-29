@@ -12,14 +12,17 @@ from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.websockets import WebSocketDisconnect
 
+from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.host_policy import connection_host_accepted
+from agents.core.security import socket_tickets
+from agents.core.security.auth_audit import AUDIT_SURFACE_KEY
 
-from ._deps import admin_guard
+from ._deps import admin_guard, issue_owner_ticket, refuse_upgrade
 
 MAX_FRAME_BYTES = 128 * 1024
 MAX_RPC_IDS = 1024
 MAX_ACTIVE_RPC = 8
-PROTOCOL = "hermes-runtime-v1"
+SOCKET, PROTOCOL = "hermes", "hermes-runtime-v1"
 router = APIRouter(prefix="/api/hermes", tags=["hermes-runtime"])
 
 
@@ -55,6 +58,7 @@ class DecisionBody(BaseModel):
 
 def _http_error(exc: Exception) -> HTTPException:
     from agents.core.hermes_runtime.service import RuntimeDenied, RuntimeUnavailable
+    from agents.core.security.child_network import ChildNetworkRefused
 
     if isinstance(exc, RuntimeDenied):
         verdict = getattr(exc, "verdict", "deny")
@@ -63,6 +67,8 @@ def _http_error(exc: Exception) -> HTTPException:
                                        "task_id": getattr(exc, "task_id", None),
                                        "disposition": "queued"})
         return HTTPException(403, {"error": "runtime_denied"})
+    if isinstance(exc.__cause__, ChildNetworkRefused):  # H645: the owner's own network lists
+        return HTTPException(503, {"error": exc.__cause__.reason, "detail": exc.__cause__.detail})
     if isinstance(exc, RuntimeUnavailable):
         return HTTPException(503, {"error": "runtime_unavailable"})
     return HTTPException(503, {"error": "runtime_unavailable"})
@@ -119,7 +125,8 @@ async def approvals():
 @router.post("/approvals/{task_id}/decision", dependencies=[Depends(admin_guard)])
 async def approval_decision(task_id: int, body: DecisionBody):
     try:
-        return await _service().approval_decide(task_id, body.approved)
+        with responder_scope(Responder.owner_web()):       # H487: who answered, and where
+            return await _service().approval_decide(task_id, body.approved)
     except Exception as exc:
         raise _http_error(exc) from exc
 
@@ -141,21 +148,14 @@ def _upgrade_request(ws: WebSocket) -> tuple[Request, str | None]:
             ) or actual.username is not None or actual.password is not None or actual.path not in {"", "/"} or actual.query or actual.fragment:
                 raise ValueError
         except ValueError as exc:
-            raise HTTPException(403, "origin not allowed") from exc
-    protocols = ws.scope.get("subprotocols", [])
-    credentials = [p[len("nerva-admin."):] for p in protocols if p.startswith("nerva-admin.")]
-    if len(credentials) > 1 or (credentials and PROTOCOL not in protocols):
-        raise HTTPException(403, "invalid Hermes authentication")
-    headers = list(ws.scope.get("headers", []))
-    if credentials:
-        if ws.headers.get("x-admin-token") or not credentials[0] or len(credentials[0]) > 4096:
-            raise HTTPException(403, "invalid Hermes authentication")
-        try:
-            headers.append((b"x-admin-token", credentials[0].encode("ascii")))
-        except UnicodeError as exc:
-            raise HTTPException(403, "invalid Hermes authentication") from exc
-    scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers}
-    return Request(scope), PROTOCOL if PROTOCOL in protocols else None
+            raise refuse_upgrade(ws, "origin", "origin not allowed") from exc
+    try:
+        headers = socket_tickets.owner_headers(ws, SOCKET, PROTOCOL)
+    except socket_tickets.Refused as exc:
+        raise refuse_upgrade(ws, exc.reason, "invalid Hermes authentication") from exc
+    scope = {**ws.scope, "type": "http", "method": "GET", "scheme": scheme, "headers": headers,
+             AUDIT_SURFACE_KEY: "websocket"}
+    return Request(scope), PROTOCOL if PROTOCOL in ws.scope.get("subprotocols", []) else None
 
 
 def _valid_id(value: Any) -> bool:
@@ -214,6 +214,12 @@ async def _handle_frame(ws: WebSocket, service: Any, raw: str, send_lock: asynci
             or not 0 < len(frame["generation"]) <= 128):
         raise ValueError("invalid Hermes server-request reply")
     await service.reply(frame)
+
+
+@router.post("/ws/ticket", dependencies=[Depends(admin_guard)])
+async def websocket_ticket(request: Request):
+    """A ticket that opens ``/api/hermes/ws`` once, within 30 seconds (H159)."""
+    return issue_owner_ticket(request, SOCKET, PROTOCOL)
 
 
 @router.websocket("/ws")

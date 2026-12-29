@@ -55,6 +55,7 @@ import { navigateHud, parseHudRoute } from '../hud-routing';
 import { ALL_PAGES, PAGES, pageKey, type PageEntry } from '../nav/areas';
 import { pageForRoute, pathOf } from '../nav/routes';
 import { ACTIONS } from '../shortcuts';
+import { forgetScope } from './SettingsScope';
 import { resetPolling } from '../signals/poll';
 import { stubHub } from './test-support';
 
@@ -152,6 +153,15 @@ describe('App under the Ledger frame', () => {
     await waitFor(() => expect(fetched()).toContain('/autonomy/tasks?status=blocked&limit=200&include_learning_proposals=true'));
     await waitFor(() => expect(document.querySelector('[data-register="docket"] [data-docket-state]')?.getAttribute('data-docket-state')).toBe('unknown'));
     expect(document.title).toBe('Today · Nerva');
+  });
+
+  it('says in the title that the hub has a microphone open, for a page that is hidden (H222)', async () => {
+    global.fetch = vi.fn(async (url) => (String(url).endsWith('/api/voice/listening')
+      ? { ok: true, status: 200, headers: new Headers(), json: async () => ({ state: 'armed', mic_open: true, sources: { hub: 'armed' }, seq: 1 }) }
+      : { ok: false, status: 503, json: async () => ({ error: 'not initialized' }) })) as unknown as typeof fetch;
+    start('/v2/cockpit');
+    render(<App />);
+    await waitFor(() => expect(document.title).toBe('● mic open · Today · Nerva'));
   });
 
   it('draws the same frame for a browser that still carries the deleted switch\'s classic word, and keeps its URL', async () => {
@@ -371,6 +381,72 @@ describe('App under the Ledger frame', () => {
     expect(document.body.textContent).not.toMatch(/Returned to (Today|Overview|Trust)/);
   });
 
+  const FILE_PERMISSION = { ok: true, now: 100, active: [{ id: 'g1', session_id: 'chat-a', chat: 'Garden plan', folder: '/srv/files/notes',
+    minutes: 15, expires_at: 1000, paused: null }],
+    waiting: [{ task_id: 7, status: 'blocked', session_id: 'chat-b', chat: 'Other', folder: '/srv/files/site', minutes: 30 }],
+    offer: { available: false, reason: 'chat_unknown', message: '', folders: [], minutes: [15, 30, 60] } };
+  const hubWithFilePermission = () => vi.fn().mockImplementation(async (url: string) => (String(url).startsWith('/api/permissions/chat-edits')
+    ? { ok: true, status: 200, json: async () => FILE_PERMISSION } : { ok: false, status: 503, json: async () => ({}) }));
+  const filePermissionShown = async (where: string) => {
+    await waitFor(() => expect(frame('chat-edits')?.textContent, where).toMatch(/\/srv\/files\/notes.*Ends at \d\d:\d\d, 15 min left\./));
+    expect(within(frame('chat-edits') as HTMLElement).getByRole('button', { name: /^Stop file edits/ }), where).toBeTruthy();
+  };
+
+  it('keeps a timed file permission, its end and its Stop on screen from page to page, on Glance too (H192)', async () => {
+    global.fetch = hubWithFilePermission();
+    start('/v2/cockpit');
+    render(<App />);
+    for (const path of ['/v2/cockpit', '/v2/trust', '/v2/work', '/v2/glance']) {
+      act(() => navigateHud(path));
+      if (path === '/v2/glance') await waitFor(() => expect(document.querySelector('[data-glance]')).not.toBeNull());
+      await filePermissionShown(path);
+    }
+    // Glance signs nothing: what still waits is answered on the page.
+    expect(document.querySelector('[data-notice="chat-edits-waiting"]')).toBeNull();
+  });
+
+  it('shows the same permission with its Stop in the floating window, which signs nothing (H192)', async () => {
+    global.fetch = hubWithFilePermission();
+    start('/v2/chat?desktop=floating');
+    render(<App floating />);
+    await filePermissionShown('floating');
+    expect(document.querySelector('[data-chatpage="floating"] [data-frame="chat-edits"]')).not.toBeNull();
+    expect(document.querySelector('[data-notice="chat-edits-waiting"]')).toBeNull();
+  });
+
+  const hubThatListens = () => vi.fn().mockImplementation(async (url: string) => (String(url) === '/api/voice/mic'
+    ? { ok: true, status: 200, json: async () => ({ devices: [{ device: 'host', holder: { surface: 'host:hub' } }] }) }
+    : { ok: false, status: 503, json: async () => ({}) }));
+  const microphoneShown = async (where: string) => {
+    await waitFor(() => expect(document.querySelectorAll('[data-microphone="open"]'), where).toHaveLength(1));
+    const bar = document.querySelector('[data-microphone="open"]') as HTMLElement;
+    expect(within(bar).getByRole('button', { name: /^Stop/ }), where).toBeTruthy();
+  };
+
+  it('names the open microphone of Nerva’s computer with its Stop on every page, Glance and the cinema too (H602)', async () => {
+    global.fetch = hubThatListens();
+    start('/v2/cockpit');
+    render(<App />);
+    for (const path of ['/v2/cockpit', '/v2/trust', '/v2/chat', '/v2/glance']) {
+      act(() => navigateHud(path));
+      await waitFor(() => expect(location.pathname).toBe(path));
+      if (path === '/v2/glance') await waitFor(() => expect(document.querySelector('[data-glance]')).not.toBeNull());
+      await microphoneShown(path);
+    }
+    act(() => navigateHud('/v2/trust'));
+    await waitFor(() => expect(frame('page')).not.toBeNull());
+    fireEvent.keyDown(window, { key: 'm' });
+    await waitFor(() => expect(document.querySelector('.n-mic--over')).not.toBeNull());
+    await microphoneShown('cinema');
+  });
+
+  it('names it in the floating window (H602)', async () => {
+    global.fetch = hubThatListens();
+    start('/v2/chat?desktop=floating');
+    render(<App floating />);
+    await microphoneShown('floating');
+  });
+
   it('opens no cognition stream and asks no cognition snapshot: nothing draws a trace (PHASE_B_PLAN.md §2.4)', async () => {
     const opened: string[] = [];
     class FakeEventSource {
@@ -393,6 +469,33 @@ describe('App under the Ledger frame', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it.each([['/v2/chat?desktop=floating', true], ['/v2/glance', false]])(
+    'names the profile at the top of %s, which has no frame to do it', async (path, floating) => {
+      forgetScope();
+      const calls: Array<[string, string | null]> = [];
+      global.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push([`${init?.method || 'GET'} ${url}`, new Headers(init?.headers).get('X-Nerva-Profile')]);
+        return String(url).includes('/api/profile-scope')
+          ? new Response(JSON.stringify({ profile: 'studio', scope: 'named', others: true, profiles: ['default', 'studio'] }))
+          : new Response('{}', { status: 503 });
+      }) as any;
+      start(path);
+      render(<App floating={floating} />);
+      const line = await screen.findByRole('group', { name: 'Applies to: studio' });
+      const first = document.querySelector(floating ? '[data-composer]' : '.n-glance__top')!;
+      expect(line.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      if (!floating) {                                   // the sheet over Glance changes how the profile looks
+        fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+        await waitFor(() => expect(sheet()).not.toBeNull());
+        const field = within(sheet()!).getByRole('combobox');
+        fireEvent.change(field, { target: { value: 'compact' } });
+        fireEvent.keyDown(field, { key: 'Enter' });
+        await waitFor(() => expect(calls.filter(([call]) => call.startsWith('PUT '))).toEqual(
+          [['PUT /api/preferences/appearance', 'studio']]));
+      }
+      forgetScope();
+    });
 
   it('draws the floating window as the conversation page\'s floating variant', async () => {
     start('/v2/chat?desktop=floating');

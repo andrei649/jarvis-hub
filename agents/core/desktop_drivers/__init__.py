@@ -16,6 +16,10 @@ inherits ``requires_kernel = True``.
 
 The layout:
 
+* ``contract`` — the actions, which of them take the front of the screen, every bound,
+  and the sentence for each refusal.
+* ``actions`` / ``pointer`` — how a step is carried out, once for all systems: the one
+  window it means, the one control in it, and a pointer that is always let go.
 * ``base`` — the shared observe/act policy and every bound. Accessibility first,
   pixels last; a mutation re-snapshots and matches by exact name immediately
   before acting.
@@ -26,7 +30,8 @@ The layout:
   because they return black frames rather than errors.
 * ``macos`` / ``linux`` — the adapters. Windows already had one
   (``desktop_host.WindowsDesktopDriver``) and keeps it; the factory serves all
-  three.
+  three. ``x11`` and ``windows_input`` ask those systems for what lies on top and
+  who has the front.
 
 Importing this package imports no platform library: every adapter resolves its
 dependencies inside the call that needs them, so a headless CI runner can import

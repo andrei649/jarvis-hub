@@ -38,7 +38,7 @@ from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..commands import CommandRegistry, side_question_command_name
+from ..commands import BRAKES, MESSAGE_ARRIVED, CommandRegistry, side_question_command_name
 
 logger = logging.getLogger("jarvis.channels.batching")
 
@@ -180,6 +180,13 @@ class AsyncBatcher:
         if not self._batch.enabled:
             return await self._deliver(key, text, dict(meta))
         generation = self._generation
+        if side_question_command_name(text) in BRAKES:
+            # H060: what the sender wrote first goes first, but a stop never waits for its turn.
+            before = asyncio.create_task(self._written_before(key))
+            self._tasks.add(before)
+            before.add_done_callback(self._tasks.discard)
+            await asyncio.sleep(0)
+            return await self._deliver(key, text, dict(meta))
         if side_question_command_name(text) is not None or self._refused_beside(key, text, meta):
             # H414: a /btw is asked beside the running work, so it does not wait for the
             # key's running turn; pieces still held go out on their own timer. H058: nor does
@@ -200,6 +207,13 @@ class AsyncBatcher:
             task = self._timers[key] = asyncio.create_task(self._timer(key))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+
+    async def _written_before(self, key: Hashable) -> None:
+        MESSAGE_ARRIVED.set(time.perf_counter())       # in this task alone: before the stop
+        try:
+            await self.flush(key)
+        except Exception:
+            logger.warning("a batched inbound turn failed", exc_info=True)
 
     def _refused_beside(self, key: Hashable, text: str, meta: dict) -> bool:
         # Plain text is asked too: a custom ``sessions.reset_triggers`` text ("start over")

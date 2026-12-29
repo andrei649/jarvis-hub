@@ -1,9 +1,11 @@
 """H224 — `nerva chat -i`: the interactive terminal chat and its keyboard model.
 
-Built on the standard library's GNU readline (prompt_toolkit is not a dependency of
-this repository, and the CLI stays stdlib-only). What each key does:
+Built on this client's own line editor (``line_editor``; prompt_toolkit is not a dependency of this
+repository, and the CLI stays stdlib-only). :data:`OWN_KEYS` is the list of keys, printed by
+``/keys``; ``docs/cli-chat-receipts.md`` says what each does. GNU readline (:data:`READLINE_BINDINGS`)
+and plain input remain for a terminal that editor cannot draw in, and for
+``NERVA_CHAT_EDITOR=readline``. The rules that hold for every key:
 
-=====================  ==========================================================
 Ctrl+C                 clear the draft; on an empty draft while a turn runs, stop
                        that turn (``POST /chat/interrupt``, the caller's own turn
                        only); idle and empty, arm exit — a second Ctrl+C exits
@@ -17,31 +19,46 @@ Ctrl+X Ctrl+E, /edit   compose in ``$VISUAL``/``$EDITOR`` (owner-only 0600 temp
                        file, removed afterwards); the text comes back as the draft
 Ctrl+L                 redraw (clear the screen, keep the draft)
 Esc Esc                discard the draft (Ctrl+Y brings it back: it is killed, not lost)
-Tab / Shift+Tab        cycle completions: the hub's slash commands
-                       (``GET /api/commands``, what this credential may run), this
-                       client's own commands, and ``@file:`` paths
+Tab / Shift+Tab        cycle completions: the hub's slash commands and their arguments
+                       (``POST /api/commands/complete``, what this credential may
+                       run), this client's own commands, and ``@file:`` paths
                        (``GET /api/context-refs``)
 Up / Down              history (persistent, owner-only file in the user's config
                        dir; ``--no-history`` or ``NERVA_CHAT_HISTORY=off`` keeps none)
 paste                  bracketed paste: a multi-line paste is one draft, not N turns
 =====================  ==========================================================
+=======
+* Ctrl+C clears the draft; on an empty draft while a turn runs it stops that turn
+  (``POST /chat/interrupt``, the caller's own turn only); idle and empty it arms the exit, and a
+  second one leaves.
+* No key approves anything, and none starts a shell command.
+* A key that does something beside the draft (the editor, a menu, a picture, the microphone, a
+  question of the turn) gives the draft back as it was.
+* What was typed but not sent is there again: with Ctrl+Y, with Up, or by itself.
 
 Client commands (never sent to the hub): ``/edit``, ``/image PATH``, ``/paste-image``,
 ``/switch [N|id|new]`` (your sessions, ``GET /sessions``), ``/model [N|id]`` (the hub's
-local models; switching is the owner's admin route and is refused otherwise),
-``/queue [clear|drop N]``, ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
+local models; switching is the owner's admin route and is refused otherwise), ``/skills``
+(each of the three without words opens a list to choose from with the keyboard, H232:
+``agents/cli/picker.py``; where the terminal cannot draw one, a numbered list is printed),
+``/queue [clear|drop N|edit N|send N|hold TEXT|resume]`` (H225: an edited message keeps its place), ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
 branch, battery), ``/keys``, ``/exit``. Everything else — ``/help``, ``/recap``,
 any hub command — goes to the hub as a message, where the command plane judges it.
 
-A message typed while a turn runs is queued and sent, in order, when the turn ends.
+A message typed while a turn runs is queued and sent, in order, when the turn ends. After
+Ctrl+C the hub keeps what is sent to that conversation unsent (H060): each message is answered
+with its number, ``/queue`` lists them, ``/queue send N`` sends one and ``/queue resume`` lets
+new messages run again. An older hub has no such list; there the messages wait here.
 
 H223 — the turn is streamed (``POST /chat/stream``): the answer is drawn line by line as
 its tokens arrive, with a one-line tool trail, while the prompt stays open. The turn's
 questions still come through ``GET /chat/pending`` (header ``X-Nerva-Pending: poll``) and
 Ctrl+C still stops it (``POST /chat/interrupt``, the turn's own id). A hub without the
 stream route gets ``POST /chat``. ``nerva chat -i "first message" [--image PATH]`` sends a
-first message on start; a clean exit, and an exit on an internal error, print how to
-resume the conversation (``nerva chat -i -r ID``).
+first message on start; a clean exit, and an exit on an internal error or a signal, print
+how to resume the conversation (``nerva chat -i -r ID``). A chat that was killed prints
+nothing: the next one offers it (``open_chats``) and reads its unfinished reply on
+(``GET /chat/stream/live``, ``POST /chat/stream/attach``).
 
 Security: nothing the hub or the model writes is ever executed here; their text is
 stripped of control sequences, C1 controls and bidi/zero-width characters before it is
@@ -61,11 +78,15 @@ import shutil
 import signal
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
+
+if TYPE_CHECKING:
+    from .line_editor import LineEditor
+    from .open_chats import OpenChat
 
 #: Client-side commands. A hub command of the same name is shadowed in this client
 #: only (``/sessions``, ``/new`` and the rest are the hub's and are not here).
@@ -73,15 +94,31 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/edit": "compose the message in $VISUAL/$EDITOR (also Ctrl+X Ctrl+E)",
     "/image": "attach an image file to the next message (it goes to the vision model)",
     "/paste-image": "attach the clipboard's image to the next message",
-    "/switch": "list your sessions; /switch N, /switch <id> or /switch new",
+    "/switch": "choose one of your sessions with the arrow keys; /switch N, /switch <id> or /switch new",
     "/preload": "show selected preload skills; /preload clear removes them",
-    "/model": "list the hub's local models; /model N or /model <id> switches (owner only)",
-    "/queue": "messages waiting for the running turn; /queue clear, /queue drop N, /queue edit N",
+    "/skills": "choose a skill with the arrow keys; it begins your next message",
+    "/model": "choose this conversation's model with the arrow keys; /model N or /model <id> switches the hub "
+              "to one of its local models (owner only); "
+              "/model status, default, --once or <provider>:<model> are this conversation's",
+    "/queue": "messages waiting here for the running turn (/queue clear, drop N, edit N in its place) and unsent on the hub "
+              "(/queue send N, edit #N <new words>, drop #N, hold <message>, resume)",
+    "/attached": "files the replies here handed over; /attached N saves one in this folder, /attached N PATH elsewhere",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
     "/where": "this terminal: working directory, git branch and battery",
+    "/inspect": "what this conversation can do right now: status, tools, skills, MCP servers and its prompt; "
+                "/inspect tools (skills, mcp, prompt, status) shows one of them whole (owner only)",
+    "/mouse": "the mouse in the draft and its menus: /mouse on, /mouse off (as shipped: the terminal selects and scrolls)",
     "/keys": "the keyboard reference",
     "/exit": "leave (also /quit, Ctrl+D, or Ctrl+C twice)",
     "/quit": "leave",
+}
+
+#: H243: the first word after a client command, for Tab. The hub completes the rest of its own.
+LOCAL_ARGUMENTS: dict[str, tuple[str, ...]] = {
+    "/switch": ("new",),
+    "/preload": ("clear",),
+    "/inspect": ("tools", "skills", "mcp", "prompt", "status"),
+    "/queue": ("clear", "drop", "edit", "send", "hold", "resume"),
 }
 
 #: What /keys prints.
@@ -89,11 +126,11 @@ KEY_HELP: tuple[str, ...] = (
     "Enter            send",
     "Alt+Enter        newline (Shift+Enter too, where the terminal sends it apart); a trailing \\ continues",
     "Ctrl+C           clear the draft · stop the running turn · press twice to exit",
-    "Ctrl+D           exit",
+    "Ctrl+D           exit (in the console of Windows: Ctrl+Z, then Enter)",
     "Ctrl+X Ctrl+E    compose in $VISUAL/$EDITOR (also /edit)",
     "Ctrl+L           redraw",
     "Esc Esc          discard the draft (Ctrl+Y brings it back)",
-    "Tab / Shift+Tab  cycle completions: /commands and @file: paths",
+    "Tab / Shift+Tab  cycle completions: /commands and their arguments, @file: paths, @diff and @url:",
     "Up / Down        history",
     "Ctrl+A/E/W/U/K/Y and the other readline chords edit the line",
     *(f"{name:<16} {text}" for name, text in LOCAL_COMMANDS.items()),
@@ -105,12 +142,24 @@ COPY_LIMIT = 64_000
 BATTERY_WARN = 15
 BATTERY_POLL_SECONDS = 60.0
 EXIT_ARM_SECONDS = 3.0
-#: Tab asks the hub for ``@file:`` paths with this budget; an unreachable hub is not
+#: H060: how long a Stop that found no hub is offered to it again, and how often. The hub
+#: keeps a reply nobody reads for longer, so it would go on writing.
+STOP_RETRY_SECONDS = 300.0
+STOP_RETRY_EVERY = 2.0
+#: H223: how long a reply that another reader seems to have is asked for again.
+REATTACH_WAIT_SECONDS = 5.0
+#: The cards that wait. The plain list ends after a hundred; this one also has those put off, left out here.
+CARDS = "/autonomy/approvals?postponed=true"
+#: What an ``@`` can name (``agents.core.context_refs``): a file, the working diff, a web page.
+REFERENCE_KINDS = ("@file:", "@diff", "@url:")
+#: Tab asks the hub for a word or for ``@file:`` paths with this budget; an unreachable hub is not
 #: asked again for COMPLETION_BACKOFF seconds, so Tab never freezes the prompt.
 COMPLETION_TIMEOUT = 1.0
 COMPLETION_BACKOFF = 30.0
 #: The variable that turns the history file off (``NERVA_`` or ``JARVIS_`` spelling).
 HISTORY_ENV = "JARVIS_CHAT_HISTORY"
+#: ``readline``: GNU readline, or what the system has, in the place of this client's own editor.
+EDITOR_ENV = "JARVIS_CHAT_EDITOR"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 
 #: readline bindings (GNU syntax). Each is data, so a test can read the table.
@@ -133,6 +182,57 @@ READLINE_BINDINGS: tuple[str, ...] = (
     r'"\C-l": clear-screen',
 )
 
+#: What macOS's libedit can do of these. It has no bracketed paste and no newline in a draft.
+LIBEDIT_BINDINGS: tuple[str, ...] = ("bind ^I rl_complete", r'bind "\e\e" em-kill-line')
+#: What /keys says instead of the table's own lines where the editor is not GNU readline.
+_PLAIN_KEYS: dict[str, str | None] = {
+    "Alt+Enter": "\\ and Enter      the message goes on in the next line (or /edit; a paste of several lines is several messages)",
+    "Ctrl+X Ctrl+E": None,
+}
+_NO_EDITOR_KEYS = {**_PLAIN_KEYS, "Ctrl+L": None, "Esc Esc": None, "Tab / Shift+Tab": None,
+                   "Up / Down": "Up / Down        what you typed in this window", "Ctrl+A/E": None}
+
+
+#: What /keys says in this client's own editor (``line_editor``).
+OWN_KEYS: tuple[str, ...] = (
+    "Enter            send",
+    "Alt+Enter        newline (Shift+Enter too, where the terminal sends it apart; or \\ and Enter)",
+    "Ctrl+C           clear the draft (Ctrl+Y brings it back) · stop the running turn · press twice to exit",
+    "Ctrl+D           exit, on an empty draft",
+    "Ctrl+G           compose in $VISUAL/$EDITOR (also Ctrl+X Ctrl+E and /edit); Enter then sends",
+    "Ctrl+V           attach the picture on the clipboard (text: your terminal's own paste key)",
+    "Tab / Shift+Tab  complete /commands and their arguments, @file: paths, @diff and @url:; Up, Down, Enter and Esc in the menu",
+    "Up / Down        rows of the draft, then the messages that wait here, then the history",
+    "Ctrl+R           find in the history; Enter takes what is found into the draft (Ctrl+Y: what was there)",
+    "Ctrl+O           choose the hub's local model",
+    "Ctrl+X Ctrl+S    choose a session",
+    "Ctrl+X Ctrl+N    send the first message that waits, and only that one",
+    "Ctrl+X Ctrl+D    remove the waiting message that is in the draft",
+    "Ctrl+X Ctrl+A    answer what the turn asks; your draft stays",
+    "Ctrl+X Ctrl+B    speak: once to begin, once to end; the words come into the draft",
+    "Esc Esc          discard the draft (Up or Ctrl+Y brings it back)",
+    "Ctrl+X Ctrl+U    undo (also Ctrl+_)",
+    "Ctrl+L           redraw",
+    "Mouse            /mouse on: click places the cursor or takes a line of a menu, dragging selects "
+    "(Alt+W copies, Ctrl+X cuts), the wheel moves in menus, long drafts and the history",
+    "Ctrl+A/E/B/F/P/N/W/U/K/Y/T, Alt+B/F/D/Y/U/L/C and Ctrl+Z work as in a shell",
+)
+
+
+def key_help(editor: str) -> list[str]:
+    """What /keys prints for *editor*: ``own``, or where that cannot draw ``readline``, ``libedit``
+    (macOS) or ``none`` (Windows)."""
+    if editor == "own":
+        return [*OWN_KEYS, *(f"{name:<16} {text}" for name, text in LOCAL_COMMANDS.items())]
+    other = {"libedit": _PLAIN_KEYS, "none": _NO_EDITOR_KEYS}.get(editor, {})
+    lines = []
+    for line in KEY_HELP:
+        name = next((key for key in other if line.startswith(key)), None)
+        line = line if name is None else other[name]
+        if line is not None and not line.startswith("/mouse"):
+            lines.append(line.replace(" (also Ctrl+X Ctrl+E)", "") if other else line)
+    return lines
+
 
 # ── key policy (pure) ────────────────────────────────────────────────────────
 
@@ -146,6 +246,14 @@ def ctrl_c_action(draft: str, *, turn_running: bool, exit_armed: bool) -> str:
     return "exit" if exit_armed else "arm"
 
 
+def _hub_model_command(words: list[str]) -> bool:
+    """H076: a ``/model`` that is the conversation's choice (the hub's command), not this
+    client's picker: it carries a flag, a word only the hub knows, or a named provider."""
+    return any(word.startswith("--") or word.lower() in ("status", "default", "reset")
+               or word.lower().startswith(("lm-studio:", "ollama:", "gemini:", "anthropic:", "openrouter:"))
+               for word in words)
+
+
 def route_line(line: str) -> tuple[str, str]:
     """``(kind, rest)``: ``("local", "/cmd args")`` for a client command, ``("empty", "")``,
     ``("continue", text)`` for a line ending in a backslash, or ``("send", text)``."""
@@ -154,6 +262,8 @@ def route_line(line: str) -> tuple[str, str]:
     if line.endswith("\\") and not line.endswith("\\\\"):
         return "continue", line[:-1]
     head = line.strip().split(maxsplit=1)[0]
+    if head == "/model" and _hub_model_command(line.split()[1:]):
+        return "send", line
     if head in LOCAL_COMMANDS:
         return "local", line.strip()
     return "send", line
@@ -161,19 +271,26 @@ def route_line(line: str) -> tuple[str, str]:
 
 def completions(text: str, *, line: str, begin: int, commands: Iterable[str],
                 refs: Callable[[str], list[str]] | None = None,
-                described: Iterable[tuple[str, str]] = ()) -> list[str]:
+                described: Iterable[tuple[str, str]] = (),
+                ask: Callable[[str], list[str] | None] | None = None) -> list[str]:
     """Candidates for the word *text* that starts at *begin* in *line*.
 
     A ``/word`` at the start of the line completes from the hub's commands and this
     client's own; when no name starts with it, the closest names by name and
     *described* description are offered instead (H231/H235, ``agents.core.fuzzy_match``:
-    ``/sesion`` → ``/sessions``, ``/quota`` → ``/usage``). ``@file:prefix`` anywhere
-    completes from *refs* (the hub's scope)."""
-    if text.startswith("/") and not line[:begin].strip():
+    ``/sesion`` → ``/sessions``, ``/quota`` → ``/usage``). *ask* gives what the hub itself
+    completes the line to now (H243; None when it did not answer): a command it has since
+    learned, a quick command, a skill, and a command's arguments. ``@file:prefix`` anywhere
+    completes from *refs* (the hub's scope), and an ``@`` alone the kinds of reference."""
+    before = line[:begin]
+    if text.startswith("/") and not before.strip():
+        asked = ask(text) if ask is not None and len(text) > 1 else None
         names = sorted(set(commands) | set(LOCAL_COMMANDS))
         matches = [name for name in names if name.startswith(text)]
         if matches or len(text) < 3:
-            return matches
+            return matches + [name for name in asked or () if name.startswith(text) and name not in matches]
+        if asked:
+            return asked
         from agents.core.fuzzy_match import rank
 
         catalog = dict.fromkeys(names, "")
@@ -185,8 +302,14 @@ def completions(text: str, *, line: str, begin: int, commands: Iterable[str],
         # path has a space): used as they are, never prefixed again.
         prefix = text[len("@file:"):]
         return [ref for ref in refs(prefix) if ref.startswith("@file:")]
-    if text.startswith("@") and "@file:".startswith(text):
-        return ["@file:"]
+    if text.startswith("@"):
+        return [kind for kind in REFERENCE_KINDS if kind.startswith(text)]
+    typed = before.split()
+    if typed and typed[0].startswith("/") and before[-1:].isspace():
+        own = [word for word in LOCAL_ARGUMENTS.get(typed[0], ()) if len(typed) == 1 and word.startswith(text)]
+        if typed[0] in LOCAL_COMMANDS and typed[0] != "/model":
+            return own              # this client answers it, not the hub
+        return (ask(before + text) if ask is not None else None) or []
     return []
 
 
@@ -369,6 +492,29 @@ class Outgoing:
     clipboard_image: bool = False
     preload_skills: list[str] = field(default_factory=list)
     skills_generation: int = 0
+    #: H223: not a message: a reply that is still being written, to go on reading.
+    reattach: dict[str, str] | None = None
+
+
+def _editable(item: Outgoing) -> bool:
+    return item.reattach is None
+
+
+#: The signals that end this program from outside; the last is Windows' Ctrl+Break.
+_ENDS = ("SIGTERM", "SIGHUP", "SIGBREAK")
+
+
+class _Ended(BaseException):
+    """H223: the system told this program to end (SIGTERM, a closed terminal)."""
+
+
+class _ChatGone(Exception):
+    """The hub no longer has the conversation a message was for; it ran nothing (H697)."""
+
+
+def _chat_is_gone(exc: Any) -> bool:
+    """The hub's exact word for it, not the 404 of a hub without the route."""
+    return exc.status == 404 and "session_not_found" in (exc.reason, exc.code)
 
 
 class Repl:
@@ -376,14 +522,31 @@ class Repl:
     runs turns, one at a time, from the queue. Questions a turn asks (clarify,
     secrets) and approval cards it queued are answered on the main thread."""
 
+    #: H223: this chat's file while it is open (``open_chats``), the conversation the hub named
+    #: for a turn whose end has not come, the chats that ended without closing, and those of them
+    #: the person was told of.
+    open_file: OpenChat | None = None
+    _named: str | None = None
+    #: A picture that Ctrl+V took from the clipboard, until its message was sent.
+    _pictures: Path | None = None
+    offered: list[dict[str, Any]] | tuple[()] = ()
+    told: list[dict[str, Any]] | tuple[()] = ()
+    _told_to_end = 0
+    _modes_at_start: Any = None
+    _leaving = False
+    #: What was written while the editor or a list had the screen, to be drawn after it; None at other times.
+    _unsaid: list[tuple[Callable[[str], None], str]] | None = None
+
     def __init__(self, ctx, *, session_id: str | None = None, agent: str | None = None,
-                 reasoning: str | None = None, history: bool = True,
+                 reasoning: str | None = None, model: str | None = None, provider: str | None = None,
+                 history: bool = True,
                  reader: Callable[[str], str] | None = None, readline_module: Any = None,
-                 skills: Iterable[str] = ()) -> None:
+                 skills: Iterable[str] = (), terminal: Any = None) -> None:
         self.ctx = ctx
         self.session_id = session_id
         self.agent = agent
         self.reasoning = reasoning
+        self.asked_model, self.asked_provider = model, provider      # H364: sent with every message here
         self.skills = list(skills)
         self._skills_generation = 0
         self.history_file = history_path(ctx.environ) if history and history_enabled(ctx.environ) else None
@@ -392,8 +555,14 @@ class Repl:
         self._lock = threading.RLock()
         self._wake = threading.Condition(self._lock)
         self.queue: collections.deque[Outgoing] = collections.deque()
+        #: H225: the queued message whose words are in the draft. It keeps its place; it and what
+        #: is behind it wait until Enter saves it or Ctrl+C leaves it as it was.
+        self.editing: Outgoing | None = None
+        #: H224: the one message that may go while the others are held.
+        self._one: Outgoing | None = None
         #: (kind, payload, session) — the session is the asking turn's, not the current one
         self.asks: collections.deque[tuple[str, Any, str | None]] = collections.deque()
+        self._cards_shown: set[int] = set()            # approval cards the person answered or left queued here
         self.running = False
         #: The turn on the wire: its session and turn id as sent, the switch generation
         #: it was sent in, its kind. A /switch during it never retargets Ctrl+C (review M2)
@@ -402,6 +571,10 @@ class Repl:
         self._generation = 0
         #: Ctrl+C stopped a turn: queued messages wait for the next Enter (review m5).
         self.queue_held = False
+        #: A Stop the hub has not answered yet: what is queued waits with it (H395).
+        self.stop_unanswered = False
+        #: H697: the open conversation was deleted elsewhere. Messages wait until /switch.
+        self.gone = False
         self._refs_down_until = 0.0
         self.stopped = False
         self.exit_armed_at: float | None = None
@@ -413,6 +586,7 @@ class Repl:
         self.continued: list[str] = []
         self._draft_at_interrupt = ""
         self._prefill = ""
+        self._prompt = ""
         self._reading = False
         self._ctrl_c_read = False
         self._worker: threading.Thread | None = None
@@ -422,29 +596,87 @@ class Repl:
         self._startup: Outgoing | None = None
         #: H235: the last answer (for /copy), and the battery's last reading and warning
         self.last_answer = ""
+        self.files: list[dict[str, Any]] = []      # H580: what the replies here handed over, in order
         self._battery_checked = 0.0
         self._battery_warned: int | None = None
+        #: H224: this client's own line editor, and the microphone; None without a terminal for them.
+        self._ed: LineEditor | None = self._own_editor(terminal) if terminal is not None else None
+
+    def _own_editor(self, terminal: Any) -> LineEditor:
+        from .line_editor import LineEditor
+        from .talk import Talk
+
+        def beside(action: Callable[[], None]) -> Callable[[], None]:
+            def run() -> None:
+                try:
+                    action()
+                except Exception as exc:  # noqa: BLE001 - a key that fails never costs the draft
+                    from .nerva import _plain
+
+                    self.say(f"that did not work: {_plain(exc, 200)}")
+            return run
+
+        editor = LineEditor(
+            terminal, self._lock,
+            complete=lambda word, line, begin: completions(
+                word, line=line, begin=begin, commands=self.commands, refs=self.file_refs, described=self.described,
+                ask=self.slash_words),
+            queued=self._pick_waiting, status=self._under_the_draft, keep=lambda text: not keep_out_of_history(text),
+            cancel=lambda: self.talk.drop(),
+            actions={name: beside(action) for name, action in {
+                "editor": lambda: self._key_editor(editor), "picture": self._key_picture,
+                "model": lambda: self._key_model(editor), "sessions": lambda: self._key_sessions(editor),
+                "send one": self.send_one, "drop": lambda: self._key_drop(editor), "answer": self._key_answer,
+                "copy": lambda: self._key_copy(editor), "talk": self._key_talk}.items()})
+        self.talk = Talk(self.ctx.client, self.say, editor.later, changed=editor.refresh)
+        return editor
+
+    @property
+    def _drafts(self) -> bool:
+        """Whether this terminal has a draft that text can be put into."""
+        return self._rl is not None or self._ed is not None
 
     # output -----------------------------------------------------------------
-    def say(self, text: str = "") -> None:
+    @contextlib.contextmanager
+    def _quiet(self) -> Iterator[None]:
+        """The editor, or a list to choose from (H232), has the screen: what a running turn writes comes after it."""
         with self._lock:
+            self._unsaid = []
+        try:
+            yield
+        finally:
+            with self._lock:
+                unsaid, self._unsaid = self._unsaid, None
+                for write, text in unsaid or ():
+                    write(text)
+
+    def compose(self, draft: str) -> str | None:
+        with self._quiet():
+            return compose_in_editor(self.ctx.environ, draft, err=self.ctx.err)
+
+    def say(self, text: str = "") -> None:
+        with self._above():
+            if self._unsaid is not None:
+                self._unsaid.append((self.say, text))
+                return
             stream = self.ctx.err
             try:
-                if self._reading:
+                if self._reading and self._ed is None:
                     stream.write("\r\x1b[K")
                 stream.write(text + "\n")
                 stream.flush()
             except (OSError, ValueError, AttributeError):
                 return
-            if self._reading and self._rl is not None:
-                with contextlib.suppress(Exception):
-                    self._rl.redisplay()
+            self._redraw()
 
     def answer(self, text: str) -> None:
         from .nerva import _answer_text
 
-        with self._lock:
-            if self._reading:
+        with self._above():
+            if self._unsaid is not None:
+                self._unsaid.append((self.answer, text))
+                return
+            if self._reading and self._ed is None:
                 with contextlib.suppress(OSError, ValueError):
                     self.ctx.err.write("\r\x1b[K")
             try:
@@ -452,9 +684,60 @@ class Repl:
                 self.ctx.out.flush()
             except (OSError, ValueError):
                 pass
-            if self._reading and self._rl is not None:
-                with contextlib.suppress(Exception):
-                    self._rl.redisplay()
+            self._redraw()
+
+    def _above(self) -> Any:
+        """What is written under this lock stands above the open prompt and its draft."""
+        return self._ed.above() if self._ed is not None else self._lock
+
+    def draft(self) -> str:
+        """What is typed on the open line. macOS's libedit still names the last line sent when
+        nothing is typed yet; that one ends with its newline."""
+        if self._ed is not None:
+            return self._ed.draft.text
+        if self._rl is None:
+            return ""
+        try:
+            typed = str(self._rl.get_line_buffer())
+        except Exception:  # noqa: BLE001 - a draft that cannot be read is not drawn
+            return ""
+        return "" if typed.endswith("\n") and self._libedit() else typed
+
+    def _libedit(self) -> bool:
+        return (getattr(self._rl, "backend", "") == "editline"
+                or "libedit" in (getattr(self._rl, "__doc__", "") or ""))
+
+    def editor(self) -> str:
+        return "own" if self._ed is not None else "none" if self._rl is None else "libedit" if self._libedit() else "readline"
+
+    def _redraw(self) -> None:
+        """Put the prompt and the draft back under what was just written (the caller holds the
+        lock). By hand: GNU readline's own redisplay sees nothing changed and draws nothing, and
+        libedit's starts a history search at the next key."""
+        if not self._reading or self._ed is not None:
+            return
+        from .nerva import _answer_text
+
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            self.ctx.err.write(self._prompt + _answer_text(self.draft()))
+            self.ctx.err.flush()
+
+    def _can_choose(self) -> bool:
+        from .picker import usable
+
+        return usable(self.ctx.inp, self.ctx.err, self.ctx.environ)
+
+    def choose(self, title: str, rows: Iterable[tuple[str, str, str, bool]]) -> tuple[bool, str | None]:
+        """H232: ``(asked, value)`` — a list of ``(value, label, about, current)`` rows to choose from
+        with the keyboard. ``(False, None)`` where this terminal cannot draw one, or there is
+        nothing in it. A reply that is being written goes on; its lines wait for the list to close."""
+        from . import picker
+
+        listed = [picker.Row(*row) for row in rows]
+        if not listed or not self._can_choose():
+            return False, None
+        with self._quiet():
+            return True, picker.choose(listed, title, inp=self.ctx.inp, out=self.ctx.err)
 
     # setup ------------------------------------------------------------------
     def load_catalog(self) -> None:
@@ -477,30 +760,48 @@ class Repl:
         self.commands = names
         self.described = described
 
-    def file_refs(self, prefix: str) -> list[str]:
-        """The hub's ``@file:`` references for *prefix* (``GET /api/context-refs``), as the
-        hub wrote them. Asked with a short budget; an unreachable hub is not asked again
-        for a while, so Tab never freezes the prompt. A reference with a control, bidi or
-        zero-width character is dropped, not drawn (and not "fixed": it would not resolve)."""
-        from .chat_prompts import terminal_unsafe
+    def _completion_items(self, method: str, path: str, body: Any = None) -> list[Any] | None:
+        """The ``items`` of one completion route, or None. Asked with a short budget; an
+        unreachable hub is not asked again for a while, so Tab never freezes the prompt."""
         from .client import HubError, HubUnavailable
 
         if time.monotonic() < self._refs_down_until:
-            return []
-        path = f"/api/context-refs?prefix={quote(prefix[:1024], safe='')}"
+            return None
         client = self.ctx.client()
         request = getattr(client, "request", None)
         try:
             if callable(request) and _accepts(request, "timeout"):
-                reply = request("GET", path, timeout=COMPLETION_TIMEOUT)
+                reply = request(method, path, body, timeout=COMPLETION_TIMEOUT)
             else:
-                reply = client.get(path)
+                reply = client.get(path) if body is None else client.post(path, body)
         except HubUnavailable:
             self._refs_down_until = time.monotonic() + COMPLETION_BACKOFF
-            return []
+            return None
         except HubError:
-            return []
+            return None
         items = reply.get("items") if isinstance(reply, dict) else None
+        return items if isinstance(items, list) else None
+
+    def slash_words(self, line: str) -> list[str] | None:
+        """H243: what the hub completes the last word of the slash *line* to, None when it did
+        not say (an older hub has no such route). A value a terminal cannot show is left out."""
+        from .chat_prompts import terminal_unsafe
+
+        body = {"line": line.lstrip(), **({"agent": self.agent} if self.agent else {})}
+        items = self._completion_items("POST", "/api/commands/complete", body)
+        if items is None:
+            return None
+        values = [item.get("value") if isinstance(item, dict) else None for item in items[:50]]
+        return [value for value in values
+                if isinstance(value, str) and 0 < len(value) <= 200 and not terminal_unsafe(value)]
+
+    def file_refs(self, prefix: str) -> list[str]:
+        """The hub's ``@file:`` references for *prefix* (``GET /api/context-refs``), as the
+        hub wrote them. A reference with a control, bidi or zero-width character is dropped,
+        not drawn (and not "fixed": it would not resolve)."""
+        from .chat_prompts import terminal_unsafe
+
+        items = self._completion_items("GET", f"/api/context-refs?prefix={quote(prefix[:1024], safe='')}")
         refs = []
         for item in items if isinstance(items, list) else []:
             ref = item.get("ref") if isinstance(item, dict) else None
@@ -510,15 +811,20 @@ class Repl:
         return refs[:200]
 
     def install_readline(self) -> None:
+        if self._ed is not None:
+            for entry in load_history(self.history_file) if self.history_file is not None else ():
+                self._ed.note_sent(entry)
+            return
         rl = self._rl
         if rl is None:
             return
-        libedit = "libedit" in (getattr(rl, "__doc__", "") or "")
+        libedit = self._libedit()
         with contextlib.suppress(Exception):
             rl.set_auto_history(False)
         rl.set_completer_delims(" \t\n\"'")
         if libedit:
-            rl.parse_and_bind("bind ^I rl_complete")
+            for binding in LIBEDIT_BINDINGS:
+                rl.parse_and_bind(binding)
         else:
             for binding in READLINE_BINDINGS:
                 rl.parse_and_bind(binding)
@@ -529,7 +835,7 @@ class Repl:
                 line = rl.get_line_buffer()
                 state["c"] = completions(text, line=line, begin=rl.get_begidx(),
                                          commands=self.commands, refs=self.file_refs,
-                                         described=self.described)
+                                         described=self.described, ask=self.slash_words)
             options = state.get("c", [])
             return options[index] if index < len(options) else None
 
@@ -548,36 +854,200 @@ class Repl:
 
     # the keyboard -----------------------------------------------------------
     def _on_sigint(self, signum, frame) -> None:
-        draft = ""
-        if self._rl is not None:
-            with contextlib.suppress(Exception):
-                draft = self._rl.get_line_buffer()
-        self._draft_at_interrupt = draft
+        self._draft_at_interrupt = self.draft()
         raise KeyboardInterrupt
 
     def read_line(self, prompt: str) -> str | None:
         """One line; None at end of input. Ctrl+C is handled here (never raised)."""
         self._draft_at_interrupt = ""
         self._ctrl_c_read = False
-        self._reading = True
+        if self._ed is not None:
+            return self._read_own(self._ed)
+        self._prompt, self._reading = prompt, True
         try:
             return self._reader(prompt)
         except EOFError:
             return None
         except KeyboardInterrupt:
-            self._ctrl_c_read = True
+            self._ctrl_c_read, self._reading = True, False         # the open line is gone
             self.on_ctrl_c(self._draft_at_interrupt)
             return ""
         finally:
             self._reading = False
 
+    def _read_own(self, editor: LineEditor) -> str | None:
+        prefill, self._prefill = self._prefill, ""
+        if prefill:
+            editor.prefill(prefill, waiting=self.editing is not None)
+        try:
+            return editor.read(self.prompt)
+        except EOFError:
+            return None
+        except KeyboardInterrupt:
+            self._ctrl_c_read = True
+            self.on_ctrl_c(editor.dropped)
+            return ""
+
+    # keys that do something beside the draft (H224) --------------------------
+    def _under_the_draft(self) -> str:
+        """One line under the draft: what a key does now that it does not do at other times."""
+        if self.talk.status:
+            return self.talk.status
+        item = self.editing
+        if item is None:
+            return ""
+        return f"message {self._place(item)} waits · Enter saves · Ctrl+C leaves it · Ctrl+X Ctrl+D removes it"
+
+    def _pick_waiting(self, step: int, text: str) -> str | None | bool:
+        """Up and Down among the messages that wait here: the words of the next one, None past the
+        first or the last, False while the one in the draft has changes that are not saved. The
+        *step* is 0 for the first of them, coming from the history."""
+        with self._wake:
+            items = [item for item in self.queue if _editable(item)]
+            at = next((at for at, item in enumerate(items) if item is self.editing), None)
+            if at is not None and self.editing is not None and text != self.editing.message:
+                return False
+            if at is None:
+                goal = 0 if step == 0 else len(items) - 1 if step < 0 else -1
+            else:
+                goal = at + step
+            self.editing = items[goal] if 0 <= goal < len(items) else None
+            self._wake.notify_all()
+            return self.editing.message if self.editing is not None else None
+
+    def _key_editor(self, editor: LineEditor) -> None:
+        draft = editor.draft
+        text = self.compose(draft.text)
+        if text is not None:
+            draft.replace(text)
+
+    def _key_picture(self) -> None:
+        """Take the picture that is on the clipboard now: what is there when the message goes may be another."""
+        from .nerva import _clipboard_image, _plain
+
+        raw, why = _clipboard_image(self.ctx.environ)
+        if raw is None:
+            self.say(f"nothing attached: {_plain(why.removeprefix('--clipboard-image: '), 200)}. "
+                     "Text comes with your terminal's own paste key (Ctrl+Shift+V, on a Mac Cmd+V)")
+            return
+        if self._pictures is None:
+            import tempfile
+
+            self._pictures = Path(tempfile.mkdtemp(prefix="nerva-chat-"))         # 0700
+        file = self._pictures / f"clipboard-{time.time_ns()}"
+        fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+        self.stage_image(str(file))
+
+    def _key_model(self, editor: LineEditor) -> None:
+        found = self._local_models()
+        if found is None:
+            return
+        if not found:
+            self.say("no local model the hub can switch to")
+            return
+        editor.offer("The hub's local model, for every chat (Enter chooses, Esc closes)",
+                       [f"{mid}  ({provider}){' · now' if active else ''}" for mid, provider, active in found],
+                       lambda at: self.model(found[at][0]),
+                       next((at for at, row in enumerate(found) if row[2]), 0))
+
+    def _key_sessions(self, editor: LineEditor) -> None:
+        found = self._sessions()
+        if found is None:
+            return
+        rows = [("new", "the hub's current conversation"), *found]
+        editor.offer("Go on in another conversation (Enter chooses, Esc closes)",
+                       [f"{sid}  {title}{' · this one' if sid == self.session_id else ''}" for sid, title in rows],
+                       lambda at: self.switch(rows[at][0]),
+                       next((at for at, row in enumerate(rows) if row[0] == self.session_id), 0))
+
+    def _key_drop(self, editor: LineEditor) -> None:
+        with self._wake:
+            item, self.editing = self.editing, None
+            at = self._place(item) if item is not None else 0
+            if at:
+                del self.queue[at - 1]
+            self._wake.notify_all()
+        if item is None:
+            self.say("no waiting message is in your draft: Up takes one, /queue lists them")
+            return
+        editor.leave_waiting()
+        self.say(f"dropped queued message {at}" if at else "that message no longer waits")
+        self._note_open()
+
+    def _key_answer(self) -> None:
+        if not self.asks:
+            self.say("nothing asks you anything now")
+        self.answer_asks()
+
+    def _key_copy(self, editor: LineEditor) -> None:
+        self._to_clipboard(editor.copied)
+
+    def _key_talk(self) -> None:
+        import sys
+
+        self.talk.press(sys.platform, shutil.which)
+
+    def send_one(self) -> None:
+        """Send the first message that waits, and only that one: one held here after a Stop, else the
+        first that waits unsent on the hub. One behind a running turn goes when that ends."""
+        with self._wake:
+            here = next((item for item in self.queue if _editable(item)), None)
+            held = self.queue_held and not self.gone and here is not None
+            if held and self.editing is not here:
+                self._one = here
+                self._wake.notify_all()
+        if here is not None:
+            if not held:
+                self.say("(the first message waits for "
+                         + ("a conversation: /switch chooses one)" if self.gone else
+                            "the hub's answer to the Stop)" if self.stop_unanswered else
+                            "the running turn and goes when it ends; Ctrl+C on an empty draft stops that turn)"))
+            elif self.editing is here:
+                self.say("(the first message is in your draft: Enter saves and sends it)")
+            return
+        number = self._first_on_hub()
+        if number is None:
+            self.say("(no message waits)")
+        else:
+            self.submit(f"/queue send {number}", remember=False)
+
+    def _first_on_hub(self) -> int | None:
+        from .client import HubError
+
+        with self._lock:
+            session = self.session_id
+        listed: Any = None
+        if session:
+            with contextlib.suppress(HubError):
+                listed = self.ctx.client().get(f"/chat/held?session_id={quote(session, safe='')}")
+        items = listed.get("items") if isinstance(listed, dict) else None
+        return next((item["number"] for item in items or () if isinstance(item, dict) and item.get("state") == "held"
+                     and type(item.get("number")) is int), None)
+
+    def mouse(self, rest: str) -> None:
+        if self._ed is None:
+            self.say("the mouse needs this chat's own line editor, which this terminal does not run")
+        elif rest in ("on", "off"):
+            self._ed.mouse = rest == "on"
+            self.say("the mouse works in the draft and its menus; hold Shift to select text as your terminal does. "
+                     "/mouse off gives it back" if rest == "on" else "the mouse is your terminal's again")
+        else:
+            self.say(f"the mouse is {'on' if self._ed.mouse else 'off'}: /mouse on, /mouse off")
+
     def on_ctrl_c(self, draft: str) -> str:
         armed = self.exit_armed_at is not None and time.monotonic() - self.exit_armed_at < EXIT_ARM_SECONDS
-        action = ctrl_c_action(draft or "".join(self.continued), turn_running=self.running, exit_armed=armed)
+        editing = self.editing is not None
+        action = ctrl_c_action(draft or "".join(self.continued) or ("edit" if editing else ""),
+                               turn_running=self.running, exit_armed=armed)
         if action == "clear":
             self.continued = []
             self.exit_armed_at = None
-            self.say("(draft cleared)")
+            if editing:
+                self.leave_edit()
+            else:
+                self.say("(draft cleared)")
         elif action == "interrupt":
             self.exit_armed_at = None
             self.interrupt()
@@ -592,8 +1062,6 @@ class Repl:
         """Stop the turn on the wire — the one that was sent, in the session it was sent
         to, whatever /switch did since (review M2). Nothing is sent when no turn is, and a
         request always names the turn (its session, or the turn id sent with it)."""
-        from .client import HubError
-
         with self._lock:
             turn = dict(self.inflight) if self.inflight else None
         if turn is None:
@@ -607,16 +1075,41 @@ class Repl:
             self.say("this turn cannot be stopped yet (the hub has not named its conversation); "
                      "it finishes on its own")
             return
+        later = False
+        self.stop_unanswered = True                  # what is queued waits for the hub's answer (H395)
         try:
-            reply = self.ctx.client().post("/chat/interrupt", body)
+            later = self._stop_now(turn, body)
+        finally:
+            if not later:
+                with self._wake:
+                    self.stop_unanswered = False
+                    self._wake.notify_all()
+
+    def _stop_now(self, turn: dict[str, Any], body: dict[str, Any]) -> bool:
+        """Offer the Stop once. True when the hub was out of reach and it is offered again."""
+        from .client import HubError, HubUnavailable
+
+        try:
+            reply = self._post_stop(body)
         except HubError as exc:
-            if exc.status in (404, 405):
+            if isinstance(exc, HubUnavailable):
+                # H177: the reply may be waiting for the connection to come back; that wait ends here.
+                with self._lock:
+                    if self.inflight is not None and self.inflight.get("turn_id") == turn.get("turn_id"):
+                        self.inflight["stopped"] = True
+                self.say("no hub is reachable, so the turn was not stopped there; "
+                         "this terminal no longer waits for a lost connection"
+                         + (" and offers the Stop again until the hub answers" if body.get("turn_id") else ""))
+                if body.get("turn_id"):          # a session alone could name a later turn by then
+                    threading.Thread(target=self._stop_later, args=(body,), name="nerva-chat-stop", daemon=True).start()
+                    return True
+            elif exc.status in (404, 405):
                 self.say("this hub cannot stop a turn; it will finish on its own")
             elif exc.status in (401, 403):
                 self.say("this terminal's credential cannot stop the turn")
             else:
                 self.say(f"the turn was not stopped (HTTP {exc.status})")
-            return
+            return False
         count = reply.get("interrupted") if isinstance(reply, dict) else None
         if type(count) is int and count > 0:
             with self._lock:
@@ -626,29 +1119,131 @@ class Repl:
                 kept = [ask for ask in self.asks if ask[0] != "question"]
                 self.asks.clear()
                 self.asks.extend(kept)
-                held = len(self.queue)
+                on_hub = reply.get("held") is True
+                held = 0 if on_hub else len(self.queue)
                 self.queue_held = held > 0
             self.say("(stopping the turn… a step that is already running may still finish)")
+            if on_hub:
+                self.say("(new messages in this conversation wait unsent on the hub: /queue lists them, "
+                         "/queue send N sends one, /queue resume lets new ones run again)")
             if held:
                 self.say(f"({held} queued message(s) held: Enter sends them, /queue clear drops them)")
         else:
             self.say("(nothing to stop: the turn had already finished)")
+        return False
+
+    def _post_stop(self, body: dict[str, Any]) -> Any:
+        """Stop the turn and hold what comes after it; an older hub knows only the first."""
+        from .client import HubError, HubUnavailable
+
+        client = self.ctx.client()
+        try:
+            return client.post("/chat/interrupt", {**body, "hold": True})
+        except HubError as exc:
+            if exc.status in (502, 503, 504):        # a proxy answers for a hub that is out of reach
+                raise HubUnavailable(client.base_url, f"HTTP {exc.status}") from exc
+            if exc.status != 422:
+                raise
+            return client.post("/chat/interrupt", body)
+
+    def _stop_later(self, body: dict[str, Any]) -> None:
+        """H395: what was typed before the hub answered the Stop is sent by the person, not by its return."""
+        try:
+            self._offer_stop(body)
+        finally:
+            with self._wake:
+                self.stop_unanswered = False
+                self.queue_held = self.queue_held or bool(self.queue)
+                waiting = len(self.queue)
+                self._wake.notify_all()
+            if waiting:
+                self.say(f"({waiting} queued message(s) held: Enter sends them, /queue clear drops them)")
+
+    def _offer_stop(self, body: dict[str, Any]) -> None:
+        """H060: the hub was out of reach when the turn was stopped here, and it goes on with a
+        reply nobody reads. Offer it the same Stop until it answers."""
+        from .client import HubError, HubUnavailable
+
+        until = time.monotonic() + STOP_RETRY_SECONDS
+        while not self.stopped and time.monotonic() < until:
+            time.sleep(STOP_RETRY_EVERY)
+            try:
+                reply = self._post_stop(body)
+            except HubUnavailable:
+                continue
+            except HubError as exc:
+                self.say(f"(the hub answers again but refused the Stop (HTTP {exc.status}); the turn may still be running)")
+                return
+            count = reply.get("interrupted") if isinstance(reply, dict) else None
+            if type(count) is int and count > 0:
+                self.say("(the hub answers again: the turn was stopped there"
+                         + ("; new messages wait unsent on the hub, /queue lists them)" if reply.get("held") is True
+                            else ")"))
+            else:
+                self.say("(the hub answers again: there was no turn left to stop. It may have finished, "
+                         "so check the conversation)")
+            return
+        self.say("(the turn could not be stopped: the hub did not answer. It may still finish there)")
+
+    def inspect(self, section: str) -> None:
+        """H227: what the next message of this conversation would find (``GET /api/admin/inspector``)."""
+        from urllib.parse import urlencode
+
+        from .client import HubError, HubUnavailable
+        from .nerva import (
+            INSPECT_SECTIONS,
+            _answer_text,
+            _no_session,
+            inspector_summary,
+            render_inspector,
+        )
+
+        if section and section not in INSPECT_SECTIONS:
+            self.say(f"/inspect takes one of: {', '.join(INSPECT_SECTIONS)}")
+            return
+        asked = [("agent", self.agent or "jarvis"), *([("session", self.session_id)] if self.session_id else []),
+                 *([("section", INSPECT_SECTIONS[section])] if section else [])]
+        try:
+            found = self.ctx.client().get(f"/api/admin/inspector?{urlencode(asked)}")
+        except HubUnavailable:
+            self.say("no hub is reachable")
+            return
+        except HubError as exc:
+            self.say("only the owner can look: this terminal has no admin token" if exc.status in {401, 403}
+                     else _no_session(exc))
+            return
+        if not isinstance(found, dict):
+            self.say("the hub's answer is malformed")
+            return
+        if not self.session_id:
+            self.say("(no message was sent yet: this is what a first one would find)")
+        for line in render_inspector(found, only=INSPECT_SECTIONS[section]) if section else inspector_summary(found):
+            for part in _answer_text(line).split("\n"):
+                self.say(part)
+        if not section:
+            self.say("/inspect tools, skills, mcp or prompt shows that part whole")
 
     # client commands --------------------------------------------------------
     def local(self, line: str) -> None:
+        try:
+            self._local(line)
+        finally:
+            self._note_open()
+
+    def _local(self, line: str) -> None:
         head, _, rest = line.partition(" ")
         rest = rest.strip()
         if head in ("/exit", "/quit"):
             self.stopped = True
         elif head == "/keys":
-            for text in KEY_HELP:
+            for text in key_help(self.editor()):
                 self.say(text)
         elif head == "/edit":
-            text = compose_in_editor(self.ctx.environ, rest, err=self.ctx.err)
-            if text is not None:
-                self._prefill = text
-                if self._rl is None and text.strip():
-                    self.submit(text)
+            text = self.compose(rest)
+            if self._drafts:
+                self._prefill = rest if text is None else text      # a failed editor loses no draft
+            elif text is not None and text.strip():
+                self.submit(text)
         elif head == "/image":
             self.stage_image(rest)
         elif head == "/paste-image":
@@ -656,6 +1251,10 @@ class Repl:
             self.say("the clipboard's image goes with your next message (to the vision model)")
         elif head == "/queue":
             self.queue_command(rest)
+        elif head == "/mouse":
+            self.mouse(rest)
+        elif head == "/inspect":
+            self.inspect(rest)
         elif head == "/switch":
             self.switch(rest)
         elif head == "/preload":
@@ -667,8 +1266,12 @@ class Repl:
                 self.say("usage: /preload [clear]")
         elif head == "/model":
             self.model(rest)
+        elif head == "/skills":
+            self.pick_skill()
         elif head == "/copy":
             self.copy_answer()
+        elif head == "/attached":
+            self.attached(rest)
         elif head == "/where":
             for line in self.where_lines():
                 self.say(line)
@@ -694,17 +1297,48 @@ class Repl:
             parts.append(charge.label())
         return [" · ".join(parts)]
 
+    def attached(self, rest: str) -> None:
+        """H580: list the files of this chat's replies, or save one of them."""
+        from .client import HubError
+        from .reply_files import save, size_words
+
+        number, _, where = rest.partition(" ")
+        if not self.files:
+            self.say("no reply here has handed over a file yet")
+            return
+        if not number:
+            for at, file in enumerate(self.files, start=1):
+                self.say(f"[{at}] {file['name']} ({size_words(file['size'])})")
+            return
+        if not number.isascii() or not number.isdigit() or not 1 <= int(number) <= len(self.files):
+            self.say("usage: /attached [N [PATH]], with N from the list /attached shows")
+            return
+        try:
+            path = save(self.ctx.client(), self.files[int(number) - 1],
+                        Path(os.path.expanduser(where.strip().strip("'\""))) if where.strip() else Path.cwd())
+        except HubError as exc:
+            self.say("not saved: the hub no longer keeps this file; look in outputs/ of the hub's data folder"
+                     if exc.status == 404 else f"not saved: {exc}")
+        except (OSError, ValueError) as exc:
+            self.say(f"not saved: {exc}")
+        else:
+            self.say(f"saved {path}")
+
     def copy_answer(self) -> None:
-        from . import term_info
         from .nerva import _answer_text
 
         text = _answer_text(self.last_answer).strip("\n")
         if not text:
             self.say("no answer to copy yet")
             return
+        self._to_clipboard(text)
+
+    def _to_clipboard(self, text: str) -> None:
+        from . import term_info
+
         sequence = term_info.osc52(text, self.ctx.environ)
         if sequence is None:
-            self.say("the last answer is too long to copy through the terminal")
+            self.say("that is too long to copy through the terminal")
             return
         with self._lock:
             try:
@@ -762,28 +1396,28 @@ class Repl:
                  "to the vision model (not to an agent or this conversation)")
 
     def queue_command(self, rest: str) -> None:
-        from .nerva import _plain
-
+        verb, _, words = rest.partition(" ")
+        words = words.strip()
+        if verb in ("send", "hold", "resume"):      # the hub's own list (H060)
+            self.submit(f"/queue {rest}")
+            return
+        if verb == "drop" and (words.startswith("#") or (words.isdigit() and int(words) > len(self.queue))):
+            self.submit(f"/queue drop {words}")
+            return
+        if verb == "edit" and words.startswith("#"):
+            self.edit_on_hub(words)
+            return
+        if verb == "edit":
+            self.edit_queued(words)
+            return
+        if not rest:
+            self.waiting_lines()
+            return
         with self._lock:
             if rest == "clear":
                 dropped = len(self.queue)
                 self.queue.clear()
                 self.say(f"dropped {dropped} queued message(s)")
-                return
-            if rest.startswith("edit"):
-                # H225: take a queued message back into the draft to change it; it is
-                # sent again (at the end of the queue) when Enter is pressed.
-                arg = rest[4:].strip()
-                if arg.isdigit() and 1 <= int(arg) <= len(self.queue):
-                    item = self.queue[int(arg) - 1]
-                    del self.queue[int(arg) - 1]
-                    self._prefill = item.message
-                    self.staged_images = [*item.images, *self.staged_images]
-                    self.staged_clipboard = self.staged_clipboard or item.clipboard_image
-                    self.say(f"queued message {arg} is back in your draft" if self._rl is not None else
-                             f"queued message {arg} was taken out of the queue: {_plain(item.message, 300)}")
-                else:
-                    self.say("usage: /queue edit N")
                 return
             if rest.startswith("drop"):
                 arg = rest[4:].strip()
@@ -793,28 +1427,157 @@ class Repl:
                 else:
                     self.say("usage: /queue drop N")
                 return
-            if not self.queue:
-                self.say("nothing queued")
-            for index, item in enumerate(self.queue, 1):
-                self.say(f"  {index}. {_plain(item.message, 100)}")
+        self.say("usage: /queue [clear|drop N|edit N|edit N <new words>|edit #N <new words>|send N|hold <message>|resume]")
 
-    def switch(self, rest: str) -> None:
+    # one queued message, changed where it stands (H225) ----------------------
+    def edit_queued(self, words: str) -> None:
+        """``/queue edit N`` puts the message in the draft, or in the editor where this terminal has
+        no draft to put it in; ``/queue edit N <new words>`` changes it at once."""
+        number, _, new = words.partition(" ")
+        with self._wake:
+            waiting = list(self.queue)
+            at = int(number) if number.isascii() and number.isdigit() else 0
+            if not 1 <= at <= len(waiting) or not _editable(waiting[at - 1]):
+                self.say("usage: /queue edit N (/queue lists what waits here), or /queue edit #N <new words> "
+                         "for one on the hub")
+                return
+            item = self.editing = waiting[at - 1]
+        if new.strip():
+            self.save_edit(new)
+        elif self._drafts:
+            self._prefill = item.message
+            self.say(f"message {at} is in your draft: Enter saves it in its place, Ctrl+C leaves it as it was"
+                     + ("; what is behind it waits" if at < len(waiting) else ""))
+        else:
+            text = self.compose(item.message)
+            if text is None:
+                self.leave_edit()
+            else:
+                self.save_edit(text)
+
+    def _place(self, item: Outgoing) -> int:
+        """Where *item* stands in the queue, from 1; 0 when it is there no more (under the lock)."""
+        return next((at for at, other in enumerate(self.queue, 1) if other is item), 0)
+
+    def leave_edit(self) -> None:
+        """End the edit; the queued message stays as it was."""
+        with self._wake:
+            item, self.editing = self.editing, None
+            at = self._place(item) if item is not None else 0
+            self._wake.notify_all()
+        if at:
+            self.say(f"(message {at} is as it was)")
+
+    def save_edit(self, text: str) -> None:
+        """The words in the draft become the queued message, in its place, with its images and skills."""
+        from .nerva import CHAT_MAX_CHARS
+
+        item = self.editing
+        if item is not None and text == item.message:
+            self.leave_edit()
+            return
+        if item is None or not text.strip():
+            self.leave_edit()
+            if item is not None:
+                self.say("(an empty message is not saved; /queue drop N removes one)")
+            return
+        if len(text) > CHAT_MAX_CHARS:
+            self.say(f"not saved: {len(text):,} characters, and one turn carries up to {CHAT_MAX_CHARS:,}")
+            if self._drafts:
+                self._prefill = text                   # still that message's edit
+            else:
+                self.leave_edit()
+            return
+        head, _, rest = text.strip().partition(" ")
+        command, now = head.startswith("/"), head.lower() == "/steer"
+        with self._wake:
+            at = self._place(item)
+            self.editing = None
+            if at and now and self.running:            # guidance goes to the turn that runs, not after it
+                del self.queue[at - 1]
+            elif at:
+                now = False
+                item.message = text
+                if command:                            # as when it is typed (submit)
+                    item.preload_skills = []
+            self._wake.notify_all()
+        if at and now:
+            self.submit(text)
+            return
+        self._remember(text)
+        if head.lower() in {"/new", "/reset"} or (head.lower() == "/agent" and rest.strip()):
+            self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
+        if at:
+            self.say(f"(message {at} is changed and keeps its place)")
+        else:                                          # its conversation's end took it with it
+            self.say("(that message no longer waits; what you wrote is sent as a new one)")
+            self.submit(text, remember=False)
+
+    def edit_on_hub(self, words: str) -> None:
+        """H193: change a message that waits on the hub, at once: the reply that runs is not waited for."""
+        from .client import HubError, HubUnavailable
+
+        mark, _, text = words.partition(" ")
+        number, session = mark[1:], self.session_id
+        if not (number.isascii() and number.isdigit()) or not text.strip():
+            self.say("usage: /queue edit #N <new words>")
+            return
+        client = self.ctx.client()
+        try:
+            listed = client.get(f"/chat/held?session_id={quote(session, safe='')}") if session else {}
+            item = next((item for item in listed.get("items") or [] if item.get("number") == int(number)
+                         and item.get("state") == "held"), None)
+            if item is None:
+                self.say(f"no message #{int(number)} waits on the hub in this conversation; /queue lists them")
+                return
+            client.post(f"/chat/held/{item['id']}/edit",
+                        {"session_id": session, "was": item["text"], "text": text.strip()})
+        except HubUnavailable:
+            self.say(f"! the hub did not confirm the change of message #{int(number)}; /queue shows what it holds")
+            return
+        except HubError as exc:
+            self.say(f"! message #{int(number)} was not changed (HTTP {exc.status}): a command cannot wait, and one that was "
+                     "sent, dropped or changed meanwhile stays as it is. /queue lists what waits")
+            return
+        self.say(f"changed message #{int(number)} on the hub; it still waits: /queue send {int(number)} sends it")
+
+    def waiting_lines(self) -> None:
+        """What waits in this terminal for the running turn, then what waits unsent on the hub."""
+        from .client import HubError
+        from .nerva import _plain
+
+        with self._lock:
+            here = [f"  {index}. {_plain(item.message, 100)}" for index, item in enumerate(self.queue, 1)
+                    if _editable(item)]
+            session = self.session_id
+        hub: Any = None
+        if session:
+            with contextlib.suppress(HubError):           # an older hub, or none
+                hub = self.ctx.client().get(f"/chat/held?session_id={quote(session, safe='')}")
+        items = [item for item in (hub.get("items") or [] if isinstance(hub, dict) else []) if isinstance(item, dict)]
+        for line in here:
+            self.say(line)
+        if isinstance(hub, dict) and hub.get("paused") is True:
+            self.say("this conversation is paused since you stopped a reply: new messages wait. /queue resume lets them run")
+        for item in items:
+            cut = " (was sent, its reply was cut off: check what it did; it is not sent again)" \
+                if item.get("state") == "unconfirmed" else ""
+            self.say(f"  #{_plain(item.get('number'), 10)} on the hub{cut}: {_plain(item.get('text'), 100)}")
+        if items:
+            self.say("/queue send N sends one, /queue edit #N <new words> changes it, /queue drop #N removes it")
+        elif not here:
+            self.say("nothing queued")
+
+    def _sessions(self) -> list[tuple[str, str]] | None:
+        """The hub's list of this person's sessions, as (id, title); None (said why) without one."""
         from .chat_prompts import card_safe
         from .client import HubError
 
-        if rest == "new":
-            with self._lock:
-                self.session_id = None
-                self._generation += 1
-                self.clear_skills(quiet_if_empty=True)
-            self.say("the next message starts in the hub's current conversation "
-                     "(send /new to start a fresh one)")
-            return
         try:
             listing = self.ctx.client().get("/sessions")
         except HubError as exc:
             self.say(f"cannot list your sessions (HTTP {exc.status})")
-            return
+            return None
         rows = [r for r in ((listing or {}).get("sessions") or []) if isinstance(r, dict)] \
             if isinstance(listing, dict) else []
         ids = []
@@ -822,6 +1585,26 @@ class Repl:
             sid = row.get("resume_id") or row.get("session_id") or row.get("id")
             if isinstance(sid, str) and _SESSION_ID.match(sid):
                 ids.append((sid, card_safe(row.get("title") or "")[:60]))
+        return ids
+
+    def switch(self, rest: str) -> None:
+        if rest == "new":
+            with self._lock:
+                self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
+                self.session_id, self.gone = None, False
+                self._generation += 1
+            self.say("the next message starts in the hub's current conversation "
+                     "(send /new to start a fresh one)")
+            return
+        ids = self._sessions()
+        if ids is None:
+            return
+        if not rest:
+            asked, picked = self.choose("Go on in", [(sid, title or "Untitled", sid, sid == self.session_id)
+                                                     for sid, title in ids])
+            if asked and picked in (None, self.session_id):
+                return
+            rest = picked or ""
         if not rest:
             if not ids:
                 self.say("no sessions")
@@ -833,7 +1616,7 @@ class Repl:
         chosen = None
         if rest.isdigit() and 1 <= int(rest) <= len(ids):
             chosen = ids[int(rest) - 1][0]
-        elif any(sid == rest for sid, _ in ids):
+        elif any(sid == rest for sid, _ in ids) or any(row["session"] == rest for row in self.offered):
             chosen = rest
         if chosen is None:
             self.say("not one of your sessions; /switch lists them")
@@ -842,17 +1625,172 @@ class Repl:
             self.say("switched; the running turn finishes in its own conversation "
                      "(Ctrl+C still stops it)")
         with self._lock:
-            self.session_id = chosen
+            self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
+            self.session_id, self.gone = chosen, False
             self._generation += 1
-            self.clear_skills(quiet_if_empty=True)
         self.say(f"now in {chosen}")
+        crashed = self._came_back(chosen)
+        if self.running or not self.go_on_reading(wait=crashed):
+            self.show_cut_off()
+            self.offer_approvals()
 
-    def clear_skills(self, *, quiet_if_empty: bool = False) -> None:
+    # after a crash (H223) ----------------------------------------------------
+    def _note_open(self) -> None:
+        """Keep this chat's file as it is now: where the conversation is, and what waits here."""
+        file = self.open_file                          # the chat may close while a turn ends
+        if file is None:
+            return
+        with self._lock:
+            here = (self.inflight or {}).get("generation") == self._generation
+            session = None if self.gone else (self._named if here else None) or self.session_id
+            waiting = sum(1 for item in self.queue if item.reattach is None)
+        file.note(session, waiting)
+
+    def offer_left_open(self) -> bool:
+        """Say which chats on this computer ended without closing. True when this one is such a
+        chat, opened again."""
+        if self.history_file is None:
+            return False
+        from .open_chats import FOLDER, OpenChat, left_open
+
+        hub = _hub_name(self.ctx)
+        folder = self.history_file.with_name(FOLDER)
+        self.offered = left_open(folder, hub)
+        self.open_file = OpenChat(folder, hub)
+        crashed = bool(self.session_id) and self._came_back(self.session_id)
+        self.told = self.offered[:3]
+        for row in self.told:
+            self.say(f"a chat here ended without closing: /switch {row['session']} goes on with it"
+                     + _unsent(row["waiting"]))
+        return crashed
+
+    def _came_back(self, session: str) -> bool:
+        """*session* is open again, so its chat that ended without closing is not offered any more.
+        False when it had none."""
+        from .open_chats import forget
+
+        mine = [row for row in self.offered if row["session"] == session]
+        if not mine:
+            return False
+        self.offered = [row for row in self.offered if row["session"] != session]
+        self._note_open()                              # its own file first: never a moment with none
+        forget(mine)
+        self.say("the last chat here ended without closing; the conversation is as the hub kept it "
+                 "(/recap shows the last of it)" + _unsent(mine[0]["waiting"]))
+        return True
+
+    def go_on_reading(self, *, wait: bool = False) -> bool:
+        """Whether a reply of this conversation is still kept by the hub for a terminal that is
+        gone. It is then read on from its first word, before anything else is sent. *wait*: that
+        terminal was killed just now, and the hub may not have noticed yet."""
+        from .client import HubError
+
+        with self._lock:
+            session, generation = self.session_id, self._generation
+        if not session:
+            return False
+        path = f"/chat/stream/live?session_id={quote(session, safe='')}"
+        until = time.monotonic() + (REATTACH_WAIT_SECONDS if wait else 0)
+        while True:
+            try:
+                listed = self.ctx.client().get(path)
+            except HubError:                           # an older hub, or not this credential's
+                return False
+            turns = [turn for turn in (listed.get("turns") if isinstance(listed, dict) else None) or ()
+                     if isinstance(turn, dict) and all(isinstance(turn.get(k), str) for k in ("turn_id", "session_instance"))]
+            if not turns:
+                return False
+            turn = turns[-1]
+            if turn.get("attached") is not True:
+                break
+            if time.monotonic() >= until:              # a terminal the hub still believes in, or a page
+                self.say("a reply is being written here and another window reads it; it is kept in the conversation")
+                self.offer_approvals()
+                return True
+            time.sleep(0.2)
+        self.say(f"{'the reply came' if turn.get('done') is True else 'the hub is still writing the reply'}"
+                 f" to: {card_safe_line(str(turn.get('question') or ''))}")
+        with self._wake:
+            self.queue.appendleft(Outgoing("", reattach={
+                "session": session, "turn_id": turn["turn_id"], "instance": turn["session_instance"],
+                "generation": str(generation)}))
+            self._wake.notify_all()
+        return True
+
+    def offer_approvals(self) -> None:
+        """H654 — what the conversation just opened asked for and nobody decided: the terminal that
+        was told may be gone. Asked beside the keyboard, like :meth:`show_cut_off`."""
+        with self._lock:
+            session, generation = self.session_id, self._generation
+        if session:
+            threading.Thread(target=self._offer_approvals, args=(session, generation), name="nerva-chat-approvals",
+                             daemon=True).start()
+
+    def _offer_approvals(self, session: str, generation: int) -> None:
+        from .client import HubError
+
+        client = self.ctx.client()
+        sent = getattr(client, "_headers", dict)()
+        if "x-user-token" in sent and "x-admin-token" not in sent:
+            return                       # not the owner's: the hub would only refuse, and note it as a wrong sign-in
+        try:
+            listing = client.get(CARDS)
+        except HubError:                 # an older hub, or none: the cards stay where they are
+            return
+        rows = listing.get("pending") if isinstance(listing, dict) else None
+        ids = [row["id"] for row in rows if isinstance(row, dict) and type(row.get("id")) is int
+               and row.get("asked_in_chat") == session and row.get("status") != "deferred"] if isinstance(rows, list) else []
+        with self._lock:
+            if generation != self._generation:
+                return
+            told = {task for kind, payload, _ in self.asks if kind == "approvals" for task in payload}
+            ids = [task for task in ids if task not in told]
+            if not ids:
+                return
+            self.asks.append(("approvals", ids, None))
+        self.say(f"! {len(ids)} approval(s) asked for in this conversation still wait: press Enter to decide them here")
+
+    def show_cut_off(self) -> None:
+        """H678 — whether the last message of the conversation just opened has a whole reply. One
+        that was cut off is shown as far as the hub kept it; nothing is sent again. Asked beside
+        the keyboard: a chat that is answering keeps its reader waiting."""
+        with self._lock:
+            session, generation = self.session_id, self._generation
+        if session:
+            threading.Thread(target=self._show_cut_off, args=(session, generation), name="nerva-chat-cut-off",
+                             daemon=True).start()
+
+    def _show_cut_off(self, session: str, generation: int) -> None:
+        from .client import HubError
+        from .nerva import _plain
+
+        try:
+            view = self.ctx.client().get(f"/sessions/{quote(session, safe='')}/view")
+        except HubError:                 # an older hub, or a chat that is answering: nothing to say
+            return
+        turns = view.get("turns") if isinstance(view, dict) else None
+        asked = [row for row in turns or () if isinstance(row, dict) and row.get("role") == "user"]
+        cut = asked[-1].get("interrupted_reply") if asked else None
+        if not isinstance(cut, dict) or cut.get("live") is True or generation != self._generation:
+            return
+        words = cut.get("text") if isinstance(cut.get("text"), str) else ""
+        self.say(f"the reply to your last message here was cut off: {_plain(asked[-1].get('content'), 100)}")
+        if words.strip():
+            self.answer(words)
+            self.say("the reply stops there. Check what it did before you ask again; nothing is sent by itself")
+        else:
+            self.say("none of its text is kept. Check what it did before you ask again; nothing is sent by itself")
+
+    def clear_skills(self, *, quiet_if_empty: bool = False, keep_waiting: bool = False) -> None:
+        """End the selection of preload skills, and drop what was queued with it. *keep_waiting*
+        (H697): those messages wait for a conversation and go out with the skills they have."""
         with self._wake:
             had_skills = bool(self.skills)
             self.skills = []
             self._skills_generation += 1
-            kept = [item for item in self.queue if not item.preload_skills]
+            for item in self.queue if keep_waiting else ():
+                item.skills_generation = self._skills_generation
+            kept = [item for item in self.queue if keep_waiting or not item.preload_skills]
             dropped = len(self.queue) - len(kept)
             self.queue.clear()
             self.queue.extend(kept)
@@ -864,25 +1802,41 @@ class Repl:
         if dropped:
             self.say(f"dropped {dropped} queued message(s) with preload skills")
 
-    def model(self, rest: str) -> None:
+    def _local_models(self) -> list[tuple[str, str, bool]] | None:
+        """The hub's models it can switch to, as (id, provider, active); None (said why) without a list."""
         from .chat_prompts import card_safe
         from .client import HubError
 
-        client = self.ctx.client()
         try:
-            listing = client.get("/api/models/local")
+            listing = self.ctx.client().get("/api/models/local")
         except HubError as exc:
             if exc.status in (401, 403):
                 self.say("only the owner picks the model (this terminal has no admin credential)")
             else:
                 self.say(f"cannot list the models (HTTP {exc.status})")
-            return
+            return None
         rows = [r for r in ((listing or {}).get("models") or []) if isinstance(r, dict)] \
             if isinstance(listing, dict) else []
-        pickable = [(card_safe(r.get("id"))[:120], card_safe(r.get("provider"))[:20], r.get("active") is True)
-                    for r in rows
-                    if isinstance(r.get("id"), str) and r.get("provider") in ("lm-studio", "ollama")
-                    and r.get("available") is not False]
+        return [(card_safe(r.get("id"))[:120], card_safe(r.get("provider"))[:20], r.get("active") is True)
+                for r in rows
+                if isinstance(r.get("id"), str) and r.get("provider") in ("lm-studio", "ollama")
+                and r.get("available") is not False]
+
+    def model(self, rest: str) -> None:
+        from .chat_prompts import card_safe
+        from .client import HubError
+
+        client = self.ctx.client()
+        if not rest and self._can_choose() and (rows := self._models_here()):
+            asked, picked = self.choose("Model for this conversation", rows)
+            if asked:
+                if picked:
+                    self._model_flag_ends()
+                    self.submit(f"/model {picked}")      # the hub's own command, as if it were typed
+                return
+        pickable = self._local_models()
+        if pickable is None:
+            return
         if not rest:
             if not pickable:
                 self.say("no local model the hub can switch to")
@@ -905,16 +1859,78 @@ class Repl:
             self.say("only the owner picks the model" if exc.status in (401, 403)
                      else f"not switched (HTTP {exc.status})")
             return
+        self._model_flag_ends()
         self.say(f"model: {card_safe((reply or {}).get('active') or chosen[0])[:120]}")
 
+    def _models_here(self) -> list[tuple[str, str, str, bool]]:
+        """The models the hub offers for a conversation, as rows; none where it does not say
+        (an older hub, a guest), and then the hub's local models are listed instead."""
+        from .chat_prompts import card_safe
+        from .client import HubError
+
+        try:
+            offered = self.ctx.client().get("/api/chat/models")
+        except HubError:
+            return []
+        rows: list[tuple[str, str, str, bool]] = []
+
+        def add(items: Any, provider: Any, about: str) -> None:
+            for item in items if isinstance(items, list) else []:
+                model = item.get("model") if isinstance(item, dict) else None
+                named = provider or (item.get("provider") if isinstance(item, dict) else None)
+                if (isinstance(model, str) and isinstance(named, str) and not item.get("problem")
+                        and re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}:[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}",
+                                         f"{named}:{model}")):
+                    rows.append((f"{named}:{model}", model, about or named, False))
+
+        offered = offered if isinstance(offered, dict) else {}
+        add(offered.get("local"), None, "")
+        for cloud in offered.get("cloud") if isinstance(offered.get("cloud"), list) else []:
+            if isinstance(cloud, dict) and not cloud.get("problem"):
+                add(cloud.get("models"), cloud.get("provider"),
+                    f"{card_safe(cloud.get('name'))[:40]}, the message leaves this machine")
+        add(offered.get("committees"), None, "several models together")
+        return rows
+
+    def pick_skill(self) -> None:
+        """H232 ``/skills``: the skill chosen begins the next message, which is still to be written."""
+        from .client import HubError
+
+        try:
+            reply = self.ctx.client().get(f"/api/commands?agent={quote(self.agent or 'jarvis', safe='')}")
+        except HubError as exc:
+            self.say(f"cannot list the skills (HTTP {exc.status})")
+            return
+        rows = reply.get("shortcuts") if isinstance(reply, dict) else None
+        names = [row["command"] for row in rows if isinstance(row, dict) and row.get("kind") == "skill"
+                 and isinstance(row.get("command"), str) and re.fullmatch(r"/[a-z][a-z0-9_-]{0,63}", row["command"])] \
+            if isinstance(rows, list) else []
+        if not names:
+            self.say("no skill to choose here (only the owner is shown them)")
+            return
+        asked, picked = self.choose("Skill", [(name, name[1:], "", False) for name in names])
+        if not asked:
+            for name in names:
+                self.say(f"  {name}")
+            self.say("/<skill> and what you want begins a message with that skill")
+        elif picked:
+            self._prefill = f"{picked} "
+
+    def _model_flag_ends(self) -> None:
+        """A model chosen in the chat is the newer word, so ``--model`` no longer covers it."""
+        if self.asked_model or self.asked_provider:
+            self.asked_model = self.asked_provider = None
+            self.say("(--model and --provider of this terminal no longer apply)")
+
     # turns ------------------------------------------------------------------
-    def steer_inflight(self, message: str) -> bool:
-        """H395: deliver mid-turn guidance to the running CLI turn via POST /chat/steer."""
+    def steer_inflight(self, message: str, *, now: bool = False) -> bool:
+        """H395: deliver mid-turn guidance to the running CLI turn via POST /chat/steer. H236: with *now*
+        (``/redirect``) the model stops writing and the same answer goes on with the message at once."""
         from .client import HubError
 
         cleaned = message.strip()
         if not cleaned:
-            self.say("usage: /steer <instruction>")
+            self.say("usage: /redirect <message>" if now else "usage: /steer <instruction>")
             return True
         with self._lock:
             turn = dict(self.inflight) if self.inflight else None
@@ -928,6 +1944,8 @@ class Repl:
             self.say("this turn cannot be steered yet (the hub has not named its conversation)")
             return True
         body["message"] = cleaned
+        if now:
+            body["now"] = True
         try:
             reply = self.ctx.client().post("/chat/steer", body)
         except HubError as exc:
@@ -937,14 +1955,31 @@ class Repl:
                 self.say("(the running turn's steering inbox is full; wait for the next step)")
             elif exc.status in (401, 403):
                 self.say("this terminal's credential cannot steer the turn")
+            elif exc.status == 422 and now:
+                self.say("not sent: the message is over 4,000 characters, or this hub is older than /redirect")
             else:
                 self.say(f"the turn was not steered (HTTP {exc.status})")
+            return True
+        if now:
+            cut = isinstance(reply, dict) and reply.get("redirected") is True
+            self.say("(the answer goes on with your message now)" if cut
+                     else "(a step is still running; the answer goes on with your message as soon as it ends)")
             return True
         pending = reply.get("pending", 1) if isinstance(reply, dict) else 1
         self.say(f"(mid-turn guidance delivered; {pending} queued for the next step)")
         return True
 
-    def submit(self, text: str) -> None:
+    def _remember(self, text: str) -> None:
+        if self.history_file is None:
+            return
+        append_history(self.history_file, text)
+        if self._ed is not None and not keep_out_of_history(text):
+            self._ed.note_sent(text)
+        if self._rl is not None and not keep_out_of_history(text):
+            with contextlib.suppress(Exception):
+                self._rl.add_history(text)
+
+    def submit(self, text: str, *, remember: bool = True) -> None:
         from .nerva import CHAT_MAX_CHARS
 
         if len(text) > CHAT_MAX_CHARS:
@@ -953,18 +1988,15 @@ class Repl:
             return
         stripped = text.strip()
         head, _, rest = stripped.partition(" ")
-        if head.lower() == "/steer" and self.running:
+        if head.lower() in {"/steer", "/redirect"} and self.running:
             if self.history_file is not None:
                 append_history(self.history_file, text)
-            if self.steer_inflight(rest):
+            if self.steer_inflight(rest, now=head.lower() == "/redirect"):
                 return
-        if self.history_file is not None:
-            append_history(self.history_file, text)
-            if self._rl is not None and not keep_out_of_history(text):
-                with contextlib.suppress(Exception):
-                    self._rl.add_history(text)
+        if remember:
+            self._remember(text)
         if head.lower() in {"/new", "/reset"} or (head.lower() == "/agent" and rest.strip()):
-            self.clear_skills(quiet_if_empty=True)
+            self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
         with self._lock:
             skills = (list(self.skills) if not stripped.startswith("/")
                       and not (self.staged_images or self.staged_clipboard) else [])
@@ -977,21 +2009,31 @@ class Repl:
         self.staged_images, self.staged_clipboard = [], False
         with self._wake:
             busy = self.running or bool(self.queue)
+            gone, unanswered = self.gone, self.stop_unanswered
             self.queue.append(item)
             self._wake.notify_all()
-        if busy:
+        self._note_open()
+        if gone:
+            self.say(f"({len(self.queue)} waiting: choose a conversation with /switch first)")
+        elif unanswered:
+            self.say(f"({len(self.queue)} waiting here, unsent, until the hub answers the Stop)")
+        elif busy:
             self.say(f"(queued: {len(self.queue)} waiting for the running turn)")
 
     def _work(self) -> None:
         while True:
             with self._wake:
-                while (not self.queue or self.queue_held) and not self.stopped:
+                while (not self.queue or (self.queue_held and self.queue[0] is not self._one) or self.stop_unanswered
+                       or self.queue[0] is self.editing) and not self.stopped:
                     self._wake.wait(0.5)
                 if self.stopped:
                     return
-                item = self.queue.popleft()
+                item, self._one = self.queue.popleft(), None
                 self.running = True
             try:
+                if self._ed is not None:
+                    self._ed.refresh()
+                self._note_open()
                 self.run_turn(item)
             except Exception as exc:  # noqa: BLE001 — a turn failing never ends the chat
                 from .nerva import _plain
@@ -999,8 +2041,18 @@ class Repl:
                 self.say(f"the turn failed: {_plain(exc, 200)}")
             finally:
                 with self._wake:
-                    self.running = False
+                    self.running, self._named = False, None
                     self._wake.notify_all()
+                if self._ed is not None:
+                    self._ed.refresh()
+                self._note_open()
+                self._forget_pictures(item)
+
+    def _forget_pictures(self, item: Outgoing) -> None:
+        for path in item.images:
+            if self._pictures is not None and Path(path).parent == self._pictures and item not in self.queue:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
 
     def run_turn(self, item: Outgoing) -> None:
         import secrets
@@ -1017,10 +2069,41 @@ class Repl:
             if item.images or item.clipboard_image:
                 self.vision_turn(item)
                 return
+            if item.reattach is not None:
+                self._reattached(item.reattach, generation)
+                return
             self._chat_turn(item, session, generation, secrets.token_hex(16))
+        except _ChatGone:
+            self._keep_unsent(item, generation)
         finally:
             with self._lock:
                 self.inflight = None
+
+    def _keep_unsent(self, item: Outgoing, generation: int) -> None:
+        """H697: the conversation was deleted in another window. The message goes back to the
+        front of the queue, and nothing is sent anywhere until the owner says where to go on."""
+        with self._wake:
+            item.skills_generation = self._skills_generation    # its skills go with it (H338)
+            self.queue.appendleft(item)
+            self.queue_held = True
+            self.gone = self.gone or generation == self._generation
+            waiting = len(self.queue)
+            gone = self.gone
+        self.say("this conversation is no longer available: it was deleted in another window or by a retention rule")
+        if gone:
+            self.say(f"your message was not sent; {waiting} waiting here. /switch lists your conversations; "
+                     "/switch N or /switch new goes on there and sends what waits, /queue clear drops it")
+        else:           # the owner had already moved on while it was on its way
+            self.say(f"your message was not sent; {waiting} waiting here. Enter sends to the conversation you are "
+                     "in now, /queue clear drops")
+
+    def _terminal_client(self) -> Any:
+        """The hub's client, saying what this terminal shows and which prompts it answers (H226)."""
+        client = self.ctx.client()
+        with contextlib.suppress(AttributeError):
+            client.shows_text = True
+            client.answers = ("approval", "confirmation")
+        return client
 
     def _chat_turn(self, item: Outgoing, session: str | None, generation: int, turn_id: str) -> None:
         from .chat_prompts import POLL_SECONDS, TURN_TIMEOUT_SECONDS, _pending, _PollRefused
@@ -1035,7 +2118,13 @@ class Repl:
             body["agent"] = self.agent
         if self.reasoning:
             body["reasoning"] = self.reasoning
-        client = self.ctx.client()
+        if item.message.split(maxsplit=1)[:1] == ["/model"] and item.message.split()[1:2] not in ([], ["status"], ["show"]):
+            self._model_flag_ends()
+        if self.asked_model:
+            body["model"] = self.asked_model
+        if self.asked_provider:
+            body["provider"] = self.asked_provider
+        client = self._terminal_client()
         if (self._stream_ok is not False and callable(getattr(client, "stream", None))
                 and self._stream_turn(client, body, session, generation, turn_id)):
             return
@@ -1077,17 +2166,18 @@ class Repl:
                 prompt_id = str(question.get("id", ""))
                 if prompt_id and prompt_id not in seen:
                     seen.add(prompt_id)
-                    with self._lock:
-                        self.asks.append(("question", question, session))
-                    self.say("? the turn asks you something — press Enter to answer it")
+                    self._asked(question, session)
         if "error" in box:
             exc = box["error"]
             if isinstance(exc, HubUnavailable):
                 self.say("no hub is reachable; the message was not sent")
             elif isinstance(exc, HubError):
-                from .nerva import _plain
+                if _chat_is_gone(exc):
+                    raise _ChatGone from None
+                from .nerva import _no_message_model, _plain
 
-                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(exc.reason, 200)}")
+                why = _no_message_model(exc, body) or exc.reason
+                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(why, 400)}")
             else:
                 raise exc
             return
@@ -1097,7 +2187,7 @@ class Repl:
         """Draw a turn's reply. The conversation the hub names becomes this chat's only
         when the user has not switched since the turn was sent (review M3). *streamed*:
         the answer was already drawn as it arrived; only what follows it is drawn here."""
-        from .nerva import _pending_ids, _recall_lines
+        from .nerva import _failure_lines, _pending_ids, _recall_lines
 
         if not isinstance(reply, dict):
             self.say("the hub's reply is malformed")
@@ -1113,12 +2203,22 @@ class Repl:
             for line in _recall_lines(reply):
                 self.say(line)
             self.answer(str(reply.get("reply", "")))
+        for line in _failure_lines(reply):
+            self.say(line)
         for notice in reply.get("notices") or []:
             if isinstance(notice, dict) and isinstance(notice.get("text"), str):
                 from .chat_prompts import card_safe
 
                 self.say(f"ℹ {card_safe(notice['text'])[:300]}")
+        from .reply_files import listed, size_words
+
+        for file in listed(reply):
+            self.files.append(file)
+            self.say(f"Attached [{len(self.files)}] {file['name']} ({size_words(file['size'])}) · "
+                     f"/attached {len(self.files)} saves it")
         pending, _ = _pending_ids(reply.get("pending_approvals"))
+        with self._lock:                               # H226: those shown while it ran are not shown again
+            pending = [card for card in pending if card not in self._cards_shown]
         if pending:
             with self._lock:
                 self.asks.append(("approvals", list(pending), None))
@@ -1126,9 +2226,10 @@ class Repl:
 
     # streamed turns (H223) -------------------------------------------------
     def _stream_turn(self, client: Any, body: dict[str, Any], session: str | None,
-                     generation: int, turn_id: str) -> bool:
+                     generation: int, turn_id: str, path: str = "/chat/stream") -> bool:
         """Run the turn over ``POST /chat/stream``; False (nothing sent) when the hub has
-        no stream route, so the caller falls back to ``POST /chat``."""
+        no stream route, so the caller falls back to ``POST /chat``. With the attach route it
+        reads a turn that already runs; False when that one is gone."""
         from .chat_prompts import TURN_TIMEOUT_SECONDS
         from .client import HubError, HubUnavailable
 
@@ -1139,36 +2240,55 @@ class Repl:
         watcher = threading.Thread(target=self._watch_questions,
                                    args=(client, body.get("session_id"), session, done),
                                    name="nerva-chat-questions", daemon=True)
-        feed = AnswerFeed(self.answer)
+        feed, trail = AnswerFeed(self.answer), ToolTrail()
         reply: dict[str, Any] | None = None
-        events = client.stream("/chat/stream", {**body, "tool_events": True}, timeout=TURN_TIMEOUT_SECONDS,
-                               headers={"X-Nerva-Turn-Id": turn_id, "X-Nerva-Pending": "poll"})
-        started = False
+        again = path != "/chat/stream"
+        events = client.stream(path, body if again else {**body, "tool_events": True}, timeout=TURN_TIMEOUT_SECONDS,
+                               headers={"X-Nerva-Turn-Id": turn_id, "X-Nerva-Pending": "poll"},
+                               stopped=lambda: bool((self.inflight or {}).get("stopped")))
+        started = dropped = False
         try:
             for event in events:
+                if event.get("type") == "reconnecting":   # H177: the client's own marker
+                    dropped = True
+                    feed.flush()
+                    self.say("the connection dropped; picking up the same reply (nothing is sent again)")
+                    continue
                 if not started:
                     started = True
                     self._stream_ok = True
                     watcher.start()
                 kind = event.get("type")
+                if kind == "start" and isinstance(event.get("session_id"), str):
+                    self._named = event["session_id"]
+                    self._note_open()                     # a chat killed in its first turn is found again
                 if kind == "token" and isinstance(event.get("text"), str):
                     feed.feed(event["text"])
                 elif kind == "tool":
-                    line = tool_line(event.get("event"))
+                    line = trail.line(event.get("event"))
+                    if line:
+                        feed.flush()
+                        self.say(line)
+                elif kind == "status":                    # H412: a compaction, or a page being read
+                    line = status_line(event.get("status"))
                     if line:
                         feed.flush()
                         self.say(line)
                 elif kind == "clarify" and isinstance(event.get("id"), str):
                     # A hub that ignored the poll header asks in the stream instead.
-                    with self._lock:
-                        self.asks.append(("question", event, session))
-                    self.say("? the turn asks you something — press Enter to answer it")
+                    self._asked(event, session)
                 elif kind == "end":
                     reply = {"reply": event.get("text"), "session_id": event.get("session_id"),
                              "pending_approvals": event.get("pending_approvals"),
-                             "notices": event.get("notices"), "outcome": event.get("outcome")}
+                             "notices": event.get("notices"), "outcome": event.get("outcome"),
+                             "attachments": event.get("attachments")}
                     break
         except HubError as exc:
+            if again and not started:
+                return False
+            if not started and _chat_is_gone(exc):
+                self._stream_ok = True             # the route is there: the refusal is its answer
+                raise _ChatGone from None
             if not started and exc.status in (404, 405):
                 self._stream_ok = False
                 return False
@@ -1176,12 +2296,18 @@ class Repl:
             if isinstance(exc, HubUnavailable):
                 from .nerva import _plain
 
-                self.say("no hub is reachable; the message was not sent" if not started
-                         else f"the turn's stream stopped: {_plain(exc.reason, 200)}")
+                if started:
+                    self.say(f"the turn's stream stopped: {_plain(exc.reason, 200)}")
+                elif dropped:
+                    self.say("the connection was lost after the message was sent, and the reply could not be "
+                             "picked up; the hub may have run it, so check before you send it again")
+                else:
+                    self.say("no hub is reachable; the message was not sent")
             else:
-                from .nerva import _plain
+                from .nerva import _no_message_model, _plain
 
-                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(exc.reason, 200)}")
+                why = _no_message_model(exc, body) or exc.reason
+                self.say(f"the hub refused the turn (HTTP {exc.status}): {_plain(why, 400)}")
             return True
         finally:
             done.set()
@@ -1206,6 +2332,24 @@ class Repl:
         self.show_reply(reply, generation=generation, streamed=True)
         return True
 
+    def _reattached(self, kept: dict[str, str], generation: int) -> None:
+        """Read on in a reply whose terminal is gone. Nothing is sent and nothing starts again."""
+        from .client import HubError
+
+        if kept["generation"] != str(generation):
+            return                                     # the person went to another conversation first
+        client = self._terminal_client()
+        body = {"session_id": kept["session"], "expected_session_instance": kept["instance"]}
+        try:
+            if self._stream_turn(client, body, kept["session"], generation, kept["turn_id"],
+                                 path="/chat/stream/attach"):
+                self.offer_approvals()                 # those of earlier turns; its own came with its end
+                return
+        except (HubError, _ChatGone):
+            pass
+        self.show_cut_off()                            # it ended, or went elsewhere, in this moment
+        self.offer_approvals()
+
     def _watch_questions(self, client: Any, asked_session: str | None, session: str | None,
                          done: threading.Event) -> None:
         """Poll ``GET /chat/pending`` while a streamed turn runs; hand each new question
@@ -1213,12 +2357,19 @@ class Repl:
         from . import chat_prompts
 
         seen: set[str] = set()
-        while not done.wait(chat_prompts.POLL_SECONDS):
+        pause = chat_prompts.POLL_SECONDS
+        while not done.wait(pause):
+            pause = chat_prompts.POLL_SECONDS
             if (self.inflight or {}).get("stopped"):
                 continue
             try:
                 questions = chat_prompts._pending(client, asked_session)
-            except chat_prompts._PollRefused:
+            except chat_prompts._PollRefused as refused:
+                if refused.args[0] == 429:           # too often for now: a question still has to be seen
+                    pause = 10.0
+                    continue
+                self.say(f"this terminal cannot read the turn's questions (HTTP {refused.args[0]}); "
+                         "they wait until they are answered elsewhere or time out")
                 return
             if questions is None:
                 return
@@ -1226,9 +2377,7 @@ class Repl:
                 prompt_id = str(question.get("id", ""))
                 if prompt_id and prompt_id not in seen:
                     seen.add(prompt_id)
-                    with self._lock:
-                        self.asks.append(("question", question, session))
-                    self.say("? the turn asks you something — press Enter to answer it")
+                    self._asked(question, session)
 
     def vision_turn(self, item: Outgoing) -> None:
         import argparse
@@ -1245,25 +2394,60 @@ class Repl:
 
             self.say(f"the image turn failed: {_plain(exc, 200)}")
 
+    def _asked(self, question: dict[str, Any], session: str | None) -> None:
+        """What the running turn waits for goes to the keyboard, and the screen says so."""
+        with self._lock:
+            self.asks.append(("question", question, session))
+        self.say("! the turn waits for your approval of an action — press Enter to decide it here"
+                 if question.get("kind") == "approval" else
+                 "? the turn asks you something — press Enter to answer it")
+
     def answer_asks(self) -> None:
-        from .chat_prompts import _answer_clarify, _answer_secret, decide_queued
+        from .chat_prompts import UNREACHED, answer_question, decide_queued
+
+        reader = self.ctx.secret_reader or _getpass(self.ctx)
 
         while True:
             with self._lock:
                 if not self.asks:
                     return
                 kind, payload, session = self.asks.popleft()
+            again: Any = None                          # what the hub was out of reach for
             try:
                 if kind == "question":
-                    if payload.get("kind") == "secret":
-                        _answer_secret(self.ctx, self.ctx.client(), payload,
-                                       self.ctx.secret_reader or _getpass(self.ctx), session)
-                    else:
-                        _answer_clarify(self.ctx, self.ctx.client(), payload, session)
+                    if payload.get("again") and not self._still_asked(payload, session):
+                        continue
+                    result = answer_question(self.ctx, self.ctx.client(), payload, reader, session)
+                    again = {**payload, "again": True} if result == UNREACHED else None
+                    if result in {"answered", "cancelled"} and type(payload.get("task_id")) is int:
+                        with self._lock:
+                            self._cards_shown.add(payload["task_id"])
                 else:
-                    decide_queued(self.ctx, payload)
+                    unsettled: list[int] = []
+                    decide_queued(self.ctx, payload, listed_at=CARDS, unsettled=unsettled, read_secret=reader)
+                    again = unsettled or None
             except KeyboardInterrupt:
                 self.say("(skipped)")
+            if again is not None:
+                with self._lock:
+                    self.asks.appendleft((kind, again, session))
+                self.say("(press Enter to try again)")
+                return
+
+    def _still_asked(self, question: dict[str, Any], session: str | None) -> bool:
+        """Whether a question whose answer may have been lost still waits. An unreachable hub
+        does not say, and then it is asked again."""
+        from .chat_prompts import _pending, _PollRefused
+        from .client import HubError
+
+        try:
+            waiting = _pending(self.ctx.client(), session, strict=True)
+        except (HubError, _PollRefused):
+            return True
+        if waiting is None or any(row.get("id") == question.get("id") for row in waiting):
+            return True
+        self.say("the question is no longer waiting: it was answered, or its turn went on without it")
+        return False
 
     # main loop --------------------------------------------------------------
     def prompt(self) -> str:
@@ -1276,6 +2460,8 @@ class Repl:
         self.answer_asks()
         line = self.read_line(self.prompt())
         if line is None:
+            if self._terminal_gone():
+                raise _Ended(getattr(signal, "SIGHUP", signal.SIGTERM))      # its end is not a person's Ctrl+D
             if self.running:
                 self.interrupt()
             return False
@@ -1284,14 +2470,16 @@ class Repl:
         try:
             return self._handle(line)
         finally:
-            if not self._ctrl_c_read:
-                self.release_queue()      # any Enter lets held messages go (review m5)
+            if not self._ctrl_c_read and self.editing is None:
+                self.release_queue()      # any Enter lets held messages go (review m5); an edit ends first
 
     def _handle(self, line: str) -> bool:
         if line.strip():
             self.exit_armed_at = None
         kind, text = route_line(line)
         if kind == "empty":
+            if self.editing is not None and not self._ctrl_c_read and not self.continued:
+                self.save_edit("")
             return True
         if kind == "continue":
             self.continued.append(text)
@@ -1316,22 +2504,33 @@ class Repl:
             self.continued = []
             kind = "send"
         if kind == "local":
+            if self.editing is not None and text.partition(" ")[0] != "/edit":
+                self.leave_edit()        # the draft became a command for this client
             self.local(text)
+        elif self.editing is not None:
+            self.save_edit(text)
         else:
             self.submit(text)
         return True
 
     def release_queue(self) -> None:
         with self._wake:
-            if not self.queue_held:
+            if not self.queue_held or self.gone:
                 return
             self.queue_held = False
             self._wake.notify_all()
 
     def run(self) -> int:
-        previous = None
+        previous: dict[int, Any] = {}
+        undo: list[Callable[[], None]] = [windows_console()]
+        self._modes_at_start = self._terminal_modes()
         if threading.current_thread() is threading.main_thread():
-            previous = signal.signal(signal.SIGINT, self._on_sigint)
+            previous[signal.SIGINT] = signal.signal(signal.SIGINT, self._on_sigint)
+            for name in _ENDS:
+                number = getattr(signal, name, None)
+                if number is not None and signal.getsignal(number) is signal.SIG_DFL:   # nohup's choice stays
+                    previous[number] = signal.signal(number, self._on_end)
+            undo.append(self._listen_to_signals())
         code = 0
         try:
             # Everything after the SIGINT handler is installed runs inside this try, so
@@ -1342,13 +2541,24 @@ class Repl:
             self._worker = threading.Thread(target=self._work, name="nerva-chat-turns", daemon=True)
             self._worker.start()
             threading.Thread(target=self._poll_battery, name="nerva-chat-battery", daemon=True).start()
-            self.say("Nerva chat. Enter sends · Alt+Enter newline · Ctrl+C clears / stops / exits · "
+            newline = "Alt+Enter newline" if self.editor() in ("own", "readline") else "\\ and Enter newline"
+            self.say(f"Nerva chat. Enter sends · {newline} · Ctrl+C clears / stops / exits · "
                      "/keys for the rest")
             if self.skills:
                 self.say("preload skills: " + ", ".join(self.skills) + " (/preload clear)")
+            if self.asked_model or self.asked_provider:
+                from .nerva import _plain
+
+                asked = ":".join(filter(None, (self.asked_provider, self.asked_model)))
+                self.say(f"every message from this terminal asks for {_plain(asked, 200)}; /model default ends that")
             with contextlib.suppress(Exception):      # where it runs: never a reason not to start
                 for line in self.where_lines():
                     self.say(line)
+            crashed = self.offer_left_open()
+            self._note_open()
+            if not self.go_on_reading(wait=crashed):
+                self.show_cut_off()
+                self.offer_approvals()
             self.send_startup()
             while not self.stopped:
                 try:
@@ -1358,6 +2568,8 @@ class Repl:
                     self.on_ctrl_c("")
         except KeyboardInterrupt:              # Ctrl+C before the prompt was ever shown
             code = 130
+        except _Ended as end:                  # the hub goes on with a running reply; -r reads it on
+            code = 128 + end.args[0]
         except Exception as exc:  # noqa: BLE001 — H223: a client bug ends the chat, never the terminal
             from .nerva import _plain
 
@@ -1365,16 +2577,106 @@ class Repl:
             self.say(f"the chat stopped on an internal error ({_plain(type(exc).__name__, 60)}: "
                      f"{_plain(exc, 160)}); the conversation is kept on the hub")
         finally:
+            self._leaving = True
             with self._wake:
                 self.stopped = True
-                dropped = len(self.queue)
+                dropped = sum(1 for item in self.queue if item.reattach is None)
                 self._wake.notify_all()
             if dropped:
                 self.say(f"{dropped} queued message(s) were not sent")
-            if previous is not None:
-                signal.signal(signal.SIGINT, previous)
+            if code in (0, 130) and self.open_file is not None:      # closed, not cut off
+                from .open_chats import forget
+
+                self.open_file.close()
+                self.open_file = None
+                forget(self.told)              # one that was not named waits for the next start
+            if self._ed is not None:
+                if code not in (0, 130):       # what ended it may have come while the terminal was given back
+                    self._ed.rest()
+                self.talk.close()
+            if self._pictures is not None:
+                shutil.rmtree(self._pictures, ignore_errors=True)
             self.say_resume_hint()
+            for step in undo:
+                step()
+            for number, handler in previous.items():
+                signal.signal(number, handler)
         return code
+
+    def _on_end(self, signum, frame) -> None:
+        if not self._leaving:
+            self._told_to_end = signum
+            raise _Ended(signum)
+
+    def _terminal_modes(self, put_back: Any = None) -> Any:
+        """How the terminal reads keys; with *put_back*, set it to that. None where there is none."""
+        try:
+            import termios
+        except ImportError:                            # Windows
+            return None
+        try:
+            fd = self.ctx.inp.fileno()
+            if put_back is not None:
+                termios.tcsetattr(fd, termios.TCSANOW, put_back)
+            return termios.tcgetattr(fd)
+        except (OSError, ValueError, AttributeError, termios.error):
+            return None
+
+    def _terminal_gone(self) -> bool:
+        """The input ended because the terminal did: it was one, and it does not answer any more."""
+        return self._modes_at_start is not None and self._terminal_modes() is None
+
+    def _on_wake(self, signum, frame) -> None:
+        if self._told_to_end and not self._leaving:
+            raise _Ended(self._told_to_end)
+
+    def _listen_to_signals(self) -> Callable[[], None]:
+        """A signal can reach another thread of this program: Python then keeps it for the main
+        one, which waits for the next key and learns of it only there. And the line editor drops
+        what a handler raises while it calls back into this client. So each signal also comes
+        through a pipe, whose reader wakes the main thread (SIGURG, which nothing else here uses,
+        and which does nothing by itself). A main thread that is not free then, such as libedit's
+        endless reading of a closed terminal, is not waited for. Gives back what ends this."""
+        if not hasattr(signal, "pthread_kill") or not hasattr(signal, "SIGURG"):
+            return lambda: None                        # Windows wakes the reading of its console itself
+        keyboard = threading.get_ident()
+        ends = {int(getattr(signal, name)) for name in _ENDS if hasattr(signal, name)}
+        reads, writes = os.pipe()
+        os.set_blocking(writes, False)
+
+        def wake() -> None:
+            with os.fdopen(reads, "rb", buffering=0) as pipe:
+                while numbers := pipe.read(64):
+                    if set(numbers) <= {signal.SIGURG}:
+                        continue
+                    for wait in (0.05, 0.3):
+                        time.sleep(wait)
+                        if not self._leaving:
+                            signal.pthread_kill(keyboard, signal.SIGURG)
+                    told = ends.intersection(numbers)
+                    if not told or self._leaving:
+                        continue
+                    self._told_to_end = max(told)
+                    for _ in range(15):
+                        time.sleep(0.2)
+                        if self._leaving:
+                            return
+                        signal.pthread_kill(keyboard, signal.SIGURG)
+                    if self._ed is not None:
+                        self._ed.rest()
+                    self._terminal_modes(self._modes_at_start)
+                    self.say_resume_hint()
+                    os._exit(128 + self._told_to_end)
+
+        before = signal.signal(signal.SIGURG, self._on_wake)
+        wakeup = signal.set_wakeup_fd(writes, warn_on_full_buffer=False)
+        threading.Thread(target=wake, name="nerva-chat-signals", daemon=True).start()
+
+        def end() -> None:
+            signal.set_wakeup_fd(wakeup)
+            os.close(writes)
+            signal.signal(signal.SIGURG, before)
+        return end
 
     def start_with(self, message: str | None = None, images: Iterable[str] = (),
                    clipboard_image: bool = False) -> bool:
@@ -1402,9 +2704,40 @@ class Repl:
     def say_resume_hint(self) -> None:
         """H223 — how to come back to this conversation (the hub keeps it)."""
         with self._lock:
-            session = self.session_id
+            session = None if self.gone else self.session_id or self._named
         if isinstance(session, str) and _SESSION_ID.match(session):
             self.say(f"resume this conversation: nerva chat -i -r {session}")
+
+
+def _unsent(waiting: int) -> str:
+    return (f". {waiting} message(s) typed after a running turn were not sent; press Up to find them"
+            if waiting else "")
+
+
+def _hub_name(ctx: Any) -> str:
+    """The hub this chat talks to: a named local profile keeps its name when its port changes."""
+    from agents.core.env_config import resolve_spellings
+
+    profile = (resolve_spellings(ctx.environ, "JARVIS_PROFILE")[0] or "").strip()
+    return f"profile {profile}" if profile else str(getattr(ctx.client(), "base_url", ""))
+
+
+def windows_console() -> Callable[[], None]:
+    """Let the console of Windows understand the line clearing this chat writes, and give back
+    what puts it as it was. Elsewhere, and where the output is no console, there is nothing to do."""
+    if os.name != "nt":
+        return lambda: None
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel.GetStdHandle.argtypes, kernel.GetStdHandle.restype = (ctypes.c_uint32,), ctypes.c_void_p
+    kernel.GetConsoleMode.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32))
+    kernel.SetConsoleMode.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
+    handle, mode = kernel.GetStdHandle(-11 & 0xFFFFFFFF), ctypes.c_uint32()
+    if not kernel.GetConsoleMode(handle, ctypes.byref(mode)):
+        return lambda: None
+    kernel.SetConsoleMode(handle, mode.value | 0x0001 | 0x0004)     # processed output, terminal sequences
+    return lambda: kernel.SetConsoleMode(handle, mode.value) and None
 
 
 class AnswerFeed:
@@ -1508,26 +2841,81 @@ def _wrap_point(text: str, start: int, width: int) -> int | None:
     return None
 
 
-_TOOL_MARKS = {"tool_start": "⋯", "tool_end": "✓", "tool_error": "✗"}
+#: H003 — what the hub's tool events (``agents.core.agent_runtime``, cut to the trail's live
+#: fields) say about a call. Any other event says nothing a person waits for.
+_TOOL_STATES = {
+    "tool_requested": "asked", "tool_started": "running", "tool_heartbeat": "running",
+    "tool_result": "done", "tool_failed": "failed",
+    "tool_loop_repeated": "stopped", "tool_loop_failing": "stopped", "tool_cap_reached": "stopped",
+}
+_TOOL_MARKS = {"running": "⋯", "done": "✓", "failed": "✗", "waiting": "!", "stopped": "■"}
+#: Words for the states whose reason is a name inside the hub.
+_TOOL_WORDS = {
+    "approval_required": "needs your approval", "tool_loop_repeated": "stopped: the same call again and again",
+    "tool_loop_failing": "stopped: it kept failing", "tool_cap_reached": "stopped: called too often in this turn",
+}
+#: A call that is still out says so after this many seconds, then each time twice as long has gone by.
+TOOL_STILL_SECONDS = 10.0
 
 
-def tool_line(event: Any) -> str | None:
-    """One line of the turn's tool trail (H223), from a stream ``tool`` event the hub
-    already cut to event/tool/call id/status; heartbeats and unknown events draw nothing.
-    The names are the hub's, made card-safe and bounded."""
+def status_line(status: Any) -> str | None:
+    """One line about what the hub does before there is an answer (H412): a compaction and how
+    it ended, a page it reads."""
     from .chat_prompts import card_safe
 
-    if not isinstance(event, dict):
+    text = card_safe(status.get("text"))[:300] if isinstance(status, dict) else ""
+    done = bool(text) and status.get("phase") == "done"
+    if not text or (done and status.get("kind") != "compaction"):
         return None
-    kind = event.get("event")
-    mark = _TOOL_MARKS.get(kind) if isinstance(kind, str) else None
-    tool = card_safe(event.get("tool"))[:60]
-    if mark is None or not tool:
-        return None
-    status = card_safe(event.get("status"))[:40]
-    if kind == "tool_end" and status and status not in ("ok", "success", "done"):
-        mark = "✗"
-    return f"  {mark} {tool}" + (f" ({status})" if status and kind != "tool_start" else "")
+    return f"  {'⋯' if not done else '✗' if status.get('outcome') in ('aborted', 'refused') else '✓'} {text}"
+
+
+class ToolTrail:
+    """H003 — the tools of one turn as they run: a line when a call starts, one when it ends, and
+    now and then one that says how long a slow call has been out. The names are the hub's, made
+    card-safe and bounded; the hub sends no argument and no result here."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        #: call → [its state, when it started, when to say again that it is still out]
+        self._calls: dict[str, list[Any]] = {}
+
+    def line(self, event: Any) -> str | None:
+        """What to draw for a stream ``tool`` event; None when it says nothing new."""
+        from .chat_prompts import card_safe
+
+        if not isinstance(event, dict):
+            return None
+        kind = event.get("event")
+        state = _TOOL_STATES.get(kind) if isinstance(kind, str) else None
+        tool = card_safe(event.get("tool"))[:60]
+        if state in (None, "asked") or not tool:
+            return None
+        status = card_safe(event.get("status"))[:60]
+        if kind == "tool_failed" and status == "approval_required":
+            state = "waiting"
+        key, now = str(event.get("call_id") or tool), self._clock()
+        call = self._calls.get(key)
+        if state == "running":
+            if call is None or (call[0] != "running" and kind == "tool_started"):   # a name used again
+                self._calls[key] = ["running", now, TOOL_STILL_SECONDS]
+                return f"  {_TOOL_MARKS[state]} {tool}"
+            if call[0] != "running" or now - call[1] < call[2]:
+                return None
+            call[2] = 2 * (now - call[1])
+            return f"  {_TOOL_MARKS[state]} {tool} (no result yet, {_spent(now - call[1])})"
+        if call is not None and call[0] == state:
+            return None
+        began = call[1] if call is not None and call[0] == "running" else now
+        self._calls[key] = [state, now, 0.0]
+        why = _TOOL_WORDS.get(kind if state == "stopped" else status, status)
+        took = f", {_spent(now - began)}" if now - began >= TOOL_STILL_SECONDS else ""
+        return f"  {_TOOL_MARKS[state]} {tool}" + (f" ({why}{took})" if why else "")
+
+
+def _spent(seconds: float) -> str:
+    whole = int(seconds)
+    return f"{whole} s" if whole < 60 else f"{whole // 60} min {whole % 60} s"
 
 
 def card_safe_line(text: str, width: int = 120) -> str:
@@ -1552,6 +2940,20 @@ def _getpass(ctx) -> Callable[[str], str]:
     import getpass
 
     return lambda prompt: getpass.getpass(prompt, stream=ctx.err)
+
+
+def load_terminal(ctx: Any) -> Any:
+    """The terminal for this client's own editor; None where it cannot draw or is not wanted."""
+    from agents.core.env_config import resolve_spellings
+
+    from .line_editor import open_terminal
+
+    if (resolve_spellings(ctx.environ, EDITOR_ENV)[0] or "").strip().lower() == "readline":
+        return None
+    from .nerva import _is_tty
+
+    out = ctx.err if _is_tty(ctx.err) else ctx.out     # the notes may be kept in a file
+    return open_terminal(ctx.inp, out, term=str(ctx.environ.get("TERM") or ""))
 
 
 def load_readline() -> Any:

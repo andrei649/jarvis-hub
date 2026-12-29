@@ -12,14 +12,15 @@ from tests.test_h487_telegram_consent_integration import _tap, _telegram, _wait_
 
 @pytest.fixture
 def wait_clock(monkeypatch):
-    from agents.core import agent_runtime, native_human_wait
+    from agents.core import agent_runtime, iteration_budget, native_human_wait
 
     # This tests human credit, not the speed of disk-backed consent/receipt work.
-    # Keep asyncio's real clock; replace only the two accounting references.
+    # Keep asyncio's real clock; replace only the three accounting references.
     clock = SimpleNamespace(now=time.monotonic(), opened=asyncio.Event())
     accounting_time = SimpleNamespace(monotonic=lambda: clock.now)
     monkeypatch.setattr(agent_runtime, 'time', accounting_time)
     monkeypatch.setattr(native_human_wait, 'time', accounting_time)
+    monkeypatch.setattr(iteration_budget, 'time', accounting_time)
     original_open = native_human_wait.RuntimeHumanWaitScope._open
 
     def observed_open(scope, *args, **kwargs):

@@ -147,12 +147,6 @@ async def _ask(backend, kind: str, call: str, *, on_token=None) -> str:
     return await backend.generate_stream(MODEL[kind], "hello", on_token=on_token)
 
 
-def _stream_waits_for_the_next_call(kind: str, call: str) -> bool:
-    """Claude's stream does not retry inside the call (tests/test_claude_text_cache.py pins
-    it): the refused key rests, and the next call is answered by the other key."""
-    return kind == "claude" and call == "stream"
-
-
 def _names(request: httpx.Request, secret: str) -> bool:
     return (secret in str(request.url) or secret in request.content.decode("utf-8", "replace")
             or any(secret in value for value in request.headers.values()))
@@ -164,9 +158,6 @@ async def _the_refused_key_rests_and_the_next_account_answers(pooled, kind, call
     backend, pool = await pooled(kind, wire, clock=lambda: clock[0])
 
     answer = await _ask(backend, kind, call)
-    if _stream_waits_for_the_next_call(kind, call):
-        assert is_backend_failure_reply(answer) and wire.keys == [KEY_ONE]
-        answer = await _ask(backend, kind, call)
 
     assert answer == "hi"
     assert wire.keys == [KEY_ONE, KEY_TWO]                        # each account asked once
@@ -364,8 +355,6 @@ async def test_when_every_account_refuses_each_is_asked_once_and_nothing_shown_n
     backend, pool = await pooled(kind, wire)
 
     answer = await _ask(backend, kind, call)
-    if _stream_waits_for_the_next_call(kind, call):
-        answer = await _ask(backend, kind, call)
 
     assert is_backend_failure_reply(answer)
     assert wire.keys == [KEY_ONE, KEY_TWO]                        # each account asked once, no loop

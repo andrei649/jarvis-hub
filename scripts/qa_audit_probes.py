@@ -93,7 +93,7 @@ def _probe_chain_inner(AuditLogger, SecurityEvent, SecurityEventType) -> dict:
     # invisible on Linux; Windows raises PermissionError [WinError 32] out of the cleanup
     # and the whole probe dies. tests/test_audit_hardening.py already calls close() on its
     # loggers — this follows that convention rather than inventing one.
-    logger = after = None
+    logger = after = blank = None
     with tempfile.TemporaryDirectory(prefix="adv001-") as d:
         try:
             db = str(Path(d) / "audit.db")
@@ -135,8 +135,21 @@ def _probe_chain_inner(AuditLogger, SecurityEvent, SecurityEventType) -> dict:
             forged_ok, first_bad = after.verify_chain()
             content = [r[0] for r in after._conn.execute(
                 "SELECT content_preview FROM security_events ORDER BY id")]
+            after.close()
+
+            # The same rewrite with no hash at all (ADV-151, found on 2026-12-28): a blank
+            # row_hash reads as a row from before the hash columns, and the rows still call
+            # themselves keyed.
+            con = sqlite3.connect(db)
+            try:
+                con.execute("UPDATE security_events SET row_hash='', prev_hash='', hash_algo='hmac-sha256'")
+                con.commit()
+            finally:
+                con.close()
+            blank = AuditLogger(db_path=db)
+            blank_ok, blank_bad = blank.verify_chain()
         finally:
-            for opened in (logger, after):
+            for opened in (logger, after, blank):
                 if opened is not None:
                     # A close that fails must not mask the real exception on the way out,
                     # and a double close is harmless — logger is closed above by design.
@@ -145,11 +158,12 @@ def _probe_chain_inner(AuditLogger, SecurityEvent, SecurityEventType) -> dict:
 
     return {
         "claim": "a keyed audit chain can be rewritten wholesale by downgrading every row to sha256",
-        "verdict": OPEN if forged_ok else CLOSED,
+        "verdict": OPEN if forged_ok or blank_ok else CLOSED,
         "detail": {
             "baseline_verify": list(baseline),
             "row_algos": algos,
             "verify_after_full_downgrade": [forged_ok, first_bad],
+            "verify_after_blanking_every_hash": [blank_ok, blank_bad],
             "content_after": content,
         },
         "means": ("OPEN: verify_chain() returned True over a fully rewritten table — the "
@@ -217,7 +231,7 @@ def probe_purge() -> dict:
         seeded = len(_KNOWN_USER_STORES)
         dp.purge_data(source_root=str(root), backup_first=False, memory=True)
 
-        survivors = {}
+        survivors, unread = {}, []
         for name, owner in sorted(_KNOWN_USER_STORES.items()):
             path = root / name
             if not path.exists():
@@ -226,7 +240,7 @@ def probe_purge() -> dict:
                 if b"MARKER-" in path.read_bytes():
                     survivors[name] = owner
             except OSError:
-                continue
+                unread.append(name)      # it is still there, and nobody could look inside
 
     # Kept as context, not as a verdict input: once the purge works from KEEP rather
     # than PURGE_DBS, a database missing from that tuple is no longer retained — the
@@ -234,10 +248,11 @@ def probe_purge() -> dict:
     named_in_export_not_in_purge_dbs = sorted(set(EXPORT_DBS) - set(dp.PURGE_DBS))
     return {
         "claim": "user-content stores survive a forget because the purge works from an allowlist",
-        "verdict": OPEN if survivors else CLOSED,
+        "verdict": OPEN if survivors else (NA if unread else CLOSED),
         "detail": {
             "stores_seeded": seeded,
             "still_readable_after_forget": survivors,
+            "left_and_could_not_be_read": unread,
             "keep_files": sorted(getattr(dp, "KEEP_FILES", ())),
             "keep_dirs": sorted(getattr(dp, "KEEP_DIRS", ())),
             "named_in_export_not_in_purge_dbs": named_in_export_not_in_purge_dbs,
@@ -270,7 +285,7 @@ def probe_clear() -> dict:
             unavailable.append(cls_name)
             continue
         (present if callable(getattr(cls, "clear", None)) else missing).append(cls_name)
-    verdict = OPEN if missing else (NA if unavailable and not present else CLOSED)
+    verdict = OPEN if missing else (NA if unavailable else CLOSED)
     return {
         "claim": "no vector store or knowledge graph implements clear(), so the hasattr-guarded wipe never runs",
         "verdict": verdict,
@@ -363,6 +378,9 @@ _PLUGIN_MODULE_ALIASES = {
     "gmail": "gmail_plugin",
     "spotify": "spotify_plugin",
 }
+# The one tool family of `honesty._NEEDS` that is not a class in agents/core/plugins.
+_PLUGIN_FILE_ALIASES = {"a2a": ROOT / "agents/core/a2a_outbound.py"}
+_PLUGIN_CLASS_ALIASES = {"a2a": "A2AOutbound"}
 
 
 def _class_members(node: ast.ClassDef) -> set[str]:
@@ -401,7 +419,7 @@ def probe_honesty() -> dict:
     still_live, unresolved, honest = [], [], []
     for pid in sorted(_NEEDS):
         base = _PLUGIN_MODULE_ALIASES.get(pid, pid.replace("-", "_"))
-        path = plugin_dir / f"{base}.py"
+        path = _PLUGIN_FILE_ALIASES.get(pid, plugin_dir / f"{base}.py")
         if not path.exists():
             unresolved.append(pid)
             continue
@@ -411,7 +429,7 @@ def probe_honesty() -> dict:
             unresolved.append(pid)
             continue
         classes = [n for n in tree.body if isinstance(n, ast.ClassDef)
-                   and n.name.endswith("Plugin")]
+                   and (n.name.endswith("Plugin") or n.name == _PLUGIN_CLASS_ALIASES.get(pid))]
         if not classes:
             unresolved.append(pid)
             continue
@@ -432,16 +450,19 @@ def probe_honesty() -> dict:
             configured, source = True, "loaded"
 
         verdict = honesty_for(pid, configured, source, degraded=degraded)
-        row = {"plugin": pid, "module": f"agents/core/plugins/{path.name}",
+        row = {"plugin": pid, "module": path.relative_to(ROOT).as_posix(),
                "verdict": verdict["status"], "needs": verdict["needs"],
                "has_config_contract": has_contract, "has_degradation_info": degraded}
         (still_live if verdict["status"] == "live" else honest).append(row)
+
+    if not still_live and not honest:
+        raise LookupError("none of the plugins in honesty._NEEDS was found")
 
     empty_needs = [r["plugin"] for r in honest
                    if r["verdict"] == "needs_config" and not r["needs"]]
     return {
         "claim": "honesty.py badges plugins LIVE that its own _NEEDS table says require a key",
-        "verdict": OPEN if (still_live or empty_needs) else CLOSED,
+        "verdict": OPEN if (still_live or empty_needs) else (NA if unresolved else CLOSED),
         "detail": {
             "needs_a_key_but_verdict_is_live": still_live,
             "needs_config_with_nothing_to_configure": empty_needs,
@@ -473,15 +494,19 @@ def probe_cost() -> dict:
             text = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        if "cost_tracker" in text and "record" in text:
-            for i, line in enumerate(text.splitlines(), 1):
-                if "cost_tracker" in line and "record" in line:
-                    hits.append(f"{rel}:{i}")
+        if "cost_tracker.record(" not in text:
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:      # one file that does not parse is not a call
+            continue
+        hits += [f"{rel}:{n.lineno}" for n in ast.walk(tree)
+                 if isinstance(n, ast.Call) and ast.unparse(n.func) == "cost_tracker.record"]
     from agents.core.llm.cost_estimator import estimate_cost
     unpriced = estimate_cost("a-model-nobody-priced", 1000, 1000)
     return {
         "claim": "cost_tracker.record() is never called from the router, and an unpriced model reports 0.0 rather than unknown",
-        "verdict": OPEN if not hits else CLOSED,
+        "verdict": CLOSED if hits and unpriced.get("priced") is False else OPEN,
         "detail": {"record_call_sites_outside_the_tracker": hits, "unpriced_model_estimate": unpriced},
         "means": ("OPEN: the meter has no producer, so every cost surface is structurally "
                   "zero and an unattended cloud night-shift has no ceiling and leaves no "
@@ -500,11 +525,12 @@ def probe_reality() -> dict:
     tree = ast.parse(src)
     fn = next((n for n in ast.walk(tree)
                if isinstance(n, ast.FunctionDef) and n.name == "_make_action_kernel_probe"), None)
-    body = ast.unparse(fn) if fn else ""
+    if fn is None:
+        raise LookupError("_make_action_kernel_probe is not in reality_harness.py")
+    body = ast.unparse(fn)
     return {
         "claim": "the promotable action-capability case resolves the declared manifest implementation before certification",
-        "verdict": OPEN if (body and "api.register" in body
-                            and "manifest.implementation" not in body) else CLOSED,
+        "verdict": OPEN if "manifest.implementation" not in body else CLOSED,
         "detail": {
             "registers_own_handler": "api.register" in body,
             "resolves_manifest_implementation": "manifest.implementation" in body,
@@ -525,14 +551,17 @@ def probe_ambient() -> dict:
     """
     src = (ROOT / "agents/core/observability/ambient_reality.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
-    literal_keys = []
+    literal_keys, found = [], set()
     for node in ast.walk(tree):
         if not isinstance(node, ast.Dict):
             continue
         for key, value in zip(node.keys, node.values, strict=False):
-            if (isinstance(key, ast.Constant) and key.value in ("ungoverned_actions", "action_calls")
-                    and isinstance(value, ast.Constant)):
-                literal_keys.append(f"{key.value}={value.value!r}")
+            if isinstance(key, ast.Constant) and key.value in ("ungoverned_actions", "action_calls"):
+                found.add(key.value)
+                if isinstance(value, ast.Constant):
+                    literal_keys.append(f"{key.value}={value.value!r}")
+    if found != {"ungoverned_actions", "action_calls"}:
+        raise LookupError(f"the ambient pack reports only {sorted(found)} of its two safety counters")
     return {
         "claim": "the H33 safety counters STATUS.md cites are integer literals, not measurements",
         "verdict": OPEN if literal_keys else CLOSED,

@@ -31,7 +31,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Optional
 
+from .security.instruction_scan import scan_instructions
 from .security.quarantine import detect_injection_normalized, strip_invisible
+from .turn_runtime import outside_any_turn
 
 try:
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -39,6 +41,24 @@ try:
     # root fails there, which used to leave SchedulerNotRunningError = None and turn
     # `except SchedulerNotRunningError` into `except None` → TypeError (CodeQL #26).
     from apscheduler.schedulers.base import SchedulerNotRunningError
+
+    class HubScheduler(AsyncIOScheduler):
+        """The scheduler of the hub's jobs. APScheduler starts its jobs, and its next timer, in
+        the context of whoever last touched it. When that was a turn arming a job, every job
+        would then belong to the turn (H061): run in its place, and lose its tools with it."""
+
+        def wakeup(self):
+            outside_any_turn().run(super().wakeup)
+
+        def add_job(self, func, trigger=None, *rest, **options):
+            """A timer armed by the word "cron" gets the owner's cron: APScheduler's own leaves out
+            the first hour of the day after the clock jumps, and runs a time that comes twice twice."""
+            if trigger == "cron":
+                from .autonomy.jobs import hub_cron_trigger
+
+                fields = {name: options.pop(name) for name in _CRON_FIELDS if name in options}
+                trigger = hub_cron_trigger(options.pop("timezone", None) or self.timezone, **fields)
+            return super().add_job(func, trigger, *rest, **options)
 except ImportError:
     AsyncIOScheduler = None
 
@@ -50,8 +70,23 @@ except ImportError:
 logger = logging.getLogger("jarvis.heartbeat")
 
 MIN_HEARTBEAT_INTERVAL = 3600
+#: What APScheduler's cron takes; the rest of ``add_job`` is about the job.
+_CRON_FIELDS = ("year", "month", "day", "week", "day_of_week", "hour", "minute", "second", "start_date", "end_date",
+                "jitter")
 JITTER_MIN = 15
 JITTER_MAX = 30
+
+
+def _owner_zone():
+    """The clock of ``cadence`` and of the quiet hours: Settings, ``general.timezone``. None (the
+    computer's own) when it cannot be read, as for the owner's quiet hours."""
+    from .autonomy.schedule_timezone import app_schedule_timezone
+
+    try:
+        return app_schedule_timezone()
+    except ValueError:
+        return None
+
 
 # H506 (read side) — HEARTBEAT.md is the file in this repo that *literally* steers
 # future runs: what `_parse_heartbeat` returns becomes a cron job and, through
@@ -172,12 +207,16 @@ def scan_heartbeat_config(config: Any) -> list[str]:
                 # is — so flag-shaped runs that together spell a phrase are named too.
                 for pattern in detect_injection_normalized(decoded):
                     _add(flags, pattern)
-            for pattern in detect_injection_normalized(text):
+            for pattern in (*detect_injection_normalized(text), *scan_instructions(text)[0]):
                 _add(flags, pattern)
     return flags
 
 
 class HeartbeatScheduler:
+    #: The last round of each agent, for the page Heartbeats. In memory only: it can hold the
+    #: owner's agenda and mail subjects, which are on no disk because of a heartbeat.
+    _last: dict[str, dict] = {}
+
     def __init__(self, agents_dir: Optional[str] = None):
         if agents_dir is None:
             # Anchored on the app root (repo checkout / frozen bundle), not the
@@ -193,6 +232,8 @@ class HeartbeatScheduler:
         # Entries whose HEARTBEAT file explicitly sets `enabled: false` — never
         # scheduled and never replaced by an `agents.yaml` interval fallback.
         self._disabled: set[str] = set()
+        self._from_registry: set[str] = set()   # scheduled by the agents.yaml interval, with no file
+        self._owner = None      # H451: this process's claim on the profile's scheduler
 
     def load_all(self):
         """Scan all agent directories for HEARTBEAT.md files."""
@@ -236,6 +277,7 @@ class HeartbeatScheduler:
                         logger.info(f"Heartbeat disabled via file: {target_id}")
                     else:
                         self._disabled.discard(target_id)
+                        self._from_registry.discard(target_id)
                         self._heartbeat_configs[target_id] = config
                         logger.info(f"Loaded heartbeat: {target_id} — {config.get('cadence', 'unknown')}")
                 elif agent_dir.name in self._blocked:
@@ -262,8 +304,10 @@ class HeartbeatScheduler:
 
         _, frontmatter, _ = content.split("---", 2)
         import yaml
+
+        from agents.core.yaml_fast import safe_load
         try:
-            config = yaml.safe_load(frontmatter)
+            config = safe_load(frontmatter)
         except yaml.YAMLError as e:
             logger.error(f"Failed to parse {path}: {e}")
             return None
@@ -400,7 +444,23 @@ class HeartbeatScheduler:
                 "cadence": f"interval:{seconds}",
                 "interval_seconds": seconds,
             }
+            self._from_registry.add(agent_id)
             logger.info(f"Loaded heartbeat from config: {agent_id} — {interval_str} ({seconds}s)")
+
+    def file_schedule(self, agent_id: str) -> Optional[str]:
+        """What the agent's HEARTBEAT file says, which the scheduler follows over the registry's
+        interval: its cadence, ``off``, ``refused`` by the injection scan, or ``unusable`` where
+        :meth:`start` can schedule nothing from it. None without a file."""
+        if agent_id in self._blocked:
+            return "refused"
+        if agent_id in self._disabled:
+            return "off"
+        config = self._heartbeat_configs.get(agent_id)
+        if config is None or agent_id in self._from_registry:
+            return None
+        cadence = str(config.get("cadence") or "")
+        runs = re.match(r"interval:\s*\d+", cadence) or (cadence.startswith("cron:") and len(cadence[5:].split()) == 5)
+        return cadence if runs else "unusable"
 
     def _parse_interval(self, interval_str: str) -> int:
         """Convert a human-readable interval string to seconds."""
@@ -434,14 +494,18 @@ class HeartbeatScheduler:
             return
 
         if self.scheduler is None:
-            self.scheduler = AsyncIOScheduler()
+            self.scheduler = HubScheduler()
 
         jobs = getattr(orchestrator, "jobs", None)
         if jobs is not None:
+            from .autonomy.jobs_owner import SchedulerOwner
             from .scheduler_health import install_pulse, install_scheduler_health
 
             install_scheduler_health(self.scheduler, jobs.store)
-            install_pulse(self.scheduler)
+            self._owner = self._owner or SchedulerOwner(jobs.store._path)
+            self._owner.claim()
+            install_pulse(self.scheduler, owner=self._owner,
+                          recover=jobs.store.recover_interrupted_direct)
 
         for agent_id, config in self._heartbeat_configs.items():
             if agent_id in self._blocked:
@@ -496,6 +560,7 @@ class HeartbeatScheduler:
                         self._run_heartbeat,
                         "cron",
                         **cron_fields,
+                        timezone=_owner_zone(),
                         args=[agent_id, orchestrator],
                         id=f"heartbeat-{agent_id}",
                         replace_existing=True,
@@ -508,7 +573,7 @@ class HeartbeatScheduler:
         # One instance at a time: a long tick makes the next scan wait, never overlap.
         # No orchestrator, no conversations to drive (and no job).
         if orchestrator is not None:
-            from . import session_background
+            from . import room_discussion, session_background
             from .session_heartbeat import scan as scan_heartbeats
             from .session_loops import SCAN_SECONDS
 
@@ -520,9 +585,21 @@ class HeartbeatScheduler:
                 scan_heartbeats, "interval", seconds=5, args=[orchestrator],
                 id="session-heartbeats", replace_existing=True, max_instances=1, coalesce=True,
             )
+            from .kanban import chats as kanban_chats
+
+            # H472: conversations that asked to hear how a card ends are told, or woken.
+            self.scheduler.add_job(
+                kanban_chats.scan, "interval", seconds=kanban_chats.SCAN_SECONDS, args=[orchestrator],
+                id="board-chats", replace_existing=True, max_instances=1, coalesce=True,
+            )
             self.scheduler.add_job(
                 session_background.scan, "interval", seconds=3, args=[orchestrator],
                 id=session_background.JOB, replace_existing=True, max_instances=3, coalesce=True,
+            )
+            # H656: a discussion between a room's agents goes on after the hub was started again.
+            self.scheduler.add_job(
+                room_discussion.scan, "interval", seconds=room_discussion.SCAN_SECONDS, args=[orchestrator],
+                id=room_discussion.JOB, replace_existing=True, max_instances=1, coalesce=True,
             )
         self.scheduler.start()
         logger.info("Heartbeat scheduler started")
@@ -537,17 +614,74 @@ class HeartbeatScheduler:
             logger.warning("session loop scan failed", exc_info=True)
 
     async def _run_heartbeat(self, agent_id: str, orchestrator):
-        """Execute a single agent's heartbeat."""
+        """A round that is due: run it and send what it found to the places the owner chose."""
+        status, result = await self._round(agent_id, orchestrator)
+        if status == "executed":
+            delivery, problems = await self._deliver(agent_id, orchestrator, result)
+            self._remember(agent_id, status, result, delivery=delivery, problems=problems)
+            if problems:
+                status = "failed"
+        return None if status == "executed" else {"_scheduler_status": status}
+
+    def _remember(self, agent_id: str, status: str, result: str, *, delivery: str = "", problems=()) -> None:
+        self._last = {**self._last, agent_id: {
+            "at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"), "status": status,
+            "result": str(result), "delivery": delivery, "problems": list(problems)}}
+
+    def last_rounds(self) -> dict[str, dict]:
+        """The last round of each agent since Nerva started. It is the owner's to read: :meth:`get_status`,
+        which anyone may ask for, holds none of it."""
+        return self._last
+
+    async def _deliver(self, agent_id: str, orchestrator, result) -> tuple[str, list[str]]:
+        """Send what a round found to ``autonomy.heartbeat_channels``, which names no place as shipped.
+        Its file must say ``silent_by_default: false``, and what an agent found that works only on this
+        computer stays here. ``(what became of it, why a place did not get it)``: ``sent``, ``failed``,
+        ``quiet`` or ``stopped`` when it was held back for good, ``""`` when it was for no place."""
+        from agents.core import estop
+
+        from .autonomy.jobs import in_quiet_hours
+        from .channels.outbound import HEARTBEAT_SETTING, send_to_places
+        from .llm.hybrid_router import LOCAL_ONLY_AGENTS
+
+        found = getattr(result, "found", "")
+        if not found or agent_id in LOCAL_ONLY_AGENTS:
+            return "", []
+        places = orchestrator.get_setting(HEARTBEAT_SETTING, None)
+        silent = self._heartbeat_configs.get(agent_id, {}).get("silent_by_default") is not False
+        if silent or not isinstance(places, list) or not places:
+            return "", []
+        # A round takes a while: the stop, and the night, are asked again when it has ended.
+        if estop.check_paused(f"heartbeat:{agent_id}", logger):
+            return "stopped", []
+        if in_quiet_hours(orchestrator):
+            logger.info("Heartbeat %s: quiet hours, so nothing is sent; the page Heartbeats shows it", agent_id)
+            return "quiet", []
+        try:
+            problems = await send_to_places(orchestrator, places, found, source=f"heartbeat:{agent_id}")
+        except Exception as exc:
+            problems = [type(exc).__name__]
+        if problems:
+            logger.warning("Heartbeat %s: not sent everywhere: %s", agent_id, "; ".join(problems))
+        return ("failed" if problems else "sent"), problems
+
+    async def _round(self, agent_id: str, orchestrator) -> tuple[str, str]:
+        """Execute a single agent's heartbeat: ``("executed" | "skipped" | "failed", what it says)``."""
         from agents.core import estop
         if estop.check_paused(f"heartbeat:{agent_id}", logger):
-            return {"_scheduler_status": "skipped"}
+            self._remember(agent_id, "skipped", "")
+            return "skipped", ""
         try:
             result = await orchestrator.run_heartbeat(agent_id)
             if result:
-                logger.info(f"Heartbeat {agent_id}: {result[:100]}")
+                # What it read can be the owner's mail or calendar: the agent logs what may be logged.
+                logger.info("Heartbeat %s: finished (%d characters)", agent_id, len(result))
         except Exception as e:
             logger.error(f"Heartbeat failed for {agent_id}: {e}")
-            return {"_scheduler_status": "failed"}
+            self._remember(agent_id, "failed", "")
+            return "failed", ""
+        self._remember(agent_id, "executed", result or "")
+        return "executed", result or ""
 
     def stop(self):
         if self.scheduler:
@@ -555,14 +689,17 @@ class HeartbeatScheduler:
                 self.scheduler.shutdown()
             except SchedulerNotRunningError:
                 pass
+        if self._owner is not None:
+            self._owner.release()
 
     def get_status(self):
-        """Return status of all scheduled heartbeats.
+        """Return status of all scheduled heartbeats, and under ``stopped`` those that can be started
+        again: whoever counts ``heartbeats`` counts what is scheduled.
 
         ``blocked`` lists the HEARTBEAT files the injection scan refused at load — the
         HUD must not show an agent as merely "stopped" when its schedule was in fact
-        quarantined. Same three-field shape in both branches, so a HUD or the runtime
-        run-log reading it sees the verdict whether or not the scheduler is up.
+        quarantined. It is in both branches, so a HUD or the runtime run-log reading it
+        sees the verdict whether or not the scheduler is up.
         """
         blocked = [dict(verdict) for verdict in self._blocked.values()]
         if not self.scheduler:
@@ -577,10 +714,16 @@ class HeartbeatScheduler:
                     "next_run": job.next_run_time.isoformat() if job.next_run_time else None,
                     "trigger": str(job.trigger),
                 })
+        scheduled = {beat["agent_id"] for beat in heartbeats}
+        stopped = [
+            {"agent_id": agent_id, "next_run": None, "trigger": str(config.get("cadence") or "")}
+            for agent_id, config in self._heartbeat_configs.items()
+            if agent_id not in scheduled and agent_id not in self._blocked and agent_id not in self._disabled]
 
         return {
             "scheduler_running": self.scheduler.running,
             "heartbeats": heartbeats,
+            "stopped": stopped,
             "blocked": blocked,
         }
 
@@ -626,6 +769,7 @@ class HeartbeatScheduler:
                     self._run_heartbeat,
                     "cron",
                     **cron_fields,
+                    timezone=_owner_zone(),
                     args=[agent_id, orchestrator],
                     id=f"heartbeat-{agent_id}",
                     replace_existing=True,
@@ -645,6 +789,5 @@ class HeartbeatScheduler:
             return False
 
     async def run_now(self, agent_id: str, orchestrator):
-        """Run a heartbeat immediately."""
-        await self._run_heartbeat(agent_id, orchestrator)
-        return True
+        """Run a heartbeat immediately: ``(status, what it says)``. The answer goes to who asked, nowhere else."""
+        return await self._round(agent_id, orchestrator)

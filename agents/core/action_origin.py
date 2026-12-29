@@ -60,3 +60,23 @@ def reset_action_origin(token) -> None:
 
 def current_action_origin(default: str = DEFAULT_ACTION_ORIGIN) -> str:
     return _active_action_origin.get() or default
+
+
+# H676 — the door a turn or a request came through while nobody is there to answer it. It is a
+# separate fact from the origin: a webhook, an API client and the owner's Telegram all bind
+# ``inbound``. ``kernel/unattended.py`` names the doors and decides what a request from each
+# becomes; bind one with its ``through_door``, which keeps an outside door over an inner one.
+_active_unattended_door: ContextVar[str] = ContextVar("jarvis_unattended_door", default="")
+
+
+def bind_unattended_door(name: str | None):
+    """Bind the door for the current async context ("" for none); return the reset token."""
+    return _active_unattended_door.set(str(name or ""))
+
+
+def reset_unattended_door(token) -> None:
+    _active_unattended_door.reset(token)
+
+
+def current_unattended_door() -> str:
+    return _active_unattended_door.get()

@@ -177,6 +177,47 @@ describe('Kanban advanced HUD controls (all 23 routes)', () => {
     await waitFor(() => expect(calls.some(c => c.method === 'POST' && c.url === '/api/kanban/boards/beta/switch')).toBe(true));
   });
 
+  it('names the written archive, and the new board with what waits on it (H685)', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method || 'GET';
+      calls.push(`${method} ${url}`);
+      if (method === 'GET' && url === '/api/kanban/boards') {
+        return jsonResponse({ boards: [{ slug: 'alpha', name: 'Alpha', total: 2 }, { slug: 'alpha-2', name: 'Alpha', total: 2 }], current: 'alpha' });
+      }
+      if (method === 'GET' && url.startsWith('/api/kanban/board?')) return jsonResponse(sampleBoard);
+      if (method === 'POST' && url === '/api/kanban/boards/alpha/export') {
+        return jsonResponse({ ok: true, board: 'alpha', archive: '/data/kanban/exports/alpha-1.tar.gz', size: 2048, counts: { tasks: 2 } });
+      }
+      if (method === 'POST' && url === '/api/kanban/boards/import') {
+        return jsonResponse({
+          ok: true, board: 'alpha-2', name: 'Alpha', renamed: true, requested_board: 'alpha', current: 'alpha-2', held: 2,
+          counts: { tasks: 2 }, warnings: ['2 cards wait for you, blocked, instead of starting by itself.'],
+        });
+      }
+      return jsonResponse({ detail: 'not part of this test' }, 503);
+    }));
+    render(<KanbanView />);
+    await screen.findByText('Parent spec');
+
+    fireEvent.click(screen.getByRole('button', { name: 'More board actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Export board' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Export board' })).getByRole('button', { name: 'Export archive' }));
+    await screen.findByText('Board exported to /data/kanban/exports/alpha-1.tar.gz');
+
+    fireEvent.click(screen.getByRole('button', { name: 'More board actions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Import board' }));
+    const dialog = screen.getByRole('dialog', { name: 'Import board' });
+    fireEvent.change(within(dialog).getByLabelText('Archive path'), { target: { value: 'imports/alpha-1.tar.gz' } });
+    fireEvent.click(within(dialog).getByRole('checkbox'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Import archive' }));
+    const said = await screen.findByText(/imported as alpha-2/);
+    expect(said.textContent).toContain('2 cards wait for you, blocked');
+    await waitFor(() => expect(calls.some(c => c.startsWith('GET /api/kanban/board?board=alpha-2'))).toBe(true));
+    expect(document.body.textContent).not.toContain('undefined');
+  });
+
   it('wires profile description updates, auto-describe, and draft effort estimation with honest 503 refusals', async () => {
     let estimateMode: '503' | '200' = '503';
     const calls: Array<{ method: string; url: string; body?: unknown }> = [];
@@ -213,10 +254,10 @@ describe('Kanban advanced HUD controls (all 23 routes)', () => {
     render(<KanbanView />);
     await screen.findByText('Running job');
 
-    // Orchestration panel shows config 503 note, keeps Auto decompose disabled, and surfaces profile 503s.
+    // Orchestration panel shows config 503 note, offers Auto decompose, and surfaces profile 503s.
     fireEvent.click(screen.getByRole('button', { name: 'Orchestration' }));
     const orch = screen.getByLabelText('Orchestration settings');
-    expect((within(orch).getByLabelText('Auto decompose') as HTMLInputElement).disabled).toBe(true);
+    expect((within(orch).getByLabelText('Auto decompose') as HTMLInputElement).disabled).toBe(false);
     expect(within(orch).getByText(/Runtime config: Kanban config requires a Nerva adapter/)).toBeTruthy();
 
     fireEvent.change(within(orch).getByLabelText('Profile description researcher'), { target: { value: 'Deep web specialist' } });

@@ -432,7 +432,7 @@ async def test_uncertain_native_close_still_removes_console_listener_and_buffer(
     with pytest.raises(PlaywrightDriverError):
         await driver._close_resources()
     assert driver._console_page is None and not driver._console_records
-    assert set(removed) == {'console', 'pageerror', 'framenavigated', 'framedetached'}
+    assert set(removed) == {'console', 'pageerror', 'framenavigated', 'framedetached', 'dialog', 'crash', 'close'}
 
 
 @pytest.mark.asyncio

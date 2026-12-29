@@ -33,6 +33,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import agents.core.env_provenance as ep
+from agents.core import boot_guards
 
 ROOT = Path(__file__).resolve().parents[1]
 LOOPBACK = ("127.0.0.1", 50000)
@@ -389,7 +390,8 @@ def test_a_user_token_from_the_env_file_lets_a_remote_client_in(monkeypatch):
 def test_the_oauth_routes_use_client_ids_from_the_env_file(env_home):
     from agents import web
 
-    env_home({"GOOGLE_CLIENT_ID": "g-id-from-dotenv", "SPOTIFY_CLIENT_ID": "s-id-from-dotenv"})
+    env_home({"GOOGLE_CLIENT_ID": "g-id-from-dotenv", "SPOTIFY_CLIENT_ID": "s-id-from-dotenv",
+              "GOOGLE_CLIENT_SECRET": "g-from-dotenv", "SPOTIFY_CLIENT_SECRET": "s-from-dotenv"})
     with TestClient(web.app, client=LOOPBACK) as client:
         google = client.get("/api/oauth/auth-url", params={"service": "gmail"}).json()["url"]
         spotify = client.get("/api/oauth/auth-url", params={"service": "spotify"}).json()["url"]
@@ -699,7 +701,10 @@ def test_each_list_says_where_the_value_is_used(tmp_path):
     assert ep.READ_AGAIN_AFTER_LOAD - {"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID",
                                        "SPOTIFY_CLIENT_SECRET"} <= after
     assert {"GOOGLE_CLIENT_ID", "SPOTIFY_CLIENT_ID"} <= after      # the plugin manager's init, after the load
-    read_again = (ep.READ_BEFORE_LOAD - ep.FROM_PROCESS_ONLY) & after
+    # The boot guard reads a value to judge it: that refuses a start and puts nothing in effect.
+    judged = {"JARVIS_CSP"}
+    assert judged <= set(boot_guards._VALUE_CHECKS)
+    read_again = (ep.READ_BEFORE_LOAD - ep.FROM_PROCESS_ONLY - judged) & after
     assert not read_again, f"{sorted(read_again)} are read after the load: a .env value is in effect"
 
 

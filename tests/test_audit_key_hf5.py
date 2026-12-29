@@ -66,3 +66,34 @@ def test_explicit_key_overrides_env(tmp_path, monkeypatch):
     # A reader with the *env* key (not 'explicit') must fail to verify the signature.
     assert IntentLog(path=p, secret_key="envkey").verify()["ok"] is False
     assert IntentLog(path=p, secret_key="explicit").verify()["ok"] is True
+
+
+def test_a_command_without_the_key_reads_a_signed_log_and_writes_nothing_in_it(tmp_path, monkeypatch):
+    import contextlib
+
+    import pytest
+
+    from agents.core import backup
+    from agents.core.security.audit import AuditKeyMissing, AuditLogger, open_offline
+    from agents.core.security.types import SecurityEvent, SecurityEventType
+
+    def row(text):
+        return SecurityEvent(event_type=SecurityEventType.AUDIT_LOG, timestamp=1.0, content_preview=text,
+                             action_taken="skill.edit")
+
+    monkeypatch.setattr(backup, "load_hub_keys", list)
+    monkeypatch.delenv("JARVIS_AUDIT_KEY", raising=False)
+    path = str(tmp_path / "audit.db")
+    with contextlib.closing(open_offline(path)) as log:
+        log.log(row("a plain log takes a plain row"))
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", "the hub's")
+    with contextlib.closing(AuditLogger(path)) as log:
+        log.log(row("signed"))
+    monkeypatch.delenv("JARVIS_AUDIT_KEY")
+    with contextlib.closing(open_offline(path)) as log:
+        with pytest.raises(AuditKeyMissing, match="JARVIS_AUDIT_KEY"):
+            log.log(row("unsigned"))
+        assert len(log.actions("skill.")) == 2
+    monkeypatch.setenv("JARVIS_AUDIT_KEY", "the hub's")
+    with contextlib.closing(AuditLogger(path)) as log:
+        assert log.verify_chain() == (True, None)

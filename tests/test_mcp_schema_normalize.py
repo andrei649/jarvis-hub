@@ -1111,25 +1111,21 @@ def test_third_party_tools_stay_off_guest_and_job_postures_by_default():
         "echo", "mcp__docs__read", "mcp__docs__write"]
 
 
-def test_coordinator_wiring_offers_mcp_to_the_owner_and_not_to_a_job(monkeypatch):
+def test_coordinator_wiring_offers_mcp_to_the_owner_and_not_to_a_job():
     """Production wiring (AutonomyCoordinator + orch.mcp): an owner's HUD turn is offered
     the MCP tool and its call reaches the server; a job turn (no principal) is not."""
     from types import SimpleNamespace
 
-    import agents.core.autonomy_coordinator as coordinator_module
     from agents.core.autonomy_coordinator import AutonomyCoordinator
     from agents.core.commands import Principal
     from agents.core.orchestrator import bind_turn_principal, reset_turn_principal
 
-    monkeypatch.setattr(
-        coordinator_module, "_get_setting",
-        lambda key, default=None: True if key == "llm.tool_loop_enabled" else default,
-        raising=False)
     calls: list = []
     mgr = MCPManager()
     mgr.register(_docs_server([{"name": "search", "inputSchema": PYDANTIC_SCHEMA,
                                 "annotations": {"readOnlyHint": True}}], calls=calls))
-    orch = SimpleNamespace(agents={}, mcp=mgr)
+    orch = SimpleNamespace(agents={}, mcp=mgr,          # H672: whether the loop is on is asked before every call
+                           get_setting=lambda key, default=None: True if key == "llm.tool_loop_enabled" else default)
     AutonomyCoordinator(orch)._wire_agent_tool_runtime()
     runtime = orch.agent_tool_runtime
 

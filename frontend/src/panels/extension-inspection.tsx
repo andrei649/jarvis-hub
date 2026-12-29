@@ -6,9 +6,13 @@ export const EXTENSIONS_INSPECTION_PATH = '/api/plugins/extensions';
 const NAME = /^[a-z][a-z0-9_]{0,63}$/;
 const VERSION = /^(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})(?:[-+][A-Za-z0-9.-]{1,40})?$/;
 const TOOL = /^[a-z][a-z0-9_]{0,63}\.[a-z][a-z0-9_]{0,63}$/;
+const CHANNEL = /^ext-[a-z][a-z0-9_]{0,26}-[a-z][a-z0-9_]{0,26}$/;
 const EVENTS = new Set([
   'command.started', 'command.completed', 'session.started', 'session.ended', 'tool.completed',
-  'approval.smart.requested', 'approval.smart.decided',
+  'approval.smart.requested', 'approval.smart.decided', 'message.received', 'turn.completed', 'session.reset',
+  'model.requested', 'model.completed', 'model.failed', 'subagent.started', 'subagent.stopped',
+  'task.claimed', 'task.completed', 'task.blocked', 'reaction.changed',
+  'approval.waiting', 'job.completed', 'context.compacted',
 ]);
 const CAPABILITIES = new Set(['tools', 'commands', 'events.observe']);
 const REPORT_REASONS = new Set([
@@ -31,6 +35,7 @@ type ExtensionRow = {
   declared_commands: string[];
   command_requires_args: string[];
   declared_events: string[];
+  declared_channels: string[];
   capabilities: string[];
   callable_tools: string[];
   callable_commands: string[];
@@ -76,7 +81,8 @@ function normalizeReport(value: unknown): ExtensionReport | null {
     const declaredCommands = names(row.declared_commands, NAME);
     const callableCommands = names(row.callable_commands, NAME);
     const requiresArgs = names(row.command_requires_args, NAME);
-    if (!declaredTools || !callableTools || !declaredCommands || !callableCommands || !requiresArgs ||
+    const channels = names(row.declared_channels ?? [], CHANNEL);
+    if (!channels || !declaredTools || !callableTools || !declaredCommands || !callableCommands || !requiresArgs ||
         declaredTools.some((tool) => !tool.startsWith(`${row.id}.`)) ||
         callableTools.some((tool) => !tool.startsWith(`${row.id}.`)) ||
         !subset(callableTools, declaredTools) || !subset(callableCommands, declaredCommands) ||
@@ -92,7 +98,7 @@ function normalizeReport(value: unknown): ExtensionReport | null {
       signature_verified: row.signature_verified, approval_verified: row.approval_verified,
       quarantine_state: 'not_inspected', execution_available: row.execution_available,
       declared_tools: declaredTools, declared_commands: declaredCommands,
-      command_requires_args: requiresArgs, declared_events: row.declared_events as string[],
+      command_requires_args: requiresArgs, declared_events: row.declared_events as string[], declared_channels: channels,
       capabilities: row.capabilities as string[], callable_tools: callableTools,
       callable_commands: callableCommands,
     });
@@ -160,6 +166,7 @@ function ExtensionCard({ row }: { row: ExtensionRow }) {
       <Values label="Currently callable commands" items={row.callable_commands}
         requiresArgs={row.command_requires_args} emptyLabel="none currently callable" />
       <Values label="Declared events" items={row.declared_events} />
+      {row.declared_channels.length > 0 && <Values label="Messengers (turned on under Channels)" items={row.declared_channels} />}
     </div>
   </section>;
 }

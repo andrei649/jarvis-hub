@@ -523,7 +523,10 @@ def test_a_signed_package_with_an_adopted_id_keeps_winning(package_id, aliases, 
 def test_choosing_an_adopted_provider_needs_both_acknowledgements():
     from agents.core.llm import selection_guards as sg
 
-    choice = sg.Choice("llm.compatible_model", "deepseek", "deepseek-v4-pro")
+    # A model the hub's model list has a price for (H369) needs no question about its price.
+    assert [f.needs for f in sg.evaluate([sg.Choice("llm.compatible_model", "deepseek", "deepseek-v4-pro")])] == [
+        sg.ACKNOWLEDGE_TRAINING]
+    choice = sg.Choice("llm.compatible_model", "deepseek", "deepseek-new-1")
     with pytest.raises(sg.SelectionRefused) as refused:
         sg.enforce([choice])
     assert set(refused.value.missing) == {sg.ACKNOWLEDGE_TRAINING, sg.CONFIRM_EXPENSIVE}

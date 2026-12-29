@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import importlib.util
 import json
 import logging
 import re
@@ -28,6 +29,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from agents.core import browser_scripts, outbound, wsl_paths
+from agents.core.browser_dialogs import DialogOpened, DialogRefused, DialogWatch
+from agents.core.browser_preview import MAX_TEXT
 from agents.core.browser_profile import create_owned_profile, remove_owned_profile
 from agents.core.browser_transport import (
     ALLOWED_SCHEMES,
@@ -35,7 +39,9 @@ from agents.core.browser_transport import (
     PinnedResolver,
     is_private_host_literal,
 )
-from agents.core.env_config import env_str
+from agents.core.env_config import env_str, process_env
+from agents.core.environments import scrub_child_env
+from agents.core.security import program_door
 
 logger = logging.getLogger("jarvis.browser.playwright")
 
@@ -46,7 +52,40 @@ MAX_CONSOLE_TEXT = 512
 SUPPORTED_BROWSERS = frozenset({"chromium", "firefox", "webkit"})
 PROFILE_PREFIX = "nerva-browser-"
 MAX_SNAPSHOT_ELEMENTS = 500
+# A form field's text is its value, which inner_text() never returns (a textarea's is the one
+# it was loaded with). Null for everything else, and for a value the page itself does not show.
+_SHOWN_VALUE = """(e) => {
+  const field = e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement &&
+    ['text', 'search', 'url', 'tel', 'email', 'number', 'date', 'time', 'datetime-local',
+     'month', 'week'].includes(e.type));
+  if (!field || !e.checkVisibility({visibilityProperty: true, opacityProperty: true})) return null;
+  return (getComputedStyle(e).webkitTextSecurity || 'none') === 'none' ? e.value : null;
+}"""
+# The words a person sees on the page, with one character more than is kept, so that a cut is known.
+_SHOWN_TEXT = f"() => (document.body ? document.body.innerText : '').slice(0, {MAX_TEXT + 1})"
 _BLOCK_LOG_SIZE = 50
+# A click or a page load that a dialog holds up must outlive the wait for the owner's answer.
+# Without a dialog the driver's own timeout ends it.
+_HELD_TIMEOUT_MS = 600_000
+
+RECORDING_FPS = 10
+RECORDING_SIZE = {'width': 800, 'height': 450}
+RECORDING_POLL_SECONDS = 0.5
+RECORDING_STOP_SECONDS = 15.0
+
+
+def playwright_installed() -> bool:
+    """Whether the optional Python package is there; it is not loaded."""
+    return importlib.util.find_spec("playwright") is not None
+
+
+#: Where a browser with a window finds the screen of this Linux.
+_SCREEN = frozenset({'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS'})
+
+
+def _with_fonts(configuration: str) -> dict[str, str]:
+    """The browser's environment under WSL, with the fonts of Windows (H217). It holds no key of the hub."""
+    return {**scrub_child_env(process_env, passthrough=_SCREEN.__contains__), 'FONTCONFIG_FILE': configuration}
 
 
 class PlaywrightDriverError(RuntimeError):
@@ -69,6 +108,10 @@ class PlaywrightOutputTooLarge(PlaywrightDriverError):
     """A browser observation exceeded its configured output budget."""
 
 
+class PlaywrightRecordingFailed(PlaywrightDriverError):
+    """The page's video could not be started, or could not be saved."""
+
+
 class PlaywrightEgressBlocked(PlaywrightDriverError):
     """The bound transport or the request layer refused a URL; ``reason`` is named."""
 
@@ -76,6 +119,49 @@ class PlaywrightEgressBlocked(PlaywrightDriverError):
         self.reason = str(reason)
         self.detail = str(detail or "")
         super().__init__(self.reason if not self.detail else f"{self.reason}: {self.detail}")
+
+
+class PlaywrightStepStopped(PlaywrightDriverError):
+    """A step the page did not let through; ``reason`` is a name the owner is told."""
+
+    def __init__(self, reason: str, error: str = "") -> None:
+        self.reason, self.error = str(reason), str(error or "")
+        super().__init__(self.reason)
+
+
+class _Recording:
+    """One running recorder. It is stopped once, by its size watcher or by the end of the run."""
+
+    def __init__(self, screencast, scratch: Path, stop_bytes: int) -> None:
+        self.screencast, self.scratch, self.stop_bytes = screencast, scratch, stop_bytes
+        self.watcher: asyncio.Task | None = None
+        self.stopping: asyncio.Task | None = None
+
+    async def watch(self) -> None:
+        while True:
+            await asyncio.sleep(RECORDING_POLL_SECONDS)
+            try:
+                size = self.scratch.stat().st_size
+            except OSError:
+                continue                        # not written yet
+            if size >= self.stop_bytes:
+                await self.stop()
+                return
+
+    async def stop(self) -> bool:
+        """Whether the recorder ended and its file was saved. Cancelling a caller does not
+        cancel the save that is under way."""
+        if self.stopping is None:
+            self.stopping = asyncio.create_task(self._stop())
+        return await asyncio.shield(self.stopping)
+
+    async def _stop(self) -> bool:
+        try:
+            await asyncio.wait_for(self.screencast.stop(), RECORDING_STOP_SECONDS)
+            return True
+        except Exception as exc:
+            logger.warning('browser recorder did not save its file (%s)', type(exc).__name__)
+            return False
 
 
 class PlaywrightBrowserDriver:
@@ -136,6 +222,7 @@ class PlaywrightBrowserDriver:
         self._ownership_observer = None
         self._transport: PinnedResolver | None = None
         self._launched_hosts: frozenset[str] = frozenset()
+        self._door_ticket = ''
         self._profile_dir: Path | None = None
         self._profile_identity: dict | None = None
         self.blocked_requests: deque[dict] = deque(maxlen=_BLOCK_LOG_SIZE)
@@ -152,6 +239,15 @@ class PlaywrightBrowserDriver:
         self._console_truncated = 0
         self._console_epoch = 0
         self._console_page = None
+        self._recording = None
+        #: The page's native dialogs, and the last step that one of them or a script stopped (H306).
+        self.dialogs = DialogWatch()
+        self.stopped: PlaywrightStepStopped | None = None
+        self._devtools = None
+        #: How many pages the main frame has gone to.
+        self._pages_seen = 0
+        #: The browser or its page ended without being asked to.
+        self.lost = False
 
     def _clear_console(self) -> None:
         self._console_records.clear()
@@ -214,6 +310,7 @@ class PlaywrightBrowserDriver:
         # Console locations cannot identify an execution frame. Any frame
         # navigation discards unknown-origin records; main navigation clears all.
         if self._page is None or frame is self._page.main_frame:
+            self._pages_seen += 1
             self._clear_console()
             return
         self._console_epoch += 1
@@ -221,6 +318,9 @@ class PlaywrightBrowserDriver:
                                       if record['_frame_id'] not in {None, id(frame)})
         self._console_bytes = sum(len(json.dumps(item, ensure_ascii=False).encode('utf-8'))
                                   for item in self._console_records)
+
+    def _on_lost(self, _page) -> None:
+        self.lost = True
 
     async def console(self) -> dict:
         await self._ensure_started()
@@ -451,19 +551,27 @@ class PlaywrightBrowserDriver:
                     self._owned_child = child
                 browser_type = getattr(self._playwright, self.browser_name)
                 launch_args: list[str] = []
+                proxy: dict[str, Any] = {}
                 if self._transport is not None:
-                    launch_args = list(self._transport.launch_args(self.browser_name))
+                    if outbound.policy().declared:      # H281: through the hub's door, for the hosts of this run only
+                        way = await asyncio.to_thread(program_door.browser_way, self._transport.snapshot()['pins'])
+                        if way is not None:
+                            proxy['proxy'], self._door_ticket = way
+                    launch_args = list(self._transport.launch_args(self.browser_name, **({'door': True} if proxy else {})))
                     self._launched_hosts = frozenset(self._transport.pinned_hosts())
                 # A fresh, dedicated profile per run: cookies, storage, and history
                 # never touch (or leak from) the owner's own browser profile.
                 self._profile_dir, self._profile_identity = create_owned_profile()
                 if self._ownership_observer is not None:
                     await self._ownership_observer('profile', self._profile_dir, self._owned_child)
+                fonts = await asyncio.to_thread(wsl_paths.windows_fonts, self._profile_dir)
                 self._context = await browser_type.launch_persistent_context(
                     str(self._profile_dir),
+                    **({'env': _with_fonts(fonts)} if fonts else {}),
                     headless=self.headless,
-                    args=[*launch_args, '--no-proxy-server', '--disable-background-networking',
+                    args=[*launch_args, *([] if proxy else ['--no-proxy-server']), '--disable-background-networking',
                           '--disable-features=WebRTC'],
+                    **proxy,
                     **({'channel': self.channel} if self.channel else {}),
                     **({'executable_path': self.executable_path}
                        if self.executable_path else {}),
@@ -499,6 +607,9 @@ class PlaywrightBrowserDriver:
                     self._page.on('pageerror', self._on_page_error)
                     self._page.on('framenavigated', self._on_console_navigation)
                     self._page.on('framedetached', self._on_console_navigation)
+                    self._page.on('dialog', self.dialogs.on_dialog)
+                    self._page.on('crash', self._on_lost)
+                    self._page.on('close', self._on_lost)
                 elif self._factory is None:
                     raise PlaywrightUnavailable('browser console event boundary unavailable')
                 return self._page
@@ -581,19 +692,58 @@ class PlaywrightBrowserDriver:
         async with self._start_lock:
             await self._close_resources()
 
+    async def start_recording(self, target: Path, *, stop_bytes: int) -> None:
+        """Film the run's one page with Playwright's own recorder; *target* is written on stop.
+
+        Playwright gives the recorder no size limit, so the scratch file it grows is watched
+        and the recorder is stopped, not the run, once that file reaches *stop_bytes*."""
+        page = await self._ensure_started()
+        self._assert_execution_current()
+        screencast = getattr(page, 'screencast', None)
+        try:
+            await screencast.start(path=target, fps=RECORDING_FPS, size=RECORDING_SIZE)
+            scratch = Path(screencast._impl_obj._artifact._initializer['absolutePath'])
+        except Exception as exc:
+            # Named by type only: the text can hold paths.
+            logger.warning('browser recorder did not start (%s)', type(exc).__name__)
+            raise PlaywrightRecordingFailed('browser recorder did not start') from None
+        self._recording = _Recording(screencast, scratch, int(stop_bytes))
+        self._recording.watcher = asyncio.create_task(self._recording.watch())
+
+    async def finish_recording(self) -> bool:
+        """Stop the recorder and save its file; True when the size limit had stopped it before."""
+        recording, self._recording = self._recording, None
+        if recording is None:
+            raise PlaywrightRecordingFailed('no recording is running')
+        early = recording.stopping is not None
+        recording.watcher.cancel()
+        if not await recording.stop():
+            raise PlaywrightRecordingFailed('browser recording could not be saved')
+        return early
+
     async def _close_resources(self) -> None:
+        if self._recording is not None:         # nobody asked for the file: closing the page ends it
+            self._recording.watcher.cancel()
+            self._recording = None
         if self._console_page is not None:
             remove = getattr(self._console_page, 'remove_listener', None)
             if callable(remove):
                 for event, handler in (('console', self._on_console),
                                        ('pageerror', self._on_page_error),
                                        ('framenavigated', self._on_console_navigation),
-                                       ('framedetached', self._on_console_navigation)):
+                                       ('framedetached', self._on_console_navigation),
+                                       ('dialog', self.dialogs.on_dialog),
+                                       ('crash', self._on_lost), ('close', self._on_lost)):
                     with contextlib.suppress(Exception):
                         remove(event, handler)
             self._console_page = None
         self._clear_console()
+        self.dialogs.forget()
+        self._devtools = None
         self._page = None
+        if self._door_ticket:
+            program_door.DOOR.forget(self._door_ticket)
+            self._door_ticket = ''
         failures = []
         for attr, method_name in (('_context', 'close'), ('_browser', 'close'),
                                   ('_playwright', 'stop')):
@@ -639,6 +789,61 @@ class PlaywrightBrowserDriver:
             raise PlaywrightDriverError('browser_cleanup_unverified:' + ','.join(failures))
         self._launched_hosts = frozenset()
 
+    # ── calls a dialog of the page can stop ──────────────────────────────────
+
+    def _stop(self, reason: str, error: str = "") -> PlaywrightStepStopped:
+        self.stopped = PlaywrightStepStopped(reason, error)
+        return self.stopped
+
+    async def reading(self, call):
+        """A call that only looks: a dialog that opens meanwhile ends the step."""
+        try:
+            return await self.dialogs.until_dialog(call)
+        except DialogOpened:
+            raise self._stop('browser_dialog_open') from None
+
+    async def _act(self, call) -> dict:
+        """A call that acts. A dialog it opens is part of what happened, so the step is not taken back."""
+        try:
+            await self.dialogs.until_dialog(call, keep=True, limit=self.timeout_ms / 1000)
+        except DialogOpened as exc:
+            if not exc.started:
+                raise self._stop('browser_dialog_open') from None
+            return {'waits_for_dialog': True}
+        return {}
+
+    def _patience(self) -> dict:
+        return {'timeout': _HELD_TIMEOUT_MS} if self.dialogs.hold else {}
+
+    async def dialog(self, *, kind: str, message: str, answer: str, text: str | None = None) -> dict:
+        """Answer the open dialog when it says exactly what was approved."""
+        step = {'kind': kind, 'message': message, 'answer': answer, **({} if text is None else {'text': text})}
+        self._require_approved_mutation('dialog', step)
+        page = await self._ensure_started()
+        self._assert_execution_current()
+        before = str(page.url)
+        try:
+            ended = await self.dialogs.answer(step)
+        except DialogRefused as exc:
+            raise self._stop(str(exc)) from None
+        self._assert_execution_current()
+        if str(page.url) != before:         # it let the page go somewhere else
+            await self._require_landing(page)
+        return {'answered': answer, 'kind': kind, 'url': self._bounded_text(str(page.url), 2_048),
+                **({'stopped_step': ended} if ended else {})}
+
+    async def _require_landing(self, page) -> str:
+        """The address the page ended on, when it may be shown; otherwise the page is emptied."""
+        final_url = str(page.url)
+        allowed, reason = await asyncio.to_thread(self._egress_verdict, final_url)
+        self._assert_execution_current()
+        if not allowed:
+            self._record_block(final_url, reason)
+            with contextlib.suppress(Exception):
+                await page.goto("about:blank")
+            raise PlaywrightEgressBlocked("final_url_rejected", reason)
+        return final_url
+
     async def navigate(self, *, url: str, wait_until: str = "domcontentloaded") -> dict:
         self._assert_execution_current()
         if not self.host_enabled:
@@ -674,23 +879,28 @@ class PlaywrightBrowserDriver:
             await self.close()
         page = await self._ensure_started()
         self._assert_execution_current()
-        response = await page.goto(url, wait_until=wait_until)
+        response = None
+
+        async def load():
+            nonlocal response
+            response = await page.goto(url, wait_until=wait_until, **self._patience())
+
+        waits = await self._act(load())
         self._assert_execution_current()
-        final_url = str(page.url)
-        allowed, reason = await asyncio.to_thread(self._egress_verdict, final_url)
-        self._assert_execution_current()
-        if not allowed:
-            self._record_block(final_url, reason)
-            with contextlib.suppress(Exception):
-                await page.goto("about:blank")
-            raise PlaywrightEgressBlocked("final_url_rejected", reason)
-        title = await page.title()
+        if waits and str(page.url) in ("", "about:blank"):      # nothing of the new page is there yet
+            return {"url": "", "title": "", "status": None, "pinned_ip": target.ip, **waits}
+        final_url = await self._require_landing(page)
+        try:
+            title = "" if waits else await self.reading(page.title())
+        except PlaywrightStepStopped:       # opened right after the page did: the page is there
+            title, self.stopped = "", None
         self._assert_execution_current()
         return {
             "url": self._bounded_text(final_url, 2_048),
             "title": self._bounded_text(str(title), 512),
             "status": getattr(response, "status", None),
             "pinned_ip": target.ip,
+            **waits,
         }
 
     async def observe_snapshot(
@@ -709,9 +919,9 @@ class PlaywrightBrowserDriver:
         self._assert_execution_current()
         locator = page.locator(selector)
         try:
-            raw = await locator.aria_snapshot(boxes=True)
+            raw = await self.reading(locator.aria_snapshot(boxes=True))
         except TypeError:
-            raw = await locator.aria_snapshot()
+            raw = await self.reading(locator.aria_snapshot())
         self._assert_execution_current()
         text = str(raw or "")
         truncated = len(text) > limit
@@ -728,8 +938,12 @@ class PlaywrightBrowserDriver:
     async def extract(self, *, selector: str = "body") -> dict:
         page = await self._ensure_started()
         self._assert_execution_current()
-        text = str(await page.locator(selector).first.inner_text())
+        locator = page.locator(selector).first
+        text = await self.reading(locator.evaluate(_SHOWN_VALUE))
         self._assert_execution_current()
+        if not isinstance(text, str):
+            text = str(await self.reading(locator.inner_text()))
+            self._assert_execution_current()
         return {
             "text": text[:self.max_extract_chars],
             "truncated": len(text) > self.max_extract_chars,
@@ -738,7 +952,9 @@ class PlaywrightBrowserDriver:
 
     async def screenshot(self, *, full_page: bool = True) -> dict:
         page = await self._ensure_started()
-        image = bytes(await page.screenshot(full_page=bool(full_page), type="png"))
+        self._assert_execution_current()
+        image = bytes(await self.reading(page.screenshot(full_page=bool(full_page), type="png")))
+        self._assert_execution_current()
         if len(image) > self.max_screenshot_bytes:
             raise PlaywrightOutputTooLarge("screenshot exceeds configured byte budget")
         return {
@@ -747,6 +963,25 @@ class PlaywrightBrowserDriver:
             "bytes": len(image),
             "url": self._bounded_text(str(page.url), 2_048),
         }
+
+    async def look(self) -> dict:
+        """What the page shows now, for the owner (browser_preview.py): a picture of its visible part, its words,
+        title and address. It moves nothing, and like every step it holds only while the plan is approved."""
+        page = self._page
+        if page is None:
+            raise PlaywrightUnavailable("no page is open")
+        self._assert_execution_current()
+        seen = self.dialogs.until_dialog        # not ``reading``: a dialog that opens meanwhile stops no step
+        picture = bytes(await seen(page.screenshot(full_page=False, type="jpeg", quality=80)))
+        title = text = ""
+        # A page can put something of its own in the way of its words, but not of its picture.
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(1.5):
+                title = await seen(page.title())
+                text = await seen(page.evaluate(_SHOWN_TEXT))
+        self._assert_execution_current()
+        return {"picture": picture, "title": str(title), "text": text if isinstance(text, str) else "",
+                "url": str(page.url)}
 
     async def wait(self, *, selector: str | None = None, timeout_ms: int = 1_000) -> dict:
         timeout_ms = int(timeout_ms)
@@ -759,12 +994,22 @@ class PlaywrightBrowserDriver:
             # which would bypass max_wait_ms and hang a governed run — fall back
             # to the driver default so a bounded timeout always applies.
             effective = timeout_ms or self.timeout_ms
-            await page.locator(selector).first.wait_for(timeout=effective)
+            if not await self._waited(page.locator(selector).first.wait_for(timeout=effective)):
+                return {"waited": "dialog"}
             self._assert_execution_current()
             return {"waited": "selector", "selector": selector, "timeout_ms": effective}
-        await page.wait_for_timeout(timeout_ms)
+        if not await self._waited(page.wait_for_timeout(timeout_ms)):
+            return {"waited": "dialog"}
         self._assert_execution_current()
         return {"waited": "timer", "timeout_ms": timeout_ms}
+
+    async def _waited(self, call) -> bool:
+        """False when a dialog opened first: the page stands still, so there is nothing left to wait for."""
+        try:
+            await self.dialogs.until_dialog(call)
+        except DialogOpened:
+            return False
+        return True
 
     async def click(self, *, selector: str | None = None, ref: str | None = None) -> dict:
         args = {'ref': ref} if ref is not None and selector is None else {'selector': selector}
@@ -772,14 +1017,12 @@ class PlaywrightBrowserDriver:
         page = await self._ensure_started()
         self._assert_execution_current()
         if ref is not None and selector is None and self._ref_resolver is not None:
-            handle = await self._ref_resolver(ref, 'click')
+            handle = await self.reading(self._ref_resolver(ref, 'click'))
             self._assert_execution_current()
-            await handle.click()
-            return {'clicked': ref}
+            return {'clicked': ref, **await self._act(handle.click(**self._patience()))}
         if selector is None or ref is not None:
             raise PlaywrightHostDisabled('approved browser step required')
-        await page.locator(selector).first.click()
-        return {"clicked": selector}
+        return {"clicked": selector, **await self._act(page.locator(selector).first.click(**self._patience()))}
 
     async def type(self, *, selector: str | None = None, ref: str | None = None,
                    text: str, clear: bool = True) -> dict:
@@ -790,17 +1033,14 @@ class PlaywrightBrowserDriver:
         page = await self._ensure_started()
         self._assert_execution_current()
         if ref is not None and selector is None and self._ref_resolver is not None:
-            locator = await self._ref_resolver(ref, 'type')
+            locator = await self.reading(self._ref_resolver(ref, 'type'))
         elif selector is not None and ref is None:
             locator = page.locator(selector).first
         else:
             raise PlaywrightHostDisabled('approved browser step required')
         self._assert_execution_current()
-        if clear:
-            await locator.fill(text)
-        else:
-            await locator.type(text)
-        return {"typed": ref or selector}
+        write = locator.fill if clear else locator.type
+        return {"typed": ref or selector, **await self._act(write(text, **self._patience()))}
 
     async def submit(self, *, selector: str | None = None, ref: str | None = None) -> dict:
         args = {'ref': ref} if ref is not None and selector is None else {'selector': selector}
@@ -808,53 +1048,87 @@ class PlaywrightBrowserDriver:
         page = await self._ensure_started()
         self._assert_execution_current()
         if ref is not None and selector is None and self._ref_resolver is not None:
-            locator = await self._ref_resolver(ref, 'submit')
+            locator = await self.reading(self._ref_resolver(ref, 'submit'))
         elif selector is not None and ref is None:
             locator = page.locator(selector).first
         else:
             raise PlaywrightHostDisabled('approved browser step required')
         self._assert_execution_current()
-        await locator.press("Enter")
-        return {"submitted": ref or selector}
+        return {"submitted": ref or selector, **await self._act(locator.press("Enter", **self._patience()))}
 
     async def scroll(self, *, ref: str, direction: str, pixels: int) -> dict:
         args = {'ref': ref, 'direction': direction, 'pixels': pixels}
         self._require_approved_mutation('scroll', args)
         if self._ref_resolver is None:
             raise PlaywrightHostDisabled('approved browser step required')
-        handle = await self._ref_resolver(ref, 'scroll')
+        handle = await self.reading(self._ref_resolver(ref, 'scroll'))
         self._assert_execution_current()
-        await handle.evaluate('(e, d) => e.scrollBy(0, d)', pixels if direction == 'down' else -pixels)
+        waits = await self._act(
+            handle.evaluate('(e, d) => e.scrollBy(0, d)', pixels if direction == 'down' else -pixels))
         self._assert_execution_current()
-        return {'scrolled': ref, 'pixels': pixels, 'direction': direction}
+        return {'scrolled': ref, 'pixels': pixels, 'direction': direction, **waits}
 
     async def press(self, *, ref: str, key: str) -> dict:
         self._require_approved_mutation('press', {'ref': ref, 'key': key})
         if self._ref_resolver is None:
             raise PlaywrightHostDisabled('approved browser step required')
-        handle = await self._ref_resolver(ref, 'press')
+        handle = await self.reading(self._ref_resolver(ref, 'press'))
         self._assert_execution_current()
-        await handle.press(key)
+        waits = await self._act(handle.press(key, **self._patience()))
         self._assert_execution_current()
-        return {'pressed': ref, 'key': key}
+        return {'pressed': ref, 'key': key, **waits}
 
     async def back(self) -> dict:
         self._require_approved_mutation('back', {})
         page = await self._ensure_started()
         self._assert_execution_current()
-        response = await page.go_back(wait_until='domcontentloaded', timeout=self.timeout_ms)
+        response = None
+
+        async def leave():
+            nonlocal response
+            response = await page.go_back(wait_until='domcontentloaded',
+                                          **{'timeout': self.timeout_ms, **self._patience()})
+
+        waits = await self._act(leave())
         self._assert_execution_current()
         allowed, reason = await asyncio.to_thread(self._egress_verdict, page.url)
         if not allowed:
             raise PlaywrightEgressBlocked(reason)
-        return {'url': self._bounded_text(page.url, 2048), 'status': getattr(response, 'status', None)}
+        return {'url': self._bounded_text(page.url, 2048), 'status': getattr(response, 'status', None), **waits}
 
     async def execute_js(self, *, script: str, arg: Any = None) -> dict:
-        self._require_approved_mutation('execute_js', {'script': script, 'arg': arg})
+        """The approved script, which may change the page. No plan has a step with ``arg``."""
+        if arg is not None:
+            raise PlaywrightHostDisabled('approved browser step required')
+        self._require_approved_mutation('execute_js', {'script': script})
+        return await self._run_script(script, may_change=True)
+
+    async def read_js(self, *, script: str) -> dict:
+        """An expression that the browser ends the moment it would change anything."""
+        return await self._run_script(script, may_change=False)
+
+    async def _run_script(self, script: str, *, may_change: bool) -> dict:
         page = await self._ensure_started()
-        value = await page.evaluate(script, arg)
-        self._assert_result_budget(value)
-        return {"value": value}
+        self._assert_execution_current()
+        if self._devtools is None:
+            self._devtools = await self._context.new_cdp_session(page)
+        seen = self._pages_seen
+        try:
+            result = await browser_scripts.run_script(self._devtools, self.dialogs, script, may_change=may_change)
+        except browser_scripts.ScriptRefused as exc:
+            raise self._stop(exc.reason, exc.error) from None
+        except DialogOpened as exc:
+            if not (may_change and exc.started):
+                raise self._stop('browser_dialog_open') from None
+            result = {'waits_for_dialog': True}     # what it returns after the answer is not kept
+        self._assert_execution_current()
+        if result.get('left_page'):
+            with contextlib.suppress(TimeoutError):         # the script ends a moment before the next page is named
+                async with asyncio.timeout(3):
+                    while self._pages_seen == seen:
+                        await asyncio.sleep(0.02)
+            await self._require_landing(page)
+        return {**result, 'url': self._bounded_text(str(page.url), 2_048)}
 
     async def upload(self, *, selector: str, paths: list[str] | str) -> dict:
         self._require_approved_mutation('upload', {'selector': selector, 'paths': paths})

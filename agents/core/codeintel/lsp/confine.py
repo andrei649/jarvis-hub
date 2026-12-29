@@ -20,10 +20,12 @@ runner does not fit it. This module builds the same posture for it:
   file size, open files, no core dumps; its own session so the whole group dies on
   stop. Idle servers are killed by the manager.
 
-When ``bwrap`` is missing or cannot create namespaces, no server starts
+On macOS the same allowlist is a Seatbelt profile (:mod:`.confine_macos`), on Windows an
+AppContainer in a job (:mod:`.confine_windows`). Each is tried before it counts: when the
+platform's sandbox is missing or does not hold a program, no server starts
 (``sandbox_unavailable``): ``JARVIS_LSP_REQUIRE_SANDBOX`` defaults on. An owner who sets
 it to ``0`` gets servers with the environment and the limits only, and
-:func:`isolation` says so (``rlimits``).
+:func:`isolation` says so (``rlimits``, ``none`` on Windows).
 """
 
 from __future__ import annotations
@@ -38,6 +40,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from agents.core.env_config import env_flag, env_int, env_str
+
+from . import confine_macos, confine_windows
 
 logger = logging.getLogger("jarvis.codeintel.lsp")
 
@@ -75,10 +79,18 @@ def _bwrap() -> str | None:
     return path if probe.returncode == 0 else None
 
 
+#: What :func:`isolation` answers where a server has no network and sees only its own files.
+SANDBOXES = frozenset({"bwrap", "seatbelt", "appcontainer"})
+
+
 def isolation() -> str:
-    """``bwrap`` (namespaces + limits), ``rlimits`` (limits only) or ``none`` (Windows)."""
+    """The sandbox in force (one of :data:`SANDBOXES`), or ``rlimits`` (limits only) or ``none``."""
     if _bwrap():
         return "bwrap"
+    if confine_macos.available():
+        return "seatbelt"
+    if confine_windows.available():
+        return "appcontainer"
     return "rlimits" if os.name == "posix" else "none"
 
 
@@ -270,24 +282,69 @@ def require_sandbox() -> bool:
     return env_flag(REQUIRE_SANDBOX_ENV, True)
 
 
+def installer_refusal() -> str | None:
+    """Why a program that installs a server (pip, go) could not run here, before anybody is asked."""
+    kind = isolation()
+    if kind in ("bwrap", "seatbelt") or not require_sandbox():
+        return None
+    return "no_sandboxed_installer" if kind == "appcontainer" else "sandbox_unavailable"
+
+
+def allow_workspace(root: Path, tools: Path) -> None:
+    """The owner trusts *root*: on Windows its files must name the container that may read them."""
+    if isolation() == "appcontainer":
+        try:
+            confine_windows.allow_workspace(root, tools)
+        except (confine_windows.NotBoxable, OSError) as exc:
+            raise ConfinementRefused(getattr(exc, "reason", "workspace_permission_refused")) from exc
+
+
+def forget_workspace(root: Path, tools: Path) -> None:
+    if isolation() == "appcontainer":
+        try:
+            confine_windows.forget_workspace(root, tools)
+        except OSError:
+            logger.warning("the language servers' permission on a workspace could not be taken back", exc_info=True)
+
+
 def wrap(argv: list[str], *, root: Path, state_dir: Path, read_only: tuple[Path, ...] = (),
-         network: bool = False) -> tuple[list[str], str]:
+         network: bool = False, tools: Path | None = None) -> tuple[list[str], str]:
     """The argv that starts *argv* confined, and the isolation it got.
 
     The sandbox is an allowlist: a fresh ``/proc``, ``/dev`` and ``/tmp``; the system
     directories and a few ``/etc`` entries read-only; the server's runtime
     (:func:`runtime_dirs`) and *read_only* read-only; *root* read-only (read-write for an
     install, whose root is its own target); *state_dir* read-write. Nothing else of the
-    host exists inside, so the home and the data root are absent rather than covered."""
-    bwrap = _bwrap()
-    if not bwrap:
+    host exists inside, so the home and the data root are absent rather than covered. *tools* is
+    Nerva's tools directory (Windows: where the permissions given to a container are noted)."""
+    kind = isolation()
+    if kind not in SANDBOXES:
         if require_sandbox():
             raise ConfinementRefused("sandbox_unavailable")
-        return list(argv), isolation()
+        return list(argv), kind
     hidden = _hidden_roots()
     root_path = root.resolve()
     if _contains_hidden(root_path, hidden):
         raise ConfinementRefused("workspace_contains_private_dir")
+    if kind == "appcontainer":
+        try:
+            if network or tools is None:
+                raise confine_windows.NotBoxable("no_sandboxed_installer")
+            return confine_windows.command(argv, root=root_path, state_dir=state_dir.resolve(), tools=tools.resolve(),
+                                           memory=memory_mb() * 1024 * 1024), kind
+        except (confine_windows.NotBoxable, OSError) as exc:
+            if require_sandbox():
+                raise ConfinementRefused(getattr(exc, "reason", "sandbox_unavailable")) from exc
+            return list(argv), "none"
+    if kind == "seatbelt":
+        run = [Path(directory).resolve() for directory in (*runtime_dirs(argv[0]), *read_only)]
+        run = [directory for directory in run if directory.exists() and not _contains_hidden(directory, hidden)]
+        # The program is started by the path it was found under, also when a link leads to it.
+        seen = [*run, *(spelled for _, spelled in interpreter_aliases(argv[0]))]
+        places = [state_dir.resolve(), *([root_path] if network else [])]
+        return confine_macos.command(argv, read=[*seen, root_path], write=places, run=[*seen, *(places if network else ())],
+                                     network=network), kind
+    bwrap = _bwrap() or "bwrap"
     cmd = [bwrap, "--die-with-parent", "--new-session", "--unshare-all"]
     if network:
         cmd.append("--share-net")
@@ -344,5 +401,5 @@ def preexec(memory: int | None = None) -> Callable[[], None] | None:
     return apply
 
 
-__all__ = ["ConfinementRefused", "child_env", "isolation", "memory_mb", "preexec", "require_sandbox", "runtime_dirs",
+__all__ = ["ConfinementRefused", "SANDBOXES", "allow_workspace", "child_env", "forget_workspace", "installer_refusal", "isolation", "memory_mb", "preexec", "require_sandbox", "runtime_dirs",
            "wrap"]

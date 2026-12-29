@@ -20,10 +20,12 @@
    underneath. Overlap is exactly how an overflow disappears from a `scrollWidth` check, so a fit
    assertion alone goes green *because* of the regression; the overlap checks have the teeth.
 
-   Scope, deliberately. Every width here is >= 760px, where the masthead docks its areas; below
-   that they move into the drawer (frame/AreaDrawer, which has its own tests). The sub-760px phone
-   surface is a separate, still-open owner call (BACKLOG.md, "The phone surface"). */
-import { test, expect } from '@playwright/test';
+   Scope, deliberately. Every width in WIDTHS is >= 760px, where the masthead docks its areas; below
+   that they move into the drawer (frame/AreaDrawer, which has its own tests). How the sub-760px
+   phone surface should look is a separate, still-open owner call (BACKLOG.md, "The phone surface");
+   at 320 and 390px the test below asserts only that nothing sits on anything else. */
+import { test, expect, type Page } from '@playwright/test';
+import { measureStacking } from './support/overlap';
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -135,6 +137,42 @@ for (const width of WIDTHS) {
 }
 
 for (const width of [320, 390]) {
+  test(`nothing overlaps at ${width}px, in a conversation or in Settings`, { tag: '@smoke:phone' }, async ({ page }) => {
+    await page.route('**/memory', route => route.fulfill({ json: { session: 'layout-phone-session', turns: [
+      { role: 'user', content: 'Which of the four regional totals for last month still has to be checked?' },
+      { role: 'assistant', content: 'Two are left:\n\n- North, where the total differs\n- West, which is not in yet\n\n`totals-by-region.csv` holds the rest.' },
+    ] } }));
+    const clean = async (where: string) => {
+      const m = await page.evaluate(measureStacking);
+      expect(m.compared, `${where} drew almost nothing`).toBeGreaterThan(20);
+      expect(m.overlaps, `${where} at ${width}px: on top of each other`).toEqual([]);
+      expect(m.covered, `${where} at ${width}px: controls under something else`).toEqual([]);
+      expect(m.cut, `${where} at ${width}px: controls past the side of the screen`).toEqual([]);
+      expect(await page.evaluate(() => Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)),
+        `${where} is wider than ${width}px`).toBeLessThanOrEqual(width);
+    };
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/v2', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('[data-turn="reply"] [data-turn-body]').filter({ hasText: 'Two are left' })).toBeAttached({ timeout: 20_000 });
+    // the running head's words change as each reading's first answer lands: let them settle
+    await page.waitForTimeout(800);
+    await clean('Home from the top');
+    await page.locator('[data-composer-send]').first().scrollIntoViewIfNeeded();
+    await clean('Home at the message field');
+    await expect(page.locator('[data-composer-send]').first()).toBeInViewport({ ratio: 1 });
+
+    await page.getByRole('button', { name: 'Open the areas menu' }).click();
+    const drawer = page.getByRole('dialog', { name: 'Areas' });
+    await expect(drawer).toBeVisible();
+    await drawer.locator('a[data-area="settings"]').click();
+    await expect(drawer).toBeHidden();
+    await expect(page.locator('[data-mode="admin"]').getByText('MODELS & BACKENDS')).toBeVisible();
+    await page.waitForTimeout(800);
+    await clean('Settings');
+  });
+}
+
+for (const width of [320, 390]) {
   test(`a saved procedure is reachable in Options at ${width}px`, async ({ page }) => {
     await page.route('**/api/commands?agent=*', route => route.fulfill({ json: {
       ok: true, commands: [], shortcuts: [{ kind: 'skill', tier: 'admin', name: 'check-totals',
@@ -242,3 +280,122 @@ for (const width of [320, 390]) {
     await expect(send).toBeFocused();
   });
 }
+
+/** A conversation with a saved answer, *waiting* messages on the hub, and a question whose reply never ends:
+    before its first word, or (*words*) with a text longer than the conversation is high. */
+async function answerWhileMessagesWait(page: Page, path: string, size: { width: number; height: number }, waiting: number, words = 0) {
+  const session = 'layout-held-session', instance = 'layout-held-instance';
+  await page.route('**/memory', route => route.fulfill({ json: { session, session_instance: instance, turns: [
+    { role: 'user', content: 'Which of the four regional totals for last month still has to be checked?' },
+    { role: 'assistant', content: 'Two are left: North, where the total differs, and West, which is not in yet. '.repeat(12) },
+  ] } }));
+  await page.route(url => url.pathname.endsWith('/presence'), route => route.fulfill({ json: { state: 'present', instance } }));
+  await page.route(url => url.pathname === '/chat/held', route => route.fulfill({ json: { ok: true, session_id: session, session_instance: instance, paused: false,
+    items: Array.from({ length: waiting }, (_, n) => ({ id: `held-${n + 1}`, number: n + 1, agent: 'jarvis', surface: 'web', state: 'held',
+      text: `Then compare region ${n + 1} with the total of the month before.` })) } }));
+  // How full the disk of the test machine is adds a line to the page: not part of this measurement.
+  await page.route(url => url.pathname === '/api/system/pressure', route => route.fulfill({ status: 404, json: {} }));
+  if (words) await page.addInitScript(count => {
+    // page.route cannot answer in parts, so the page's own fetch gives the first words and never the end.
+    const ask = window.fetch;
+    window.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (url.pathname !== '/chat/stream') return ask(input, init);
+      const frames = [{ type: 'start', agent: 'jarvis' }, { type: 'token', text: 'total '.repeat(count) }];
+      const body = new ReadableStream({ start: control => control.enqueue(new TextEncoder().encode(frames.map(f => `data: ${JSON.stringify(f)}\n\n`).join(''))) });
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+    };
+  }, words);
+  else await page.route(url => url.pathname === '/chat/stream', () => { /* never answered */ });
+  await page.setViewportSize(size);
+  await page.goto(path, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('[data-held-message="held"]')).toHaveCount(waiting, { timeout: 20_000 });
+  await page.locator('[data-composer]').fill('Add the four totals up.');
+  await page.locator('[data-composer]').press('Enter');
+  await expect(page.getByRole('button', { name: 'Stop this reply' })).toHaveCount(1);
+  if (words) await expect(page.locator('.n-working')).toContainText(`${words} words`);
+  await page.locator('[data-composer]').fill('And say which region changed most.');
+}
+
+const reachable = (page: Page) => [page.getByRole('button', { name: 'Stop this reply' }), page.locator('[data-composer]'), page.locator('[data-composer-send]')];
+async function expectInReach(page: Page) {
+  // all three on screen at once, before a press can scroll one of them into view
+  for (const control of reachable(page)) await expect(control).toBeInViewport({ ratio: 1, timeout: 5_000 });
+  for (const control of reachable(page)) await control.click({ trial: true, timeout: 5_000 });
+}
+
+for (const size of [{ width: 1280, height: 720 }, { width: 1366, height: 650 }]) {
+  test(`Home at ${size.width}x${size.height} keeps Stop, the text field and Send in reach while two messages wait`, async ({ page }) => {
+    await answerWhileMessagesWait(page, '/v2/', size, 2);
+    await expectInReach(page);
+    const talk = page.locator('[data-register="talk"] .n-talk__body');
+    expect((await talk.boundingBox())!.height, 'the conversation keeps a height').toBeGreaterThanOrEqual(80);
+    // what waits scrolls in its own place, down to the last message, and the three stay where they are
+    await page.locator('[data-held-message="held"]').last().getByRole('button', { name: 'Discard' }).click({ trial: true, timeout: 5_000 });
+    await expectInReach(page);
+    // a message of many lines takes no more than the room there is
+    await page.locator('[data-composer]').fill('One line of a longer message.\n'.repeat(12));
+    await expectInReach(page);
+  });
+}
+
+/** The order in which it happens: the reply runs, then two more questions are held. */
+async function holdTwoWhileItRuns(page: Page, path: string, size: { width: number; height: number }) {
+  await answerWhileMessagesWait(page, path, size, 0);
+  const items: object[] = [];
+  await page.route(url => url.pathname === '/chat/held', route => {
+    if (route.request().method() === 'POST') {
+      items.push({ id: `held-${items.length + 1}`, number: items.length + 1, agent: 'jarvis', surface: 'web', state: 'held', text: route.request().postDataJSON().text });
+    }
+    return route.fulfill({ json: { ok: true, session_id: 'layout-held-session', session_instance: 'layout-held-instance', paused: false, items } });
+  });
+  for (const count of [1, 2]) {
+    await page.locator('[data-composer]').fill(`Then compare region ${count} with the total of the month before.`);
+    await page.getByRole('button', { name: 'Hold', exact: true }).click();
+    await expect(page.locator('[data-held-message="held"]')).toHaveCount(count);
+  }
+}
+
+for (const size of [{ width: 1280, height: 720 }, { width: 1440, height: 900 }, { width: 1920, height: 1080 }]) {
+  test(`Home at ${size.width}x${size.height} keeps Stop in reach when messages start to wait during the reply`, async ({ page }) => {
+    await holdTwoWhileItRuns(page, '/v2/', size);
+    await expectInReach(page);
+  });
+}
+
+test('who scrolled up in the conversation stays there when it gets lower', async ({ page }) => {
+  await answerWhileMessagesWait(page, '/v2/', { width: 1280, height: 720 }, 0);
+  const log = page.locator('[data-transcript]');
+  await log.hover();
+  await page.mouse.wheel(0, -2000);
+  await expect.poll(() => log.evaluate(el => el.scrollTop)).toBe(0);
+  const before = (await log.boundingBox())!.height;
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await expect.poll(async () => (await log.boundingBox())!.height).toBeLessThan(before);
+  await page.waitForTimeout(200);
+  expect(await log.evaluate(el => el.scrollTop)).toBe(0);
+});
+
+test('Stop stays in reach on Home while a long reply runs and ten messages wait', async ({ page }) => {
+  await answerWhileMessagesWait(page, '/v2/', { width: 1280, height: 720 }, 10, 900);
+  await expectInReach(page);
+});
+
+test('Home scrolls in a window too low for the conversation and the message box together', async ({ page }) => {
+  await answerWhileMessagesWait(page, '/v2/', { width: 1280, height: 480 }, 2);
+  for (const control of reachable(page)) {
+    await control.scrollIntoViewIfNeeded();
+    await expect(control).toBeInViewport({ ratio: 1, timeout: 5_000 });
+    await control.click({ trial: true, timeout: 5_000 });
+  }
+});
+
+test('the floating window keeps Stop, the text field and Send in reach while three messages wait', async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as any).__TAURI_INTERNALS__ = (window as any).__TAURI__ = { core: { invoke: async () => null }, invoke: async () => null,
+      event: { listen: async () => () => undefined } };
+  });
+  await answerWhileMessagesWait(page, '/v2/?desktop=floating', { width: 420, height: 620 }, 3, 900);
+  await expect(page.locator('.n-talk--floating')).toBeVisible();
+  await expectInReach(page);
+});

@@ -35,6 +35,10 @@ class ChatLanes:
         """Lanes with a turn running or queued."""
         return len(self._tails)
 
+    def holds(self, key: Hashable) -> bool:
+        """Whether *key*'s lane has a turn: one submitted now waits for it."""
+        return key in self._tails
+
     def usage(self) -> dict:
         """H019 — the slots in use, for ``nerva status``: turns running now against
         ``max_active`` (``cap``), turns waiting (behind their chat's previous turn or for a

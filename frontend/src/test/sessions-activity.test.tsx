@@ -137,3 +137,59 @@ it('keeps activity on archive pages and discards a late activity page after turn
   expect(apiGet.mock.lastCall![0]).toContain('archived=true');
   expect(apiGet.mock.lastCall![0]).not.toContain('activity=true');
 });
+
+it('asks the hub for Telegram chats on every page, keeps the project, and keeps the import source apart', async () => {
+  const saved = [
+    { id: 'desk', title: 'Desk', project_id: 'board_1', delivery_channel: 'unknown', source: 'native', tool_calls: 0 },
+    { id: 'moved', title: 'Moved', project_id: 'board_1', delivery_channel: 'unknown', source: 'hermes', tool_calls: 0 },
+    { id: 'phone', title: 'Phone', project_id: 'board_1', delivery_channel: 'telegram', source: 'native', tool_calls: 0 },
+    { id: 'ride', title: 'Ride', project_id: 'board_1', delivery_channel: 'telegram', source: 'native', tool_calls: 0 },
+  ];
+  apiGet.mockImplementation(async path => {
+    const asked = new URL(path, 'http://test').searchParams;
+    const telegram = asked.get('telegram');
+    const project = asked.get('project_id');
+    const kept = saved.filter(row => !telegram || (row.delivery_channel === 'telegram') === (telegram === 'only'));
+    const at = asked.has('cursor') ? 1 : 0;
+    return { sessions: kept.slice(at, at + 1), next_cursor: at ? null : 'older',
+      ...(project ? { project_id: project } : {}), ...(telegram ? { telegram } : {}) };
+  });
+  render(<SessionsPanel />);
+  await screen.findByText('Desk');
+  expect(screen.queryByTestId('telegram-badge')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Filter sessions by project board_1'));
+  await screen.findByText('Desk');
+
+  choose('Filter sessions by Telegram', 'only');
+  await screen.findByText('Phone');       // two pages away without the filter
+  expect(screen.getByTestId('telegram-badge')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Load older sessions'));
+  await screen.findByText('Ride');
+  expect(ids()).toEqual(['phone', 'ride']);
+  const older = new URL(apiGet.mock.lastCall![0], 'http://test').searchParams;
+  expect([older.get('telegram'), older.get('project_id'), older.get('cursor')]).toEqual(['only', 'board_1', 'older']);
+
+  choose('Filter sessions by Telegram', 'hide');
+  await screen.findByText('Desk');
+  fireEvent.click(screen.getByLabelText('Load older sessions'));
+  await screen.findByText('Moved');
+  expect(ids()).toEqual(['desk', 'moved']);
+  fireEvent.click(screen.getByRole('tab', { name: 'archived' }));
+  await screen.findByText('Desk');
+  const archived = new URL(apiGet.mock.lastCall![0], 'http://test').searchParams;
+  expect([archived.get('archived'), archived.get('telegram'), archived.get('project_id')]).toEqual(['true', 'hide', 'board_1']);
+  fireEvent.click(screen.getByRole('button', { name: 'Reset filters for sessions' }));
+  await screen.findByText('Desk');
+  expect(apiGet.mock.lastCall![0]).not.toMatch(/telegram=|project_id=/);
+});
+
+it('says so instead of listing everything when an older hub does not know the Telegram filter', async () => {
+  apiGet.mockResolvedValue({ sessions: [{ id: 'desk', title: 'Desk' }], next_cursor: null });
+  render(<SessionsPanel />);
+  await screen.findByText('Desk');
+  choose('Filter sessions by Telegram', 'only');
+  await screen.findByText(/This hub cannot filter Telegram chats/);
+  expect(screen.queryByText('Desk')).toBeNull();
+  choose('Filter sessions by Telegram', '');
+  await screen.findByText('Desk');
+});

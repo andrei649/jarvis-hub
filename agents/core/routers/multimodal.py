@@ -5,8 +5,12 @@ Extracted from the `agents/web.py` god-object. Covers the user-guarded surface:
 - `POST /api/vlm/describe`   — send image(s)+prompt to the local VLM
 - `POST /api/screen/reflex`  — screenshot bytes → strict-LOCAL VLM → answer/grounding
 - `POST /api/desktop/preview`— dry-run a desktop step plan
+- `GET /api/desktop/session` + `POST .../takeover` + `.../handback` — who has the desktop
 - `GET  /api/media`          — supported media kinds + wired backends
 - `POST /api/media/generate` — governed media generation
+
+and the owner's view of one picture's task (admin-guarded): its state, `…/cancel`, `…/again` and
+`…/provenance`.
 
 No module-global singleton is owned by these routes. The live orchestrator is
 read at REQUEST time via `get_orch()` (the `/api/media/generate` handler needs
@@ -16,6 +20,7 @@ edge back into `agents.web`.
 """
 
 
+import asyncio
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -23,13 +28,16 @@ from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, SkipValidation
 
+from agents.core import image_control
 from agents.core.app_state import get_orch
 from agents.core.desktop_drivers import driver_for_host
 from agents.core.env_config import env_flag
-from agents.core.image_generation_view import ImageTaskView, project_image_task
+from agents.core.image_generation_view import ImageTaskView
+from agents.core.image_origin import ImageProvenance
+from agents.core.image_source import SMALLER_NOTICE, admit
 from agents.core.media_backends.comfyui import ImageEditRegion
 from agents.core.routers._deps import admin_guard, user_guard
-from agents.core.web_helpers import error_json, nocache_json
+from agents.core.web_helpers import error_json, nocache_json, shown_json
 
 router = APIRouter(tags=["multimodal"])
 
@@ -94,11 +102,14 @@ async def _run_interactive_local_vision(config, invoke, *, resolve_config):
 
 
 def _interactive_vision_failure(exc, *, screen=False):
+    from agents.core.image_source import ImageRefused
     from agents.core.llm.data_handling import DataHandlingRefused
     from agents.core.llm.selection_guards import SelectionRefused
     from agents.core.llm.vision_policy import VisionPolicyUnavailable
 
     flags = {"ok": False, **({"generated": False} if screen else {})}
+    if isinstance(exc, ImageRefused):
+        return JSONResponse({**flags, "error": str(exc), "reason": exc.code}, status_code=422)
     if isinstance(exc, SelectionRefused):
         return JSONResponse({**exc.payload(), **flags}, status_code=409)
     if isinstance(exc, VisionPolicyUnavailable):
@@ -130,17 +141,20 @@ async def vlm_describe(body: VLMDescribeBody):
         return replace(current, model=body.model) if body.model else current
 
     async def generate(backend):
-        # The native encoder still accepts only bytes/data/http images, never file paths.
+        # H520: data: and http(s) images only, never file paths. The backend reads each one (an
+        # address through Nerva's own checked client) before the model server is asked.
         text = await backend.generate_vision_checked(effective.model, body.prompt, images=body.images)
         if not isinstance(text, str) or not text.strip() or text.strip() == "[VLM error]":
             raise ValueError('VLM produced no answer')
-        return text
+        return text, getattr(backend, "sent_smaller", False)
 
     try:
-        out, policy = await _run_interactive_local_vision(effective, generate, resolve_config=live_config)
+        (out, smaller), policy = await _run_interactive_local_vision(effective, generate,
+                                                                     resolve_config=live_config)
     except Exception as exc:
         return _interactive_vision_failure(exc)
-    return nocache_json({"ok": True, "model": effective.model, "response": out, **policy})
+    return nocache_json({"ok": True, "model": effective.model, "response": out, **policy,
+                         **({"size_notice": SMALLER_NOTICE} if smaller else {})})
 
 
 class ScreenReflexBody(BaseModel):
@@ -202,7 +216,11 @@ async def screen_reflex(body: ScreenReflexBody):
         )
     async def observe(backend):
         reflex = ScreenReflex.from_backend(backend, model=config.model)
-        return await reflex.observe(image, body.question, mode=body.mode)
+        # H520: a picture that cannot be read is refused by its own reason, not as a failed model.
+        shown = (await admit(image)).data if 0 < len(image) <= reflex.max_image_bytes else image
+        backend.may_send_smaller = body.mode != "ground"        # places are measured on the size first sent
+        seen = await reflex.observe(shown, body.question, mode=body.mode)
+        return {**seen, "size_notice": SMALLER_NOTICE} if getattr(backend, "sent_smaller", False) else seen
 
     try:
         result, policy = await _run_interactive_local_vision(config, observe, resolve_config=resolve_vlm_config)
@@ -222,6 +240,35 @@ class DesktopStepsBody(BaseModel):
 def desktop_host_enabled() -> bool:
     """Return true only for the explicit isolated-host double opt-in."""
     return env_flag("JARVIS_DESKTOP_HOST") and env_flag("JARVIS_DESKTOP_ISOLATED")
+
+
+def desktop_launch_refusal(steps) -> dict | None:
+    """Why a step that not every system has could not be done here, before anyone approves it.
+
+    ``{"reason", "detail"}`` from the driver this host would run (it has no such action, or
+    on Windows no program is set for the app), or None. The approved run asks again, with
+    the setting as it is then.
+    """
+    from agents.core.desktop_drivers.contract import SUPPORTED_ACTIONS, SYSTEM_ACTIONS
+    from agents.core.desktop_drivers.linux import X11_ONLY
+
+    apps = [step["args"]["app"] for step in steps if step["action"] == "launch"]
+    differ = [step["action"] for step in steps if step["action"] in X11_ONLY | SYSTEM_ACTIONS | {"launch"}]
+    if not differ or not desktop_host_enabled():
+        return None
+    choice = driver_for_host()
+    driver = choice.driver
+    performs = getattr(driver, "supported_actions", None)
+    if driver is None and choice.platform != "windows":
+        # A Mac without its permission yet, for example: the driver it gets then has no more than these.
+        performs = SUPPORTED_ACTIONS
+    missing = next((action for action in differ if performs is not None and action not in performs), None)
+    if missing is not None:
+        return {"reason": "unsupported_action", "detail": f"Nerva cannot do `{missing}` on this computer's system."}
+    refusal = getattr(driver, "launch_refusal", None)
+    if not callable(refusal):
+        return None
+    return next((refused for refused in map(refusal, apps) if refused is not None), None)
 
 
 def build_desktop_runtime(orch, *, authorizer=None, context=None):
@@ -259,31 +306,85 @@ def build_desktop_runtime(orch, *, authorizer=None, context=None):
 
 
 async def execute_desktop_steps(orch, steps, *, approver=None, authorizer=None, context=None):
-    """Run a validated plan against a fresh live runtime and always release it."""
+    """Run a validated plan against a fresh live runtime and always release it.
+
+    One plan at a time, whoever asks: it holds the desktop (``desktop_session``) until its
+    last call into the system has ended, and it stops where the owner takes the desktop."""
     from agents.core.desktop_operator import (
         DesktopProposalError,
+        GovernedDesktop,
+        proposal_refusal,
         validate_desktop_run_args,
     )
+    from agents.core.desktop_session import desktop_session
 
     try:
         proposal = validate_desktop_run_args({"steps": steps})
     except DesktopProposalError as exc:
-        return {"ok": False, "reason": exc.reason}
+        return proposal_refusal(exc)
+    lease = await desktop_session().begin(len(proposal["steps"]))
+    if isinstance(lease, str):
+        return GovernedDesktop.stopped_before(proposal["steps"], lease)
     # H287 — only a caller that knows who asked names the requester (the approved
     # rail); the read-only route below names none, and its call is unchanged.
     requester = {} if context is None else {"context": context}
-    runtime = build_desktop_runtime(orch, authorizer=authorizer, **requester)
+    try:
+        runtime = build_desktop_runtime(orch, authorizer=authorizer, **requester)
+    except BaseException:
+        lease.end()
+        raise
+    runtime.lease = lease
+    # The runtime was made for this one plan, so its driver answers to this lease alone.
+    calls = getattr(getattr(runtime, "driver", None), "host_calls", None)
+    if calls is not None:
+        calls.stop_requested = lease.taken_over
     try:
         return await runtime.run_live(proposal["steps"], approver=approver)
     finally:
-        await runtime.close()
+        try:
+            await runtime.close()
+        finally:
+            # A cancelled step can still be going on in its thread: the desktop is free after it.
+            if calls is not None:
+                calls.when_idle(lease.end)
+            else:
+                lease.end()
+
+
+@router.get("/api/desktop/session", dependencies=[Depends(admin_guard)])
+async def desktop_session_state():
+    """H612 — who has the desktop, and which step of a plan is going on. No typed text."""
+    from agents.core.desktop_session import desktop_session
+
+    return nocache_json(desktop_session().snapshot())
+
+
+@router.post("/api/desktop/takeover", dependencies=[Depends(admin_guard)])
+async def desktop_takeover():
+    """H612 — the owner takes the desktop: the step in progress stops, the rest is not tried.
+
+    ``released`` says whether the plan has let go of the pointer and the keys. Every new
+    plan is refused with ``human_control`` until the desktop is handed back."""
+    from agents.core.desktop_session import desktop_session
+
+    session = desktop_session()
+    await asyncio.to_thread(session.take_over)
+    released = await session.step_ended()
+    return nocache_json({"ok": True, "released": released, **session.snapshot()})
+
+
+@router.post("/api/desktop/handback", dependencies=[Depends(admin_guard)])
+async def desktop_handback():
+    """H612 — new plans may be asked for again. A stopped plan is not resumed."""
+    from agents.core.desktop_session import desktop_session
+
+    return nocache_json({"ok": True, **await asyncio.to_thread(desktop_session().hand_back)})
 
 
 class DesktopPlanBody(BaseModel):
     kind: str = Field(..., max_length=16)
     app: str = Field("", max_length=64)
     action: str = Field("", max_length=32)
-    op: str = Field("", max_length=16)
     value: SkipValidation[object] = None
 
 
@@ -308,14 +409,14 @@ async def desktop_plan(body: DesktopPlanBody):
     comes back `{"ok": false, "reason": ...}` with 200: a refusal is a real
     answer from this surface, not a transport error.
 
-    A returned step is **not** directly postable to `/api/desktop/run`; see
-    `desktop_control.plan` for why, and the pinned gap in
-    `tests/test_desktop_control.py`.
+    A returned step can be sent to `/api/desktop/run` unchanged, where every step
+    that changes something waits for approval, and one that this computer's system
+    does not have is refused before a card.
     """
     from agents.core.desktop_control import plan
 
     return nocache_json(
-        plan(body.kind, app=body.app, action=body.action, op=body.op, value=body.value)
+        plan(body.kind, app=body.app, action=body.action, value=body.value)
     )
 
 
@@ -357,13 +458,14 @@ async def desktop_preview(body: DesktopStepsBody):
     from agents.core.desktop_operator import (
         DesktopProposalError,
         GovernedDesktop,
+        proposal_refusal,
         validate_desktop_run_args,
     )
 
     try:
         proposal = validate_desktop_run_args({"steps": body.steps})
     except DesktopProposalError as exc:
-        return nocache_json({"ok": False, "reason": exc.reason})
+        return nocache_json(proposal_refusal(exc))
     return nocache_json(await GovernedDesktop().preview(proposal["steps"]))
 
 
@@ -373,13 +475,14 @@ async def desktop_run(body: DesktopStepsBody):
     from agents.core.desktop_operator import (
         DesktopProposalError,
         GovernedDesktop,
+        proposal_refusal,
         validate_desktop_run_args,
     )
 
     try:
         proposal = validate_desktop_run_args({"steps": body.steps})
     except DesktopProposalError as exc:
-        return nocache_json({"ok": False, "reason": exc.reason})
+        return nocache_json(proposal_refusal(exc))
     if not desktop_host_enabled():
         return nocache_json({"ok": False, "reason": "desktop_host_disabled"})
     orch = get_orch()
@@ -433,6 +536,8 @@ class MediaGenBody(BaseModel):
     upscale: int | None = Field(None, strict=True, ge=2, le=2)
     backend: str | None = Field(None, pattern=r"^[a-z][a-z0-9_-]{0,31}$")
     model: str | None = Field(None, max_length=256)
+    # Video only, in seconds. The provider is the one the owner chose, never named here.
+    duration: int | None = Field(None, strict=True, ge=1, le=30)
 
 
 @router.get("/api/media", dependencies=[Depends(user_guard)])
@@ -458,7 +563,7 @@ async def media_status():
 
 
 @router.post("/api/media/generate", dependencies=[Depends(user_guard)], responses={
-    202: {"description": "Image proposal queued for human approval"},
+    202: {"description": "Image or video proposal queued for human approval"},
 })
 async def media_generate(body: MediaGenBody):
     """Propose a local image through ToolRPC or use the existing cloud approval queue.
@@ -472,6 +577,8 @@ async def media_generate(body: MediaGenBody):
     if ((body.resume_task_id is not None or body.enhance_task_id is not None or body.refresh_catalog is not None)
             and (not body.cloud or body.kind != 'image')):
         return nocache_json({'ok': False, 'reason': 'cloud image operation required'}, status_code=422)
+    if body.duration is not None and body.kind != "video":
+        return nocache_json({"ok": False, "reason": "duration requires a video"}, status_code=422)
     if not heavy_features_enabled():
         return nocache_json(
             {"ok": False, "paused": True, "profile": active_name(),
@@ -481,6 +588,8 @@ async def media_generate(body: MediaGenBody):
         )
     if body.cloud and body.kind == "image":
         from agents.core.action_origin import current_action_origin
+        from agents.core.autonomy.queue import KernelRefused, intake_refusal
+        from agents.core.llm.provider_routing import ProviderRoutingInvalid
         runtime = getattr(get_orch(), 'cloud_images', None)
         if runtime is None:
             return nocache_json({'ok': False, 'reason': 'cloud image runtime unavailable'}, status_code=503)
@@ -505,6 +614,10 @@ async def media_generate(body: MediaGenBody):
                 task_id = runtime.refresh_catalog('deepinfra', current_action_origin())
             else:
                 task_id = runtime.submit(body.prompt, options, current_action_origin())
+        except ProviderRoutingInvalid as exc:      # H583: names the setting, never its value
+            return nocache_json({'ok': False, 'reason': exc.why}, status_code=422)
+        except KernelRefused as exc:
+            return nocache_json({'ok': False, **intake_refusal(exc)}, status_code=422)
         except Exception:
             return nocache_json({'ok': False, 'reason': 'cloud image proposal refused'}, status_code=422)
         return nocache_json({'ok': False, 'reason': 'approval_required', 'task_id': task_id}, status_code=202)
@@ -529,15 +642,30 @@ async def media_generate(body: MediaGenBody):
         queued = result.get("reason") == "approval_required" and "task_id" in result
         return nocache_json(result, status_code=202 if queued else 422)
     orch = get_orch()
+    from agents.core.creative.video_providers import chosen as chosen_video_provider
+
+    if body.cloud and body.kind == "video" and chosen_video_provider() and getattr(orch, "cloud_videos", None) is not None:
+        # The tool the model calls in a chat: one card with the provider, the seconds and the most it can cost.
+        from agents.core.routers._component import require_component
+        _, server, error = require_component("tool_rpc", "tool runtime unavailable")
+        if error is not None:
+            return error
+        given = body.model_dump(exclude_none=True, exclude={"kind", "cloud"})
+        if set(given) - {"prompt", "model", "duration"}:
+            return nocache_json({"ok": False, "reason": "a video takes a prompt, a model and a duration here"}, status_code=422)
+        result = await server.handle({"tool": "video_generate", "args": given}, actor="pepper")
+        queued = result.get("reason") == "approval_required" and "task_id" in result
+        return nocache_json(result, status_code=202 if queued else 422)
     from agents.core.media_catalog import default_catalog_if_enabled
     from agents.core.media_gen import MediaGenManager
-    q = getattr(orch, "autonomy_queue", None) if orch else None
+    from agents.core.routers._component import task_intake
     # 0.46 (opt-in): catalog the generation when JARVIS_MEDIA_CATALOG is set; else
     # catalog=None → byte-identical (no prompt history written).
-    m = MediaGenManager(enqueue=q.enqueue if q is not None else None,
+    m = MediaGenManager(enqueue=task_intake(orch),
                         catalog=default_catalog_if_enabled())
     result = await m.generate(body.kind, body.prompt, cloud=body.cloud)
-    return nocache_json(result, status_code=200 if result.get("ok") else 422)
+    queued = result.get("reason") == "approval_required" and "task_id" in result
+    return nocache_json(result, status_code=200 if result.get("ok") else 202 if queued else 422)
 
 
 @router.get("/api/media/generated/{artifact_id}", dependencies=[Depends(user_guard)],
@@ -552,15 +680,10 @@ async def media_generated_artifact(artifact_id: str):
     execution may admit a 4K download through its private, exact-pixel proof;
     that exception does not broaden generation or edit-reference limits.
     """
-    from agents.core.media_backends.comfyui import ImageGenerationError, artifact_bytes
-    from agents.core.paths import data_path
+    from agents.core.media_backends.comfyui import ImageGenerationError
 
     try:
-        runtime = getattr(get_orch(), 'cloud_images', None)
-        reader = getattr(runtime, 'read_artifact', None)
-        data = reader(artifact_id) if callable(reader) else None
-        if data is None:
-            data = artifact_bytes(artifact_id, data_path("media", "generated"))
+        data = image_control.picture(get_orch(), artifact_id)
     except ImageGenerationError:
         return nocache_json({"ok": False, "reason": "artifact_not_found"}, status_code=404)
     return Response(data, media_type="image/png", headers={
@@ -582,33 +705,98 @@ def media_catalog(
     metadata, not all filtered matches or an exact ingestion snapshot.
     """
     from agents.core.media_library import gallery_page
+    from agents.core.session_access import HOUSE_GUEST, kept_apart
+
     generated, attached = env_flag("JARVIS_MEDIA_CATALOG"), env_flag("JARVIS_BINARY_ARTIFACTS")
+    # H435: a generated item carries the words it was asked for with and no author, so guests
+    # see only the attachments guests uploaded.
+    guest = kept_apart()
     try:
-        result = gallery_page(generated=generated, attached=attached, q=q or '', kind=kind or '', limit=limit, cursor=cursor)
+        result = gallery_page(generated=generated and not guest, attached=attached, q=q or '', kind=kind or '',
+                              limit=limit, cursor=cursor, agent=HOUSE_GUEST if guest else None)
     except ValueError:
         return nocache_json({'error': 'Invalid gallery request; refresh the catalog.'}, status_code=400)
-    return nocache_json({"enabled": generated or attached, **result})
+    return shown_json({"enabled": generated or attached, **result})
 
 
 @router.get("/api/media/generation-tasks/{task_id}", dependencies=[Depends(admin_guard)],
             response_model=ImageTaskView)
 async def media_generation_task(task_id: int = PathParam(..., ge=1, le=2**63 - 1)):
     """Owner-only image state/artifact metadata; excludes raw payload, results and paths."""
+    found, error = _image_task(task_id)
+    return error if error is not None else nocache_json(found.view().model_dump())
+
+
+def _image_task(task_id):
+    """``(task, None)``, or ``(None, the answer)`` when there is no such image task."""
     from agents.core.routers._component import require_component
-    _, queue, error = require_component("autonomy_queue", "image task state not available")
+
+    orch, _queue, error = require_component("autonomy_queue", "image task state not available")
+    if error is not None:
+        return None, error
+    try:
+        found = image_control.find(orch, task_id)
+    except image_control.NotDone as exc:
+        return None, nocache_json({"error": exc.words}, status_code=exc.status)
+    if found is None:
+        return None, nocache_json({"error": "image task not found"}, status_code=404)
+    return found, None
+
+
+def _not_done(exc):
+    return shown_json({"ok": False, "reason": exc.reason, "error": exc.words}, status_code=exc.status)
+
+
+@router.post("/api/media/generation-tasks/{task_id}/cancel", dependencies=[Depends(admin_guard)],
+             response_model=ImageTaskView, responses={409: {"description": "Nothing left to stop"}})
+async def media_generation_cancel(task_id: int = PathParam(..., ge=1, le=2**63 - 1)):
+    """Stop one picture, waiting, approved or being made. The answer is its state afterwards."""
+    found, error = _image_task(task_id)
     if error is not None:
         return error
-    task = queue.get(task_id)
-    if task is None or type(task.id) is not int or task.id < 1 or task.id != task_id:
-        return nocache_json({"error": "image task not found"}, status_code=404)
-    from agents.core.cloud_image_runtime import matches
-    if matches(task):
-        runtime = getattr(get_orch(), 'cloud_images', None)
-        if runtime is None:
-            return nocache_json({'error': 'cloud image runtime unavailable'}, status_code=503)
-        return nocache_json(runtime.project(task).model_dump())
-    if (task.kind not in {"toolrpc.image_generate", "tool.rpc"}
-            or not isinstance(task.payload, dict) or task.payload.get("tool") != "image_generate"
-            or (task.kind == "tool.rpc" and task.payload.get("target") != "image_generate")):
-        return nocache_json({"error": "image task not found"}, status_code=404)
-    return nocache_json(project_image_task(task).model_dump())
+    try:
+        return nocache_json((await image_control.cancel(found, by="admin")).view().model_dump())
+    except image_control.NotDone as exc:
+        return _not_done(exc)
+
+
+@router.post("/api/media/generation-tasks/{task_id}/again", dependencies=[Depends(admin_guard)], status_code=202,
+             responses={202: {"description": "A new proposal waits for approval"}, 409: {"description": "Not over, or already made"}})
+async def media_generation_again(task_id: int = PathParam(..., ge=1, le=2**63 - 1)):
+    """Ask once more, with the same words and settings, for a picture that did not come. It is a new
+    request with an approval of its own; nothing is sent by this."""
+    found, error = _image_task(task_id)
+    if error is not None:
+        return error
+    try:
+        proposed = await image_control.propose_again(found)
+    except image_control.NotDone as exc:
+        return _not_done(exc)
+    return nocache_json({"ok": False, "reason": "approval_required", "task_id": proposed}, status_code=202)
+
+
+@router.get("/api/media/generation-tasks/{task_id}/provenance", dependencies=[Depends(admin_guard)],
+            response_model=ImageProvenance)
+async def media_generation_provenance(task_id: int = PathParam(..., ge=1, le=2**63 - 1)):
+    """Who asked for this picture, with which words, settings, service and sources, and who approved."""
+    found, error = _image_task(task_id)
+    return error if error is not None else _provenance(found=found)
+
+
+@router.get("/api/media/generated/{artifact_id}/provenance", dependencies=[Depends(admin_guard)],
+            response_model=ImageProvenance)
+async def media_generated_provenance(artifact_id: str):
+    """The same for a picture by its id. A picture without a record says so; nothing is guessed."""
+    from agents.core.routers._component import require_component
+
+    _orch, _queue, error = require_component("autonomy_queue", "image task state not available")
+    return error if error is not None else _provenance(artifact_id=artifact_id)
+
+
+def _provenance(**which):
+    from agents.core.media_backends.comfyui import ImageGenerationError
+
+    try:
+        return shown_json(image_control.provenance(get_orch(), **which).model_dump())
+    except ImageGenerationError:
+        return nocache_json({"ok": False, "reason": "artifact_not_found"}, status_code=404)

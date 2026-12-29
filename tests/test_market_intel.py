@@ -10,7 +10,11 @@ kernel while read-only market monitoring is GRANTed — money never moves withou
 import os
 import shutil
 import tempfile
+from pathlib import Path
 
+import pytest
+
+from agents.core.autonomy.jobs import instantiate_blueprint
 from agents.core.autonomy.policy import AutonomyPolicy
 from agents.core.kernel import Action, Verdict, authorize
 from agents.core.market import DISCLAIMER, daily_brief, evaluate_watchlist, portfolio_snapshot
@@ -39,6 +43,48 @@ def test_missing_quote_is_honest_not_fabricated():
     alerts = evaluate_watchlist([{"symbol": "xau", "low": 2000}], {})  # no quote
     assert alerts[0]["status"] == "no_quote" and alerts[0]["price"] is None
     assert alerts[0]["breached"] is False
+
+
+def test_a_price_history_alerts_on_exactly_the_samples_below_the_documented_threshold():
+    # The vendored page states the rule; the watch and the job form take its threshold.
+    page = (Path(__file__).resolve().parent.parent
+            / "agents/vendor/hermes/skills/productivity/product-price-monitor/SKILL.md")
+    assert "Alert me when this laptop drops below $1,000." in page.read_text(encoding="utf-8")
+    watch = {"symbol": "laptop", "low": 1000}
+    history = [
+        ("d1", 1049.00, "in_band"),
+        ("d2", 1000.00, "in_band"),      # equal is not below
+        ("d3", None, "no_quote"),        # the shop could not be read that day
+        ("d4", 999.99, "below"),
+        ("d5", 949.50, "below"),
+        ("d6", 1000.01, "in_band"),
+    ]
+    results = {}
+    for day, price, _ in history:
+        (results[day],) = evaluate_watchlist([watch], {"LAPTOP": price})
+
+    assert {day: r["status"] for day, r in results.items()} == {day: s for day, _, s in history}
+    assert [day for day, r in results.items() if r["breached"]] == ["d4", "d5"]
+    assert results["d3"]["price"] is None                   # not carried over, not zero
+    assert results["d4"]["message"] == "LAPTOP 999.99 below 1000"
+
+    _, _, action = instantiate_blueprint("price_watch", {"product": "laptop", "threshold": 1000})
+    assert "Report only new prices below 1000," in action["prompt"]
+
+
+@pytest.mark.parametrize("unread", [None, "", "N/A", "NaN", float("nan"), float("inf"), 10**400],
+                         ids=["none", "empty", "words", "nan-text", "nan", "infinite", "too-large"])
+def test_a_price_that_is_not_a_number_is_missing_not_within_band(unread):
+    (alert,) = evaluate_watchlist([{"symbol": "laptop", "low": 1000}], {"LAPTOP": unread})
+    assert alert["status"] == "no_quote" and alert["breached"] is False
+    assert alert["price"] is None
+
+
+def test_the_alert_names_both_prices_when_they_are_close():
+    (car,) = evaluate_watchlist([{"symbol": "car", "low": 12500}], {"CAR": 12499.99})
+    assert car["breached"] is True and car["message"] == "CAR 12499.99 below 12500"
+    (flat,) = evaluate_watchlist([{"symbol": "flat", "high": 1250000}], {"FLAT": 1250000.5})
+    assert flat["message"] == "FLAT 1250000.5 above 1250000"
 
 
 def test_quotes_accepts_list_or_map():

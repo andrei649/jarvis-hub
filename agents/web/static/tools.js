@@ -342,7 +342,7 @@
     function add() {
       if (!subj || !pred || !obj) return;
       api('/api/kg/facts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subject: subj, predicate: pred, object: obj }) })
-        .then(function () { setSubj(''); setPred(''); setObj(''); load(); }).catch(function (e) { alert(e); });
+        .then(function (r) { if (r && r.pending) alert('Waiting for your approval in Long-Term Memory: ' + r.proposal_id); setSubj(''); setPred(''); setObj(''); load(); }).catch(function (e) { alert(e); });
     }
     const body = h('div', null,
       h('div', { className: 'tool-form' }, h('input', { className: 'tool-input', placeholder: 'as-of date YYYY-MM-DD (blank = now)', value: date, onChange: function (e) { setDate(e.target.value); } }), Btn('Recall', load, 'ok')),
@@ -589,7 +589,7 @@
     function index(key) {
       setBusy(key);
       api('/api/local-docs/index', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: key }) })
-        .then(function () { setBusy(null); reload(); }).catch(function (e) { setBusy(null); alert(e); });
+        .then(function (r) { if (r && r.pending) alert('Waiting for your approval in Long-Term Memory: ' + r.proposal_id); setBusy(null); reload(); }).catch(function (e) { setBusy(null); alert(e); });
     }
     let body;
     if (s.err) body = Err(s.err); else if (s.loading) body = Empty('Loading…');

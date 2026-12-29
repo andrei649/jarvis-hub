@@ -28,6 +28,9 @@ autonomy worker, under the same governance as the reviewed cloud image path
   catalog (kind ``video``), so the owner opens it from the media gallery
   (``/api/artifacts/md-…/blob``). Provider text (errors, model names) never reaches the
   owner or a model except as a fixed reason code.
+* **The owner's own backend** (H517, ``media_backend_catalog``) takes the same path with one
+  difference: the hub itself speaks the OpenAI videos protocol to it (:meth:`_run_own`), at its
+  one loopback address, with no key and no price. Each video still asks the owner.
 """
 
 from __future__ import annotations
@@ -47,6 +50,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
+import httpx
+
 from .. import estop
 from ..autonomy.executor import ExecutionGuardDeclined
 from ..autonomy.queue import MediationStateUnavailable, TaskQueue
@@ -59,12 +64,14 @@ from ..cloud_image_runtime import (
     _StateUnavailable,
     _write,
 )
-from ..env_config import env_str
 from ..http_client import PluginEgressError, PluginHTTPClient, PluginTimeouts
 from ..image_generation_runtime import _task_binding
 from ..kernel import Action, Verdict, kernel_enabled
+from ..kernel.budget import already_counted
+from ..media_backend_catalog import PLUGIN as OWN_PLUGIN
 from ..media_catalog import MediaCatalog
 from ..paths import data_root
+from ..resilience import get_circuit_breaker
 from ..security.taint import is_untrusted_source
 from ..vault import _file_lock
 from . import video_providers as vp
@@ -82,8 +89,16 @@ MAX_IMAGE_INPUT_BYTES = 12 * 1024 * 1024
 EXECUTOR_WORKERS = 2
 MAX_CONCURRENT = 2
 QUEUE_WAIT_SECONDS = 30.0
-PLUGINS = frozenset(row.plugin for row in vp.PROVIDERS.values())
+PLUGINS = frozenset({OWN_PLUGIN, *(row.plugin for row in vp.PROVIDERS.values())})
 _BY_PLUGIN = {row.plugin: row for row in vp.PROVIDERS.values()}
+#: How often the owner's own backend is asked how far a video is, and how many of those questions
+#: in a row may go unanswered.
+OWN_POLL_SECONDS = 2.0
+OWN_POLL_FAILURES = 3
+_OWN_ANSWER_BYTES = 256 * 1024
+_OWN_JOB_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
+_OWN_RUNNING = frozenset({"queued", "pending", "in_progress", "processing", "running"})
+_OWN_DONE = frozenset({"completed", "succeeded"})
 _ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=EXECUTOR_WORKERS, thread_name_prefix="hermes-video")
@@ -103,9 +118,24 @@ def matches(task) -> bool:
             and task.payload.get("plugin") in PLUGINS)
 
 
+def _row_of(payload) -> vp.VideoProviderRow | None:
+    """The provider a task's payload is for: by its egress identity, and by name for one of the
+    owner's own (None when it is not registered any more)."""
+    plugin = payload.get("plugin") if isinstance(payload, dict) else None
+    if plugin != OWN_PLUGIN:
+        return _BY_PLUGIN.get(plugin)
+    try:
+        row = vp.row_of(payload["video"]["body"]["provider"])
+    except (KeyError, TypeError):
+        return None
+    return row if row is not None and row.own else None
+
+
 def endpoint(body: dict) -> str:
     """The provider URL the approval names (the submit request)."""
     name, operation = body["provider"], body.get("operation", "generate")
+    if name not in vp.PROVIDERS:
+        return vp.row_of(name).base_url + "/v1/videos"
     if name == "fal":
         family = vp.plugin_module("fal").FAL_FAMILIES[body["model"]]
         modality = "image" if any(i.startswith("image:") for i in body.get("images", [])) else "text"
@@ -146,7 +176,10 @@ class _VideoClient(PluginHTTPClient):
     policy refusal, so vendored code cannot retry past it) and its reason is kept in
     :attr:`refusal` for the runtime to report."""
 
-    def __init__(self, check, *, plugin, gate=None, **kwargs):
+    def __init__(self, check, *, plugin, gate=None, own=None, **kwargs):
+        if own is not None:              # a renderer that fails never closes the way of a search
+            kwargs["circuit_breaker"] = get_circuit_breaker(f"http_client:{plugin}:video:{own.name}")
+        self.own = own
         super().__init__(plugin, timeouts=PluginTimeouts(connect=10, read=90, total=95), **kwargs)
         self.check = check
         self.gate = gate
@@ -163,6 +196,11 @@ class _VideoClient(PluginHTTPClient):
         from ..plugin_gate import BUILTIN_PLUGINS, NetworkAccess, host_in_allowlist
 
         manifest = (self.gate.plugins if self.gate is not None else BUILTIN_PLUGINS).get(self.plugin_name)
+        if self.own is not None:
+            submit = self.own.base_url + "/v1/videos"
+            if manifest is None or not manifest.enabled or (url != submit and not url.startswith(submit + "/")):
+                self._refuse(_Declined("video_host_not_admitted", "video egress host refused"))
+            return "lan"                 # one exact loopback address (media_backend_catalog)
         host = urlsplit(url).hostname or ""
         row = _BY_PLUGIN.get(self.plugin_name)
         # Shipped disabled like the cloud-image manifests; on only while the owner has this
@@ -205,7 +243,7 @@ class CloudVideoRuntime:
     def _available(self, provider, *, probe_signing=True):
         from ..system_profiles import heavy_features_enabled
 
-        row = vp.PROVIDERS.get(provider)
+        row = vp.row_of(provider)
         if row is None:
             raise _Declined("no_video_provider", "video provider unknown")
         if estop.is_engaged():
@@ -228,11 +266,10 @@ class CloudVideoRuntime:
 
     def _configuration(self, provider):
         """A random generation bound to (version, key digest): a key change voids approvals."""
-        row = vp.PROVIDERS[provider]
-        key = str(env_str(row.key, "") or "").strip()
-        if not key:
+        key = vp.key_of(provider)
+        if not vp.key_set(provider):
             raise _Declined("credential_not_configured", "video provider key not set")
-        digest = hashlib.sha256((VERSION + "\0" + provider + "\0" + key).encode()).hexdigest()
+        digest = hashlib.sha256((VERSION + "\0" + provider + "\0" + vp.accounts_of(provider)).encode()).hexdigest()
         path = self.records / f"{provider}-configuration.json"
         with _file_lock(self.records / f"{provider}-configuration.lock"):
             old = _json(path) if path.exists() else {}
@@ -245,10 +282,10 @@ class CloudVideoRuntime:
         """What the media panel shows (no key value, no request)."""
         providers = {}
         choice = vp.chosen()
-        for name, row in vp.PROVIDERS.items():
+        for name, row in {**vp.PROVIDERS, **vp.own_rows()}.items():
             providers[name] = {"display_name": row.display, "configured": vp.key_set(name),
                                "chosen": choice == name, "host": row.host,
-                               "operations": list(row.operations)}
+                               "operations": list(row.operations), "own": row.own}
         return {"provider": choice or None, "approval_required": True, "providers": providers,
                 "max_bytes": self.max_bytes, "deadline_seconds": int(self.deadline)}
 
@@ -353,6 +390,9 @@ class CloudVideoRuntime:
         verb = {"generate": "video", "edit": "video edit", "extend": "video extension"}[body["operation"]]
         title = (f"Paid {row.display} {verb}: {body['model']}, {cost['seconds']} s, "
                  f"up to ${cost['usd']:.2f} (approval required)")
+        if row.own:
+            title = (f"Video with {row.display} at {row.host}: {body['model']}, {cost['seconds']} s, "
+                     f"{vp.size_of(body)} (approval required)")
         task_id = self.worker.govern_enqueue(
             agent=actor, kind="plugin.egress", title=title, payload=payload,
             risk_tier=3, autonomy_level="ask", origin=origin)
@@ -364,9 +404,10 @@ class CloudVideoRuntime:
 
     def validate(self, payload):
         """Re-derive everything an approval binds; returns the provider key."""
-        plugin = payload.get("plugin") if isinstance(payload, dict) else None
-        row = _BY_PLUGIN.get(plugin)
+        row = _row_of(payload)
         if row is None:
+            if isinstance(payload, dict) and payload.get("plugin") == OWN_PLUGIN:
+                raise _Declined("no_video_provider", "this video backend is not registered any more")
             raise ValueError("invalid video identity")
         if set(payload) - {"plugin", "method", "url", "amount", "video", "tainted", "taint_source"} \
                 or payload.get("method") != "POST":
@@ -473,7 +514,7 @@ class CloudVideoRuntime:
         body = task.payload["video"]["body"]
         row = MediaCatalog(self.root / "media" / "catalog.json").add(
             kind="video", prompt=body["prompt"], path=str(target), now=time.time(),
-            backend=f"{body['provider']}:{body['model']}", cloud=True,
+            backend=f"{body['provider']}:{body['model']}", cloud=body["provider"] in vp.PROVIDERS,
             record_id="md-" + hashlib.sha256(_task_binding(task).encode()).hexdigest()[:12],
             sha256=digest, meta={"task_id": task.id, "sha256": digest})
         cost = dict(task.payload["video"]["cost"])
@@ -550,6 +591,110 @@ class CloudVideoRuntime:
         duration = result.get("duration") if type(result.get("duration")) is int else None
         return path, provider_url, reported, duration
 
+    async def _own_ask(self, client, method, url, limit, **kwargs):
+        """One request to the owner's own backend: ``(status, body)``, never more than *limit* bytes."""
+        async with client.stream(method, url, headers={"Accept-Encoding": "identity"}, **kwargs) as answer:
+            data = bytearray()
+            async for chunk in answer.aiter_bytes():
+                data.extend(chunk)
+                if len(data) > limit:
+                    raise _ProviderFailed("video_too_large" if limit == self.max_bytes else "video_provider_error:answer_too_large",
+                                          "own video backend answered too much")
+            return answer.status_code, bytes(data)
+
+    async def _own_job(self, client, method, url, **kwargs):
+        status, data = await self._own_ask(client, method, url, _OWN_ANSWER_BYTES, **kwargs)
+        if status not in {200, 201, 202}:
+            raise _ProviderFailed(f"video_provider_error:http_{status}", "own video backend refused")
+        try:
+            job = json.loads(data)
+        except (ValueError, RecursionError):
+            job = None
+        if not isinstance(job, dict) or not isinstance(job.get("status"), str):
+            raise _ProviderFailed("video_provider_error:bad_answer", "own video backend answered something else")
+        return job
+
+    async def _run_own(self, client, body):
+        """The OpenAI videos protocol, spoken by the hub: submit once, ask until it is done, fetch the file."""
+        submit = endpoint(body)
+        try:
+            job = await self._own_job(client, "POST", submit, json={
+                "model": body["model"], "prompt": body["prompt"], "seconds": str(body["duration"]),
+                "size": vp.size_of(body)})
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            raise _ProviderFailed("video_backend_unreachable", "own video backend does not answer") from None
+        job_id, unanswered = job.get("id"), 0
+        if not isinstance(job_id, str) or not _OWN_JOB_ID.fullmatch(job_id):
+            raise _ProviderFailed("video_provider_error:bad_answer", "own video backend gave no usable job id")
+        while job["status"] not in _OWN_DONE:
+            if job["status"] not in _OWN_RUNNING:
+                raise _ProviderFailed("video_provider_error:failed", "own video backend made no video")
+            await asyncio.sleep(OWN_POLL_SECONDS)
+            try:
+                job, unanswered = await self._own_job(client, "GET", f"{submit}/{job_id}"), 0
+            except (httpx.HTTPError, _ProviderFailed) as exc:
+                if isinstance(exc, _ProviderFailed) and not exc.reason.startswith("video_provider_error:http_5"):
+                    raise
+                unanswered += 1          # busy or out of reach for a moment: the job itself goes on
+                if unanswered >= OWN_POLL_FAILURES:
+                    raise _ProviderFailed("video_backend_unreachable", "own video backend stopped answering") from None
+        status, data = await self._own_ask(client, "GET", f"{submit}/{job_id}/content", self.max_bytes)
+        if status != 200 or not data:
+            raise _ProviderFailed("video_missing", "own video backend returned no file")
+        return data
+
+    async def _generate_vendored(self, client, row, body, image_url, refs, staging, deadline):
+        """An adopted provider's own code, off the loop, dialling through *client* only."""
+        loop = asyncio.get_running_loop()
+        from agents.vendor.hermes_compat import httpx as compat_httpx
+        from agents.vendor.hermes_compat import video_media, video_shared
+        from agents.vendor.hermes_compat.web_search_provider import provider_scope
+
+        try:
+            # The job belongs to the account it is submitted with: its polls and its file are
+            # read with that key even when the provider refuses the key meanwhile.
+            with compat_httpx.bound_egress(client, loop, deadline=deadline) as call, \
+                    provider_scope(row.name), video_shared.key_scope(row.key, vp.key_of(row.name)), video_media.bound_sink(
+                        staging, self.max_bytes, hosts=self._hosts(row.plugin)):
+                ctx = contextvars.copy_context()
+                work = loop.run_in_executor(_EXECUTOR, ctx.run, self._run_vendored,
+                                            row.name, body, image_url, refs, staging)
+                try:
+                    made = await asyncio.wait_for(
+                        work, timeout=max(0.0, deadline - time.monotonic()))
+                except TimeoutError:
+                    call.abandon()
+                    raise _ProviderFailed("video_timeout", "video job timed out") from None
+                except asyncio.CancelledError:
+                    call.abandon()
+                    raise
+                except Exception:
+                    if isinstance(client.refusal, (_Declined, _StateUnavailable)):
+                        raise client.refusal from None
+                    if call.policy_block:
+                        raise _Declined("egress_refused", "video egress refused") from None
+                    if call.failure == "too_large":
+                        raise _ProviderFailed("video_too_large", "video over the size cap") from None
+                    raise
+        finally:
+            await client.close()
+        if isinstance(client.refusal, (_Declined, _StateUnavailable)):
+            raise client.refusal
+        if call.policy_block:
+            raise _Declined("egress_refused", "video egress refused")
+        return made
+
+    async def _generate_own(self, client, body, deadline):
+        try:
+            async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+                return await self._run_own(client, body)
+        except TimeoutError:
+            raise _ProviderFailed("video_timeout", "video job timed out") from None
+        except PluginEgressError:
+            raise (client.refusal or _Declined("egress_refused", "video egress refused")) from None
+        finally:
+            await client.close()
+
     async def execute(self, task):
         claim = self._claim.get()
         self._claim.set(None)
@@ -562,7 +707,7 @@ class CloudVideoRuntime:
         try:
             self.validate(task.payload)
             self._bound(task)
-            row = _BY_PLUGIN[task.payload["plugin"]]
+            row = _row_of(task.payload)
             body = task.payload["video"]["body"]
             if self._path(task, "complete").exists():
                 phase = "published"
@@ -586,8 +731,10 @@ class CloudVideoRuntime:
                     raise _StateUnavailable("video mediation state unavailable") from None
                 if not mediated:
                     raise _Declined("mediation_execution_required", "video execution receipt invalid")
-                decision = self.kernel(Action(kind="plugin.egress", agent=task.agent, title=task.title,
-                                              payload=task.payload, origin=task.origin))
+                # One approved video asks how far it is many times a minute: that is no runaway loop.
+                with already_counted():
+                    decision = self.kernel(Action(kind="plugin.egress", agent=task.agent, title=task.title,
+                                                  payload=task.payload, origin=task.origin))
                 if decision.verdict is Verdict.DENY:
                     raise _Declined("kernel_denied", "video kernel refused")
                 if decision.verdict not in {Verdict.GRANT, Verdict.QUEUE}:
@@ -604,7 +751,7 @@ class CloudVideoRuntime:
                     _write(attempted, json.dumps({"binding": _task_binding(task)}).encode())
                     phase = "dialled"
 
-            client = _VideoClient(check, plugin=row.plugin, gate=self.gate, resolver=self.resolver,
+            client = _VideoClient(check, plugin=row.plugin, gate=self.gate, own=row if row.own else None, resolver=self.resolver,
                                   transport_factory=self.transport_factory)
             staging = self.records / f"{task.payload['video']['nonce']}.staging"
             staging.mkdir(mode=0o700, exist_ok=True)
@@ -616,42 +763,14 @@ class CloudVideoRuntime:
             except TimeoutError:
                 raise _ProviderFailed("video_busy", "video workers busy") from None
             resources.callback(sem.release)
-            from agents.vendor.hermes_compat import httpx as compat_httpx
-            from agents.vendor.hermes_compat import video_media
-            from agents.vendor.hermes_compat.web_search_provider import provider_scope
-
-            try:
-                with compat_httpx.bound_egress(client, loop, deadline=deadline) as call, \
-                        provider_scope(row.name), video_media.bound_sink(
-                            staging, self.max_bytes, hosts=self._hosts(row.plugin)):
-                    ctx = contextvars.copy_context()
-                    work = loop.run_in_executor(_EXECUTOR, ctx.run, self._run_vendored,
-                                                row.name, body, image_url, refs, staging)
-                    try:
-                        path, provider_url, reported, duration = await asyncio.wait_for(
-                            work, timeout=max(0.0, deadline - time.monotonic()))
-                    except TimeoutError:
-                        call.abandon()
-                        raise _ProviderFailed("video_timeout", "video job timed out") from None
-                    except asyncio.CancelledError:
-                        call.abandon()
-                        raise
-                    except Exception:
-                        if isinstance(client.refusal, (_Declined, _StateUnavailable)):
-                            raise client.refusal from None
-                        if call.policy_block:
-                            raise _Declined("egress_refused", "video egress refused") from None
-                        if call.failure == "too_large":
-                            raise _ProviderFailed("video_too_large", "video over the size cap") from None
-                        raise
-            finally:
-                await client.close()
-            if isinstance(client.refusal, (_Declined, _StateUnavailable)):
-                raise client.refusal
-            if call.policy_block:
-                raise _Declined("egress_refused", "video egress refused")
+            if row.own:
+                data = await self._generate_own(client, body, deadline)
+                provider_url = reported = duration = None
+            else:
+                path, provider_url, reported, duration = await self._generate_vendored(
+                    client, row, body, image_url, refs, staging, deadline)
+                data = path.read_bytes()
             phase = "generated"
-            data = path.read_bytes()
             if len(data) > self.max_bytes:
                 raise _ProviderFailed("video_too_large", "video over the size cap")
             from ..artifact_store import sniff
@@ -725,7 +844,7 @@ INPUT_SCHEMA = {
     "properties": {
         "prompt": {"type": "string", "minLength": 1, "maxLength": vp.MAX_PROMPT,
                    "description": "What the video shows: subject, motion, camera, style."},
-        "provider": {"type": "string", "enum": sorted(vp.PROVIDERS),
+        "provider": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{1,31}$",
                      "description": "Default: the provider the owner chose in Integrations."},
         "model": {"type": "string", "maxLength": 128,
                   "description": "FAL family id, xAI model, or DeepInfra model id (required for DeepInfra)."},
@@ -749,6 +868,15 @@ INPUT_SCHEMA = {
 }
 
 
+#: Why no video can be proposed, by the reason :meth:`CloudVideoRuntime._available` declines with.
+_UNAVAILABLE = {
+    "no_video_provider": "the owner has not chosen a video provider under Integrations",
+    "credential_not_configured": "the chosen provider has no key",
+    "enforced_mediation_unavailable": "it needs the approval queue in enforce mode and the Action Kernel",
+    "estop_engaged": "the emergency stop is on",
+}
+
+
 class VideoToolDispatcher:
     """``video_generate``: validates, then proposes one approval card; never runs here."""
 
@@ -767,8 +895,49 @@ class VideoToolDispatcher:
             raise ToolRPCValidationError(str(exc)) from None
         return dict(args)
 
+    def schema_overrides(self):
+        """H296 — the one provider the owner chose, with the models and options it takes; while
+        no video can be made, the reason and nothing to fill in."""
+        declared = INPUT_SCHEMA["properties"]
+        name, runtime = vp.chosen(), self.runtime()
+        try:
+            if runtime is None:
+                raise _Declined("video_generation_unavailable", "")
+            if not name:
+                raise _Declined("no_video_provider", "")
+            row = runtime._available(name, probe_signing=False)
+        except ValueError as exc:
+            why = _UNAVAILABLE.get(getattr(exc, "reason", ""), "video generation is not available on this hub")
+            return {"description": f"No video can be made now: {why}. Every call is refused.",
+                    "omit": [key for key in declared if key != "prompt"]}
+        shape = vp.request_shape(name)
+        properties = {
+            "provider": {"enum": [name], "description": f"{row.display}, chosen by the owner."},
+            "model": {"enum": shape["models"], "description": "The models Nerva has a checked price for."},
+            "duration": {"maximum": shape["seconds"]},
+            "aspect_ratio": {"enum": shape["aspect_ratios"]},
+            "resolution": {"enum": shape["resolutions"]},
+            "operation": {"enum": shape["operations"]},
+        }
+        if row.own:
+            return {
+                "description": f"Propose one video with {row.display}, from text. It costs nothing; the owner approves each one.",
+                "properties": {**{key: value for key, value in properties.items() if key not in shape["unused"]},
+                               "model": {"enum": shape["models"], "description": "The models of this backend; the first is the default."}},
+                "required": shape["required"], "omit": shape["unused"],
+            }
+        ways = [text for key, text in (("image", "from a still image"), ("reference_images", "from reference images"),
+                                       ("operation", "or edit or extend one Nerva made")) if key not in shape["unused"]]
+        return {
+            "description": f"Propose one paid video with {row.display}: from text, {', '.join(ways)}. The owner approves "
+                           "each one with its cost estimate.",
+            "properties": {key: value for key, value in properties.items() if key not in shape["unused"]},
+            "required": shape["required"], "omit": shape["unused"],
+        }
+
     def intake(self, actor, args):
         from ..action_origin import current_action_origin
+        from ..autonomy.queue import KernelRefused
         from ..tool_rpc import ToolRPCValidationError
 
         runtime = self.runtime()
@@ -780,6 +949,8 @@ class VideoToolDispatcher:
             raise ToolRPCValidationError(exc.reason) from None
         except vp.VideoRequestError as exc:
             raise ToolRPCValidationError(str(exc)) from None
+        except KernelRefused:                # Tool-RPC answers it with the kernel's reason
+            raise
         except Exception:
             raise ToolRPCValidationError("video_proposal_refused") from None
 
@@ -798,6 +969,7 @@ def register_video_tool(server, runtime, approved_task):
         description=DESCRIPTION,
         input_schema=INPUT_SCHEMA, capability_id=f"tool:{TOOL}",
         preflight=dispatcher.preflight, trusted_execution=True, gated_intake=dispatcher.intake,
+        schema_overrides=dispatcher.schema_overrides,
     )
     return dispatcher
 

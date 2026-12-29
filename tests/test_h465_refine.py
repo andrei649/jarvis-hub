@@ -279,8 +279,8 @@ def test_refine_names_why_it_did_nothing(result, reply):
 
 def test_refine_is_listed_in_help_for_the_owner_only():
     orch = _orch()
-    assert "/refine [focus]" in _dispatch(orch, "/help").reply
-    assert "/refine [focus]" not in _dispatch(orch, "/help", admin=False).reply   # not listed as theirs
+    assert "/refine [<focus>]" in _dispatch(orch, "/help").reply
+    assert "/refine [<focus>]" not in _dispatch(orch, "/help", admin=False).reply   # not listed as theirs
 
 
 def test_the_whole_snapshot_reaches_the_prompt_not_only_the_per_turn_window():

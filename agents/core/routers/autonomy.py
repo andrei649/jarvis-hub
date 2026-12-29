@@ -18,6 +18,7 @@ digest builders, …) stay inline at call time as in the originals.
 """
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime, UTC
@@ -27,11 +28,15 @@ from fastapi import APIRouter, Depends, Request, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from agents.core.autonomy.decision_reasons import Responder, responder_scope
+from agents.core.environments.sudo_password import KEEP_SECONDS
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import require_component
 
-from agents.core.web_helpers import nocache_json, error_json
+from agents.core.web_helpers import nocache_json, error_json, shown_json
 from agents.core.app_state import get_orch
+
+logger = logging.getLogger("jarvis.routers.autonomy")
 
 
 router = APIRouter(tags=["autonomy"])
@@ -72,29 +77,23 @@ async def autonomy_preview(req: Request):
         body = {}
     if not (body or {}).get("kind") and not (body or {}).get("title"):
         return JSONResponse({"error": "task with kind/title required"}, status_code=400)
-    return nocache_json(preview_task(body))
+    return shown_json(preview_task(body))
 
 
 @router.get("/api/autonomy/escalation/targets")
 async def escalation_targets():
     """H12.11 — which channels would receive an escalation (governed)."""
-    from agents.core.autonomy.escalation import EscalationRouter
+    from agents.core.autonomy.escalation import EscalationRouter, chosen_channels
     orch = get_orch()
     channels = getattr(orch, "channels", {}) if orch else {}
-    allow = None
-    if orch:
-        try:
-            allow = (orch._runtime_settings.get("autonomy", {}) or {}).get("escalation_channels")
-        except Exception:
-            allow = None
-    return nocache_json({"targets": EscalationRouter(channels, allow=allow).targets(),
+    return nocache_json({"targets": EscalationRouter(channels, allow=chosen_channels(orch)).targets(),
                          "available": sorted(channels.keys())})
 
 
 @router.post("/api/autonomy/escalate", dependencies=[Depends(admin_guard)])
 async def escalation_send(req: Request):
     """H12.11 — deliver an escalation to governed channels (admin)."""
-    from agents.core.autonomy.escalation import EscalationRouter, render_escalation
+    from agents.core.autonomy.escalation import EscalationRouter, chosen_channels, render_escalation
     orch = get_orch()
     channels = getattr(orch, "channels", {}) if orch else {}
     try:
@@ -106,20 +105,181 @@ async def escalation_send(req: Request):
         message = render_escalation(body["task"])
     if not message:
         return JSONResponse({"error": "message or task required"}, status_code=400)
-    allow = None
-    if orch:
-        try:
-            allow = (orch._runtime_settings.get("autonomy", {}) or {}).get("escalation_channels")
-        except Exception:
-            allow = None
-    router_ = EscalationRouter(channels, allow=allow)
+    router_ = EscalationRouter(channels, allow=chosen_channels(orch))
     return nocache_json(await router_.escalate(message, (body or {}).get("channels")))
+
+
+def _docket_parts(text: str) -> list[str]:
+    """*text* in parts of at most 400 UTF-16 units, the length at which Docket cuts a value."""
+    parts, units = [""], 0
+    for char in text:
+        size = 2 if ord(char) > 0xFFFF else 1
+        if units + size > 400:
+            parts.append("")
+            units = 0
+        parts[-1] += char
+        units += size
+    return parts
+
+
+def _review_media(preview: dict, task) -> None:
+    """The whole path or address a media card plays, or each file a storyboard joins, in the parts
+    Docket shows uncut."""
+    from agents.core.creative import render_job
+    from agents.core.media_approval import card_lines
+
+    lines = render_job.card_lines(task)
+    if lines:
+        preview["target"] = "this computer"
+        preview["summary"] = "Read which pictures and clips become one video before approving."
+    elif lines := card_lines(task):
+        preview["target"] = dict(lines)["device"]
+        preview["summary"] = "Read what plays and where before approving."
+    else:
+        return
+    preview["effects"] = [
+        {"field": name if index == 1 else f"{name} ({index})", "value": part}
+        for name, value in lines for index, part in enumerate(_docket_parts(value), 1)]
+
+
+def _review_goal(preview: dict, payload: dict) -> None:
+    """The whole goal card, the source of every script it runs included (H463), in the
+    parts Docket shows uncut."""
+    if preview["kind"] != "goal.approve":
+        return
+    from agents.core.autonomy.goal_contract import draft_from_payload
+    from agents.core.autonomy.goal_intake import card_lines
+
+    preview["summary"] = "Read the whole goal before approving. Its checks are fixed once you do."
+    try:
+        lines = card_lines(draft_from_payload(payload))
+    except (ValueError, RuntimeError):      # a contract or a budget that cannot be read
+        preview["effects"] = [{"field": "goal", "value": "This card cannot be read as a goal. "
+                               "Approving it opens nothing."}]
+        return
+    blocks: list[tuple[str, str]] = []
+    for line in lines:
+        if line.startswith("  | ") and blocks:
+            field, value = blocks[-1]
+            blocks[-1] = (field, value + "\n" + line[2:])
+            continue
+        field, found, value = line.partition(": ")
+        blocks.append((field, value) if found and len(field) <= 40 else ("note", line))
+    preview["effects"] = [
+        {"field": field if index == 1 else f"{field} ({index})", "value": part}
+        for field, value in blocks for index, part in enumerate(_docket_parts(value), 1)]
+
+
+def _review_publication(preview: dict, payload: dict) -> None:
+    """Everything a skill publishing card binds (H352): the repository, each file with its
+    digest, the package check and the text of the pull request, in the parts Docket shows uncut.
+    A card for a UI plugin (H211) the same: where it is from, its files, what it may read and ask.
+    And one for a git action (H186): the files, the message, the address and what an undo does.
+    For an extension and for a source of them (H148, H356): where it is from, what it asks for, its digests."""
+    card = payload.get("preview")
+    if (preview["kind"] not in ("skills.publish", "skills.publish_target", "ui_plugins.install", "git.action",
+                                "extensions.install", "extensions.source_add")
+            or not isinstance(card, dict)):
+        return
+    preview["summary"] = ("Read where the plugin is from and what it may do before approving. Its files are on the UI plugins page."
+                          if preview["kind"] == "ui_plugins.install" else
+                          "Read what is done, and to which files and branch, before approving. It is done only while everything is as shown here."
+                          if preview["kind"] == "git.action" else
+                          "Read what the extension asks for and where it is from before approving. Its code was shown before this was asked."
+                          if preview["kind"] == "extensions.install" else
+                          "Read which extensions this repository offers before approving. " + str(card.get("notice") or "")
+                          if preview["kind"] == "extensions.source_add" else "Read what goes to GitHub, and where, before approving.")
+    lines: list[tuple[str, str]] = []
+    for name, value in card.items():
+        if name == "files" and payload.get("action") == "publish" and isinstance(payload.get("files"), list):
+            value = [f"{f.get('path')} · {f.get('bytes')} bytes · SHA-256 {f.get('sha256')}"
+                     for f in payload["files"] if isinstance(f, dict)]
+        elif isinstance(value, dict):       # what the package asks for; "more" counts what is not listed
+            value = [f"{kind.replace('_', ' ')}: " + ", ".join(
+                map(str, asked) if isinstance(asked, list) else [f"{n} {what}" for what, n in asked.items()])
+                for kind, asked in value.items() if isinstance(asked, (list, dict)) and asked]
+        field = "file" if name == "files" else name.replace("_", " ")
+        lines += [(field, str(item)) for item in (value if isinstance(value, list) else [value])
+                  if item not in (None, "")]
+    preview["effects"] = [
+        {"field": field if index == 1 else f"{field} ({index})", "value": part}
+        for field, value in lines for index, part in enumerate(_docket_parts(value), 1)]
+
+
+def _tree_effects(tree: object) -> list[dict]:
+    """H402: the worktree that an edit is held to, and the branch it is on now."""
+    from agents.core.worktrees import tree_branch
+
+    if not isinstance(tree, str) or not tree:
+        return []
+    found = tree_branch(tree)
+    return [{"field": name if index == 1 else f"{name} ({index})", "value": part}
+            for name, value in (("tree", tree), *((("branch", found[1]),) if found else ()))
+            for index, part in enumerate(_docket_parts(value), 1)]
 
 
 def _review_tool_args(preview: dict, payload: dict) -> None:
     """Keep argument details on the admin card, out of shared previews and notifications."""
+    from agents.core.autonomy.dry_run import (
+        agent_request,
+        browser_request,
+        clip_request,
+        code_request,
+        outgoing_message,
+        script_request,
+    )
+
+    agent = agent_request({"kind": preview["kind"], "payload": payload})
+    if agent is not None:
+        preview["target"] = agent[0][1]
+        preview["summary"] = ("Starts this program on a copy of the project. It works there by itself for up to an hour, sees nothing "
+                              "else of this computer and reaches only the hosts listed here. Its changes stay on its branch.")
+        preview["effects"] = [{"field": name if index == 1 else f"{name} ({index})", "value": part} for name, text in agent
+                              for index, part in enumerate(_docket_parts(text), 1)]
+        return
+    script = script_request({"kind": preview["kind"], "payload": payload})
+    if script is not None:
+        preview["target"] = script[1][1]
+        preview["summary"] = ("Runs this script in a closed container without network, and gives it what is listed "
+                              "here. Read the script on the Skills page before approving.")
+        # In parts Docket shows uncut.
+        lines = [(name if index == 1 else f"{name} ({index})", part) for name, text in script
+                 for index, part in enumerate(_docket_parts(text), 1)]
+        preview["effects"] = [{"field": name, "value": part} for name, part in lines]
+        return
+    code = code_request({"kind": preview["kind"], "payload": payload})
+    if code is not None:
+        preview["target"] = code[0][1]
+        preview["summary"] = "Runs this code in a closed container. Read the code and what your yes covers before approving."
+        preview["effects"] = [{"field": name if index == 1 else f"{name} ({index})", "value": part} for name, text in code
+                              for index, part in enumerate(_docket_parts(text), 1)]
+        return
+    clip = clip_request({"kind": preview["kind"], "payload": payload})
+    if clip is not None:
+        preview["target"] = clip[0][1]
+        preview["summary"] = "Read the whole text and who gets it before approving."
+        preview["effects"] = [{"field": name if index == 1 else f"{name} ({index})", "value": part} for name, text in clip
+                              for index, part in enumerate(_docket_parts(text), 1)]
+        return
+    plan = browser_request({"kind": preview["kind"], "payload": payload})
+    if plan is not None:
+        preview["effects"] += [{"field": name if index == 1 else f"{name} ({index})", "value": part} for name, text in plan
+                               for index, part in enumerate(_docket_parts(text), 1)]
+        return
+    message = outgoing_message({"kind": preview["kind"], "payload": payload})
+    if message is not None:
+        to, text = message
+        preview["target"] = to
+        preview["summary"] = "Read the whole message and where it goes before approving."
+        preview["effects"] = [{"field": "to", "value": to}, *(
+            {"field": "message" if index == 1 else f"message ({index})", "value": part}
+            for index, part in enumerate(_docket_parts(text), 1))]
+        return
     tool = payload.get("tool")
     args = payload.get("args")
+    if tool in ("file_write", "file_delete") and preview["kind"] == f"toolrpc.{tool}" and isinstance(args, dict):
+        preview["effects"] += _tree_effects(args.get("tree"))
+        return
     if (tool not in ("terminal_run", "file_patch") or preview["kind"] != f"toolrpc.{tool}"
             or not isinstance(args, dict)):
         return
@@ -146,11 +306,39 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
             fields[key] = shown
 
     if tool == "terminal_run":
-        for key in ("target", "cwd", "command"):
+        from agents.core.child_terminal import CARD, card_facts, folder_inside
+
+        own, inside = card_facts(payload), folder_inside(payload, args.get("cwd"))
+        for key in ("target", "command") if inside is not None else ("target", "cwd", "command"):
             show(key)
-        preview["summary"] = "Review the command and destination. Changes may be permanent."
+        if own is not None:                  # H402: shown whole or, past what Docket shows, in parts
+            named = {"sub-agent's copy": own[0], "branch": own[1], **({"folder in it": inside} if inside else {})}
+            for name, value in named.items():
+                fields.update((name if index == 1 else f"{name} ({index})", part)
+                              for index, part in enumerate(_docket_parts(value), 1))
+        from agents.core.environments import terminal_sessions
+
+        if (line := terminal_sessions.card_facts(payload)) is not None:      # H138: whether typing is part of the yes
+            fields.update({"terminal": line[0], "typed input": line[1]})
+        risk = preview.get("command_risk") or {}
+        minutes, port = args.get("background_minutes"), args.get("ready_port")
+        goes_on = ""
+        if type(minutes) is int:             # H302
+            fields["background_minutes"] = minutes
+            from agents.core.environments.target_config import on_this_computer
+
+            most = args.get("background_output_mb")
+            if type(most) is int:            # H588
+                fields["background_output_mb"] = most
+            goes_on = (f"It keeps running in the background for up to {minutes} minutes"
+                       + ("" if on_this_computer(args.get("target")) else " on that machine, also while this hub is off or not connected")
+                       + (f", and the hub waits for port {port} to answer" if type(port) is int else "")
+                       + (f". It is ended once it printed more than {most} MB" if type(most) is int else "") + ".")
+        preview["summary"] = " ".join(filter(None, (
+            goes_on, CARD if own is not None else "", risk.get("summary"), "Review the command and destination. Changes may be permanent.")))
     else:
         show("tree")
+        fields.update((row["field"], row["value"]) for row in _tree_effects(args.get("tree")) if row["field"] == "branch")
         show("path")
         if isinstance(args.get("patch"), str) and args["patch"].strip():
             show("patch", quoted=True)
@@ -163,6 +351,25 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
         preview["summary"] = "Review the requested file changes before approving."
     preview["target"] = fields.get("path") or fields.get("target") or tool
     preview["effects"] = [{"field": key, "value": value} for key, value in fields.items()]
+
+
+async def _review_match(preview: dict, task, payload: dict) -> None:
+    """H304: say before the yes that an edit was not found word for word, or cannot be made."""
+    status = task.get("status") if isinstance(task, dict) else getattr(task, "status", None)
+    args = payload.get("args")
+    if preview["kind"] != "toolrpc.file_patch" or payload.get("tool") != "file_patch" or not isinstance(args, dict) or (
+            getattr(status, "value", status) != "blocked"):
+        return
+    from agents.core.file_tools import FileTools
+
+    try:
+        said = await asyncio.to_thread(lambda: FileTools.from_env().patch_outlook(args))
+    except Exception:
+        logger.warning("an edit is shown without how its text was found", exc_info=True)
+        return
+    if said:
+        preview["effects"] += [{"field": "match" if index == 1 else f"match ({index})", "value": part}
+                               for index, part in enumerate(_docket_parts(said), 1)]
 
 
 # Admin like every sibling autonomy read (ch05 gap 7): the preview echoes the
@@ -181,6 +388,10 @@ async def autonomy_task_preview(task_id: int):
     payload = task.get("payload") if isinstance(task, dict) else getattr(task, "payload", None)
     if isinstance(payload, dict):
         _review_tool_args(preview, payload)
+        _review_media(preview, task)
+        _review_goal(preview, payload)
+        _review_publication(preview, payload)
+        await _review_match(preview, task, payload)
     return nocache_json(preview)
 
 
@@ -203,8 +414,9 @@ async def autonomy_call(body: CallRequestBody):
     orch = get_orch()
     cb = getattr(orch, "call_broker", None) if orch else None
     if cb is None:
-        q = getattr(orch, "autonomy_queue", None) if orch else None
-        cb = CallBroker(enqueue=q.enqueue if q is not None else None)
+        from agents.core.routers._component import task_intake
+
+        cb = CallBroker(enqueue=task_intake(orch))
     result = cb.request(body.to, body.message, provider=body.provider,
                         reason=body.reason, agent=body.agent)
     return nocache_json(result, status_code=200 if result.get("ok") else 422)
@@ -278,6 +490,10 @@ def _recalled_waiting(orch) -> int:
 _WAITING_STATUSES = frozenset({"proposed", "blocked", "deferred"})
 
 
+#: What can set a mode besides the global dial (``mode.InForce.source``).
+_MODE_SOURCES = frozenset({"agent", "floor", "managed", "room", "unreadable"})
+
+
 def _mode_projection(orch, task) -> dict:
     """H484 — the approval mode that applies to a waiting task's agent right now
     (``approval_mode``) and the one it was held under (``asked_under``, when recorded).
@@ -287,7 +503,9 @@ def _mode_projection(orch, task) -> dict:
     status = getattr(task, "status", None)
     if str(getattr(status, "value", status)) not in _WAITING_STATUSES:
         return {}
-    shown = {"approval_mode": approval_mode.describe(orch, getattr(task, "agent", None))}
+    room = getattr(getattr(orch, "autonomy_queue", None), "task_room", None)
+    shown = {"approval_mode": approval_mode.describe(orch, getattr(task, "agent", None),
+                                                     room(task.id) if callable(room) else None)}
     # The mode in force when the task was held, and whether the mode itself is why it
     # asks — recorded by the worker at that moment. Absent for a task held another way.
     lookup = getattr(getattr(orch, "autonomy_queue", None), "ask_context", None)
@@ -295,7 +513,7 @@ def _mode_projection(orch, task) -> dict:
     if (isinstance(asked, dict) and asked.get("mode") in approval_mode.MODES
             and asked.get("global") in approval_mode.MODES):
         shown["asked_under"] = {"mode": asked["mode"],
-                                "source": "agent" if asked.get("source") == "agent" else "global",
+                                "source": asked["source"] if asked.get("source") in _MODE_SOURCES else "global",
                                 "global": asked["global"], "by_mode": asked.get("by_mode") is True}
     if isinstance(asked, dict) and isinstance(asked.get("delegated"), dict):
         # H400 review (M2): a sub-agent asked for this, on behalf of an agent's turn.
@@ -346,7 +564,7 @@ async def autonomy_list(
         visible = {task.id for task in tasks}
         groups = [group for group in orch.autonomy_queue.pending_groups()
                   if set(group['member_ids']) <= visible]
-    return nocache_json({"tasks": [{**_approval_projection(t, _task_judge(orch)),
+    return shown_json({"tasks": [{**_approval_projection(t, _task_judge(orch)),
                                    **_consent_projection(orch.autonomy_queue, t),
                                    **_mode_projection(orch, t)} for t in tasks], "total": len(tasks),
                          **_task_judge_status(orch), **({'groups': groups} if groups else {})})
@@ -358,7 +576,7 @@ async def autonomy_status():
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    return nocache_json({
+    return shown_json({
         "stats": orch.autonomy_queue.stats(),
         "interrupt_budget_remaining": orch.autonomy.budget.remaining(),
         "interrupt_budget_per_day": orch.autonomy.budget.per_day,
@@ -449,7 +667,7 @@ async def autonomy_submit(body: AutonomyTaskBody, request: Request):
     from agents.core.autonomy.inbox import OwnerTaskRegistrationContext
 
     context = OwnerTaskRegistrationContext.from_request(await request.json())
-    from agents.core.autonomy.queue import TaskApprovalExpired
+    from agents.core.autonomy.queue import IntakeRefused, TaskApprovalExpired, intake_refusal
     try:
         task = await orch.autonomy.submit(
             agent=body.agent.strip().lower(), kind=body.kind.strip(),
@@ -461,7 +679,9 @@ async def autonomy_submit(body: AutonomyTaskBody, request: Request):
         # Return committed durable IDs, never raw exception text or an implied approval.
         return nocache_json({"error": "approval deadline elapsed",
                              "expired_task_ids": [task.id for task in exc.batch.tasks]}, status_code=409)
-    return nocache_json({"ok": True, "task": task.to_dict()})
+    except IntakeRefused as exc:
+        return nocache_json({"error": str(exc), **intake_refusal(exc)}, status_code=403)
+    return shown_json({"ok": True, "task": task.to_dict()})
 
 
 @router.post('/autonomy/tasks/groups/{group_id}/reject', dependencies=[Depends(admin_guard)])
@@ -471,13 +691,15 @@ async def autonomy_reject_group(group_id: str, body: AutonomyGroupRejectBody):
         return JSONResponse({'error': 'not initialized'}, status_code=503)
     from agents.core.autonomy.queue import TaskQueueError
     try:
-        rejected = await orch.autonomy.reject_group(group_id, snapshot=body.snapshot,
-                                                   member_ids=body.member_ids, decided_by='admin', reason=body.reason)
+        with responder_scope(Responder.owner_web()):
+            rejected = await orch.autonomy.reject_group(group_id, snapshot=body.snapshot,
+                                                        member_ids=body.member_ids, decided_by='admin',
+                                                        reason=body.reason)
     except TaskQueueError as exc:
         return error_json(exc, 409, "approval group changed")
     if rejected is None:
         return JSONResponse({'error': 'approval group changed'}, status_code=409)
-    return nocache_json({'ok': True, 'tasks': [task.to_dict() for task in rejected]})
+    return shown_json({'ok': True, 'tasks': [task.to_dict() for task in rejected]})
 
 
 @router.post("/autonomy/tasks/{task_id}/decision", dependencies=[Depends(admin_guard)])
@@ -486,15 +708,50 @@ async def autonomy_decide(task_id: int, body: AutonomyDecisionBody):
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    from agents.core.autonomy.queue import TaskQueueError
+    from agents.core.autonomy.queue import EditHoldsMask, TaskQueueError, decision_refusal
     try:
-        task = await orch.autonomy.apply_decision(
-            task_id, body.action.strip().lower(), decided_by="admin", payload=body.payload,
-            reason=body.reason,
-        )
+        with responder_scope(Responder.owner_web()):
+            task = await orch.autonomy.apply_decision(
+                task_id, body.action.strip().lower(), decided_by="admin", payload=body.payload,
+                reason=body.reason,
+            )
+    except EditHoldsMask as e:
+        return error_json(e, 409, EditHoldsMask.__doc__)
     except TaskQueueError as e:
+        told = decision_refusal(e)
+        if told is not None:
+            return error_json(e, 409, told["detail"], extra={"reason": told["reason"]})
         return error_json(e, 409, "decision could not be applied")
-    return nocache_json({"ok": True, "task": task.to_dict()})
+    return shown_json({"ok": True, "task": task.to_dict()})
+
+
+@router.post("/autonomy/tasks/{task_id}/sudo-password", dependencies=[Depends(admin_guard)])
+async def autonomy_sudo_password(task_id: int, request: Request):
+    """Hold the `sudo` password the owner typed for one waiting command (H226).
+
+    It decides nothing. It stays in memory for two minutes at most, for this exact request, and is
+    used once if the owner approves it. The answer and every refusal name no part of it."""
+    from agents.core.channels.pending_owner import note_prompt
+
+    orch = get_orch()
+    held = getattr(getattr(orch, "autonomy", None), "sudo_passwords", None)
+    if held is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    task = orch.autonomy_queue.get(task_id)
+    if task is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if str(getattr(task.status, "value", task.status)) not in _WAITING_STATUSES or not held.asks(task):
+        return JSONResponse({"error": "this request takes no password"}, status_code=409)
+    try:
+        held.keep(task, body.get("password") if isinstance(body, dict) else None)
+    except ValueError:
+        return JSONResponse({"error": "password: one line of at most 1024 characters"}, status_code=400)
+    await note_prompt(orch, "sudo", "answered", session=None)
+    return nocache_json({"ok": True, "keeps_seconds": int(KEEP_SECONDS)})
 
 
 def _consent_admin_current(request: Request, orch) -> bool:
@@ -508,7 +765,10 @@ def _consent_admin_current(request: Request, orch) -> bool:
         supplied = request.headers.get('x-admin-token', '')
         if web._admin_credential_ok(supplied):
             return True
-        if not supplied and web._owner_session_ok(request):   # H509 owner browser session
+        if supplied:   # rotated since the guard let it in: a refused secret like any other
+            if web._admin_configured():
+                web._refuse_row(request, "admin", "invalid", web._audit_origin(request))
+        elif web._owner_session_ok(request):   # H509 owner browser session
             return True
         return (not web._admin_configured()
                 and web._real_client_host(request) in web._LOCALHOSTS)
@@ -531,13 +791,14 @@ async def autonomy_consent(task_id: int, body: AutonomyConsentBody, request: Req
         live=lambda: _consent_admin_current(request, orch),
     )
     try:
-        result = await apply(task_id, body.revision, choice=body.choice,
-                             actor=actor, reason=body.reason)
+        with responder_scope(Responder.owner_web()):
+            result = await apply(task_id, body.revision, choice=body.choice,
+                                 actor=actor, reason=body.reason)
     except TaskQueueError as exc:
         return error_json(exc, 409, 'consent offer changed')
     if result is None:
         return JSONResponse({'error': 'consent offer changed'}, status_code=409)
-    return nocache_json({'ok': True, 'tasks': [task.to_dict() for task in result.tasks]})
+    return shown_json({'ok': True, 'tasks': [task.to_dict() for task in result.tasks]})
 
 
 @router.get("/autonomy/brief", dependencies=[Depends(admin_guard)])
@@ -633,7 +894,9 @@ async def autonomy_get_policy():
 
     An agent absent from ``agents`` runs at the global mode; one present runs at its own
     AUTO/ASK/OFF — except under a global OFF, which no override loosens. ``looser`` names
-    the agents whose override lets them ask less than the global mode."""
+    the agents whose override lets them ask less than the global mode. ``floor`` is the
+    least the hub may ask and who set it, already applied to ``global`` and ``agents``;
+    ``rooms`` the least each room asks."""
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
@@ -641,7 +904,9 @@ async def autonomy_get_policy():
 
     return nocache_json({"global": approval_mode.global_mode(orch),
                          "agents": approval_mode.agent_modes(orch),
-                         "looser": approval_mode.looser_overrides(orch)})
+                         "looser": approval_mode.looser_overrides(orch),
+                         "floor": approval_mode.floor_in_force(orch),
+                         "rooms": approval_mode.room_modes(orch)})
 
 
 class AutonomyPolicyBody(BaseModel):
@@ -734,34 +999,61 @@ def _approval_projection(task, judge=None) -> dict:
     d["reversible"] = reversible
     d["tier_name"] = tier_name
     d["reversibility"] = "reversible" if reversible else "irreversible"
+    from agents.core.autonomy.file_undo import kept_copy
+
+    # What the running queue does counts, not what the environment asks for.
+    mode = getattr(getattr(get_orch(), "autonomy_queue", None), "mediation_mode", None)
+    kept = kept_copy(task.kind, mode if isinstance(mode, str) else None)   # the tier decides who may approve it; this, what can be taken back
     manifest = manifest_for_action(str(task.kind))
     d["capability_id"] = manifest.id if manifest is not None else None
     d["rollback"] = asdict(manifest.rollback) if manifest is not None else None
+    if kept is not None:
+        d["kept_copy"], d["rollback"] = kept, {"description": kept["text"]}
+    from agents.core.autonomy.terminal_risk import task_risk
+
+    risk = task_risk(task)   # H481: what the command on this card would do, in every spelling
+    if risk is not None:
+        d["command_risk"] = risk
+    # H226: the terminal that approves this card may hand over the `sudo` password it needs.
+    held = getattr(getattr(get_orch(), "autonomy", None), "sudo_passwords", None)
+    if held is not None and held.asks(task):
+        d["sudo_password"] = True
     return d
 
 
 @router.get("/autonomy/approvals", dependencies=[Depends(admin_guard)])
-async def autonomy_approvals():
-    """Pending approvals split into reversible vs irreversible buckets (H12.1)."""
+async def autonomy_approvals(kind: Annotated[str | None, Query(max_length=100)] = None, postponed: bool = False):
+    """Pending approvals split into reversible vs irreversible buckets (H12.1). ``kind`` asks for the
+    cards of one kind only, however many others wait before them, and ``postponed`` adds the deferred
+    ones, which can still be answered (H021)."""
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core.autonomy import approval_contract
     from agents.core.autonomy import mode as approval_mode
+    from agents.core.autonomy.irreversible import PENDING_MAX
 
-    pending = orch.autonomy_queue.pending_decisions()
+    pending = (orch.autonomy_queue.pending_decisions(kind=kind, postponed=postponed, limit=PENDING_MAX)
+               if kind or postponed else orch.autonomy_queue.pending_decisions())
     # H484: every card says which mode applies to its agent right now (_mode_projection).
+    # H654: the conversation a card was asked in, so a chat that is opened again can offer it.
+    asked_in = getattr(orch.autonomy_queue, "asking_chat", None)
     annotated = [{**_approval_projection(t, _task_judge(orch)),
+                  **({"asked_in_chat": asked_in(t)} if callable(asked_in) else {}),
                   **_consent_projection(orch.autonomy_queue, t),
                   **_mode_projection(orch, t)} for t in pending]
     reversible = [t for t in annotated if t["reversible"]]
     irreversible = [t for t in annotated if not t["reversible"]]
-    return nocache_json({
+    return shown_json({
         "pending": annotated,
         "mode": approval_mode.global_mode(orch),
         "recalled_waiting": _recalled_waiting(orch),
         **_task_judge_status(orch),
         "reversible": reversible,
         "irreversible": irreversible,
+        # H487: what waits as a tool card (an MCP server's question, a client's request) and
+        # how the last requests of either kind were answered, one shape for both.
+        **await approval_contract.inbox_rows(orch),
         "counts": {
             "total": len(annotated),
             "reversible": len(reversible),

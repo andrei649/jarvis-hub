@@ -14,5 +14,11 @@ the procedure is in `docs/hermes/ADOPT_LANE.md`.
 The skill catalog under `skills/` and `optional-skills/` (slice 3) is copied byte-identical,
 with no rewrite; `SKILLS_CATALOG.json` (written by Nerva) indexes every upstream skill folder.
 
+Every skill names its author and license in its own `SKILL.md`. Six of the vendored ones are
+Apache-2.0, not MIT: `impeccable` (Paul Bakaus), and `3-statement-model`, `comps-analysis`,
+`lbo-model`, `merger-model` and `pptx-author` (Anthropic, adapted by Nous Research). The text of
+that license is `LICENSE` at the root of this repository. A skill that came with a license
+file of its own keeps it beside its `SKILL.md`.
+
 The MCP server catalog under `optional-mcps/` (slice 5) is copied byte-identical, one
 `manifest.yaml` per folder, with no rewrite; its `MANIFEST.json` rows are its index.

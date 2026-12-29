@@ -50,6 +50,8 @@ SPEC_VOCABULARY = {
     "atspi_unavailable",
     "target_elevated",
     "desktop_dependency_unavailable",
+    "desktop_host_disabled",
+    "desktop_driver_failed",
     "local_vlm_not_proven_local",
 }
 
@@ -129,16 +131,19 @@ def test_headless_refuses_platform_and_touches_no_permission_call():
     assert hp.desktop_operator_available(probe) is False
 
 
-def test_windows_without_either_uia_backend_is_a_dependency_refusal():
-    probe = hp.probe_host({}, _importer("mss"), _calls(process_elevated=lambda: False), sys_platform="win32")
+@pytest.mark.parametrize("installed", [(), ("uiautomation",)])
+def test_windows_without_pywinauto_is_a_dependency_refusal(installed):
+    """uiautomation is reported but is not enough: the Windows driver imports only pywinauto."""
+    probe = hp.probe_host({}, _importer(*installed, "mss"), _calls(process_elevated=lambda: False), sys_platform="win32")
     assert probe.platform == "windows"
     assert probe.refusals == ("desktop_dependency_unavailable",)
-    assert probe.deps["pywinauto"] is False and probe.deps["uiautomation"] is False
+    assert probe.deps["pywinauto"] is False and probe.deps["uiautomation"] is bool(installed)
+    assert hp.desktop_operator_available(probe) is False
 
 
-@pytest.mark.parametrize("backend", ["pywinauto", "uiautomation"])
-def test_windows_with_one_uia_backend_is_available(backend):
-    probe = hp.probe_host({}, _importer(backend, "mss"), _calls(process_elevated=lambda: False), sys_platform="win32")
+@pytest.mark.parametrize("installed", [("pywinauto",), ("pywinauto", "uiautomation")])
+def test_windows_with_pywinauto_is_available(installed):
+    probe = hp.probe_host({}, _importer(*installed, "mss"), _calls(process_elevated=lambda: False), sys_platform="win32")
     assert probe.refusals == ()
     assert probe.ok is True
     assert hp.desktop_operator_available(probe) is True

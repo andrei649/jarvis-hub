@@ -44,6 +44,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from agents.core import owner_clock
 from agents.core.autonomy.run_barriers import describe, until
 
 SCHEMA = "nerva.company.brief.v1"
@@ -179,7 +180,7 @@ def _run_headline(snapshot: Mapping[str, Any], now: float) -> str:
     held = _held(snapshot)
     if held:
         since = _finite(dict(snapshot.get("hold") or {}).get("since"))
-        at = f" since {time.strftime('%H:%M', time.localtime(since))}" if since else ""
+        at = f" since {owner_clock.shown(since, '%H:%M')}" if since else ""
         return f"held — {held}{at}; it reads again on the next sweep"
     text = _STATUS_TEXT.get(status, status or "in an unknown state")
     stop_reason = str(run.get("stop_reason") or "")
@@ -202,6 +203,11 @@ def _verdict_lines(snapshot: Mapping[str, Any]) -> list[str]:
     """The graders' words, or the absence of them stated plainly."""
     verdicts = {v["role"]: v for v in snapshot.get("verdicts") or ()}
     lines: list[str] = []
+    # H593: each attempt that ended with a check unmet, before what came of the run.
+    for closed in snapshot.get("unmet_attempts") or ():
+        unmet = "; ".join(str(line) for line in closed.get("unmet") or ())
+        lines.append(_clip(f"· attempt {closed.get('attempt')} of {closed.get('of')} left a check "
+                           + (f"unmet: {unmet}" if unmet else "unmet")))
     judge = verdicts.get("judge")
     verifier = verdicts.get("verifier")
     if judge is None and verifier is None:

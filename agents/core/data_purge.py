@@ -40,6 +40,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import shutil
 import sqlite3
 import time
@@ -52,7 +53,8 @@ from agents.core import install_identity as _install_identity
 from agents.core import profile_endpoint as _profile_endpoint
 from agents.core.automation_contracts import ContractTemplate, contract_denial, predicate
 from agents.core.ingestion.lifecycle import PRIVATE_INGESTION_ROOTS, legacy_import_status
-from agents.core.paths import data_root
+from agents.core.paths import LOCKS_DIR, data_root
+from agents.core.persistence.json_store import live_stores
 from agents.core.session_files import NON_SESSION_STEMS
 from agents.core.validation import is_valid_session_id
 
@@ -86,6 +88,8 @@ KEEP_FILES: frozenset[str] = frozenset({
     # H694: the kill switch every profile of the install obeys sits in the default root.
     # It is a safety control, not owner content: a forget must never resume the hubs.
     _estop.SENTINEL_NAME,
+    # The stop of this data root. Emptied with the rest, it was lifted at the next start.
+    "kill_switch.json",
     # H400: the owner's pause on new sub-agents (under ``subagents/``). A safety control
     # like the kill switch: a forget must never resume spawning. Its body is at most a
     # short reason the owner typed when pausing.
@@ -97,6 +101,9 @@ KEEP_FILES: frozenset[str] = frozenset({
 # inode and two writers would both hold "the" lock (the hazard HUB_LOCK_FILE is kept for).
 KEEP_SUFFIXES: tuple[str, ...] = (".json.lock",)
 KEEP_DIRS: frozenset[str] = frozenset({
+    # The locks of a data root with no writable neighbour (paths.lock_beside): empty files that the
+    # hub holds while it runs. Unlinked, a second holder would lock a new file beside the first.
+    LOCKS_DIR,
     "security",         # append-only audit chain + intent log: compliance evidence
     # Nerva Workspace (`business/`: workspace.db, files/, secrets.enc): the COMPANY's
     # accounts, documents, reports and tamper-evident audit trail, not the owner's personal
@@ -120,8 +127,8 @@ PURGE_PRIVATE_DIRS: tuple[str, ...] = PRIVATE_INGESTION_ROOTS
 # directory the sweep never walks, so the purge's own recovery path was never at risk.
 #
 # What the entry actually retained was ordinary owner-triggered snapshots.
-# `POST /api/admin/backup` calls create_backup() with no key, so unless
-# JARVIS_BACKUP_KEY happens to be set the archive is an UNENCRYPTED .tar.gz of the whole
+# `POST /api/admin/backup` called create_backup() with no key, so before H253, unless
+# JARVIS_BACKUP_KEY happened to be set, the archive was an UNENCRYPTED .tar.gz of the whole
 # data root — notes, canvas, session transcripts, run-history previews, tokens/,
 # settings.db — written to `<root>/backups`.
 #
@@ -171,6 +178,8 @@ PURGE_MEMORY_FILES: tuple[str, ...] = (
     "cognition/user_core.json.sha256",
     "cognition/user_core.json.added",
     "cognition/living_tiers.json",
+    # H206: the entities the owner edited on the memory map, with their properties.
+    "cognition/graph_edits.json",
     "house/private_graph.enc",
     "house/private_graph.cipher.salt",
 )
@@ -200,7 +209,8 @@ def _data_purge_contract_template() -> ContractTemplate:
         return view.get("action") == "purge_data"
 
     def source_known(view, now):
-        return view.get("source") in {"function", "api.admin.forget"}
+        return view.get("source") in {"function", "api.admin.forget", "api.sessions.prune", "api.sessions.delete",
+                                       "api.sessions.purge_copies", "api.admin.memory.clear"}
 
     def flags_are_bool(view, now):
         return isinstance(view.get("backup_first"), bool) and isinstance(view.get("memory"), bool)
@@ -274,8 +284,17 @@ def _delete_all_virtual_rows(conn: sqlite3.Connection, table: str, sql: str,
     skipped silently."""
     quoted = '"' + table.replace('"', '""') + '"'
     try:
-        held = conn.execute(" ".join(("SELECT count(*) FROM", quoted))).fetchone()[0]
-        conn.execute(" ".join(("DROP TABLE", quoted)))
+        try:
+            held = conn.execute(" ".join(("SELECT count(*) FROM", quoted))).fetchone()[0]
+            conn.execute(" ".join(("DROP TABLE", quoted)))
+        except sqlite3.DatabaseError:
+            # H693: a damaged word index must not keep the owner's text from being erased.
+            if "using fts5" not in sql.lower():
+                raise
+            from agents.core.memory import cjk_fts  # only here: its package loads the model router
+
+            held = 0                             # what it cannot count is not claimed
+            cjk_fts.drop_index(conn, table)
         # The statement SQLite itself stored for this table (sqlite_master), not input.
         conn.execute(sql)
     except sqlite3.Error as exc:
@@ -381,6 +400,9 @@ def _is_kept(rel: Path) -> bool:
         return True
     if rel.name.endswith(KEEP_SUFFIXES):
         return True
+    # H451: the same hazard for the job store's locks, one of which the hub holds for life.
+    if _backup.is_job_lock(parts):
+        return True
     return _sqlite_base_name(rel.name) in KEEP_FILES
 
 
@@ -398,6 +420,26 @@ def _reset_json_preserving_shape(path: Path) -> str:
     empty = "[]" if head == "[" else "{}"
     path.write_text(empty, encoding="utf-8")
     return empty
+
+
+def _empty_live_stores(root: Path) -> tuple[int, list[str]]:
+    """Empty the JSON stores that this process holds, before their files go. Afterwards would
+    leave a moment in which a save writes the old text back. Returns how many, and what could
+    not be emptied."""
+    emptied, failed = 0, []
+    for store in live_stores(root):
+        rel = store.path.resolve().relative_to(root.resolve())
+        if not store.emptied_by_forget or _is_kept(rel):
+            continue
+        try:
+            if not store.empty_in_memory(STORE_LOCK_WAIT_S):
+                raise TimeoutError(f"it stayed busy for {STORE_LOCK_WAIT_S:g} s")
+            emptied += 1
+        except Exception as exc:
+            logger.warning("purge: %s could not be emptied in memory", rel.as_posix(), exc_info=True)
+            failed.append(f"{rel.as_posix()}, which the hub still holds ({type(exc).__name__}): "
+                          "restart the hub and run the forget again")
+    return emptied, failed
 
 
 def _purge_everything_but_keep(root: Path) -> dict:
@@ -422,6 +464,12 @@ def _purge_everything_but_keep(root: Path) -> dict:
         if _is_kept(rel):
             continue
         name = rel.as_posix()
+        # The key directory can be inside the data root (a container whose home is the data volume). Its
+        # keys open the recovery archive this forget has just made and the backups the owner keeps, and
+        # sign the logs that stay: without theirs, every entry would read as tampered with.
+        if _backup.is_a_key_in_use(path):
+            report.setdefault("kept_keys", []).append(name)
+            continue
         # Never follow an owner-controlled symlink during destructive erasure.
         # Remove the reference itself, whether it points at a file, directory, or
         # missing target; an external target is outside this data root's authority.
@@ -466,6 +514,30 @@ def _purge_everything_but_keep(root: Path) -> dict:
         if d.is_dir():
             shutil.rmtree(d, ignore_errors=True)
     return report
+
+
+def preview(source_root: Optional[str] = None) -> dict:
+    """What :func:`purge_data` erases under the data root and what it leaves there, by the rules
+    of the sweep above. Reads names and sizes only.
+
+    ``{"erased": [...], "kept": [...], "chat_copies": n, "old_copies": n}``; a row is one entry of
+    the data root: ``{"name", "files", "bytes"}``. Beside it go ``chat_copies``, the copies of
+    deleted chats, and ``old_copies``, the safety copies that the new one replaces."""
+    root = Path(source_root) if source_root else data_root()
+    rows: dict[str, dict[str, dict]] = {"erased": {}, "kept": {}}
+    for path in sorted(root.rglob("*")) if root.is_dir() else ():
+        link = path.is_symlink()
+        if not link and not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        kept = _is_kept(rel) or _backup.is_a_key_in_use(path)
+        row = rows["kept" if kept else "erased"].setdefault(rel.parts[0], {"name": rel.parts[0], "files": 0, "bytes": 0})
+        row["files"] += 1
+        with contextlib.suppress(OSError):      # gone since it was listed
+            row["bytes"] += path.lstat().st_size
+    return {"erased": list(rows["erased"].values()), "kept": list(rows["kept"].values()),
+            "chat_copies": len(_deleted_chat_copies(root)[1]),
+            "old_copies": len(_backup._stale_pre_forget_archives(None, root, coming=1))}
 
 
 #: H423 review — the core rings, each removed with its digest under the ring's own file
@@ -539,11 +611,12 @@ def _purge_memory_at_rest(root: Path, live_session_ids: Iterable[str] = ()) -> d
     sessions = {s for s in live_session_ids if is_valid_session_id(s)}
     for jl in root.glob("*.jsonl"):
         stem = jl.stem
+        stem = stem.removesuffix(".earlier")          # H640: a full chat's older messages
         if stem not in _NON_SESSION_JSONL and is_valid_session_id(stem):
             sessions.add(stem)
     for sid in sorted(sessions):
         removed = False
-        for suffix in (".json", ".jsonl"):
+        for suffix in (".json", ".jsonl", ".earlier.jsonl"):
             p = root / f"{sid}{suffix}"
             if p.exists():
                 p.unlink()
@@ -557,6 +630,41 @@ def _purge_memory_at_rest(root: Path, live_session_ids: Iterable[str] = ()) -> d
     if session_index.clear(root):
         report["files"].append(session_index.INDEX_NAME)
     return report
+
+
+def _deleted_chat_copies(root: Path) -> tuple[Path, list[str], bool]:
+    """Their folder, the names of the copies in it, and whether it could not be listed."""
+    from agents.core.session_archive import BACKUP_SUFFIX
+
+    folder = _backup.pre_forget_dir(root) / "sessions"
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return folder, [], False
+    except OSError:
+        logger.warning("purge: the copies of deleted chats could not be listed", exc_info=True)
+        return folder, [], True
+    # A copy, or the half of one a stopped write left.
+    return folder, [name for name in names if name.endswith(BACKUP_SUFFIX)
+                    or (name.startswith(".session-") and name.endswith(".tmp"))], False
+
+
+def _purge_deleted_chat_copies(root: Path) -> tuple[int, list[str]]:
+    """Erase the backups that permanent chat deletes left beside the pre-forget archive:
+    how many went, and which are still there. Never raises, so a copy another program holds
+    open cannot stop the rest of a forget."""
+    removed, left = 0, []
+    folder, names, unreadable = _deleted_chat_copies(root)
+    if unreadable:
+        return 0, [f"copies of deleted chats: {folder}"]
+    for name in names:
+        try:
+            (folder / name).unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            logger.warning("purge: a copy of a deleted chat could not be erased", exc_info=True)
+            left.append(f"copy of a deleted chat: {folder / name}")
+    return removed, left
 
 
 async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
@@ -594,13 +702,50 @@ async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
     _forget_in_flight(orch, mem, erasing=True)
     try:
         await _clear_live_stores(orch, mem, cleared, _note_failure)
+        if (terminals := getattr(getattr(orch, "processes", None), "terminals", None)) is not None:
+            terminals.forget()          # H138: what the open ones showed is in memory only
+        from .environments import docker_session
+
+        if (containers := docker_session.of(getattr(orch, "processes", None))) is not None:
+            for name in await containers.forget():       # H280: one that runs would write its files again
+                _note_failure(f"the container session of {name}", RuntimeError("its container could not be ended"))
     finally:
         _forget_in_flight(orch, mem, erasing=False)
         await cancel()
     return cleared, failed
 
 
+def keep_where_data_is_left(orch) -> list[str]:
+    """After the sweep of the files: write down again which services outside may still hold what was
+    forgotten, by address only. Swept with the rest, the next start would not know of them and the
+    next forget would answer that nothing is left. Returns what could not be written. Blocking."""
+    failed, mem = [], getattr(orch, "memory", None)
+    for name in ("graph_edits", "_places"):
+        write = getattr(getattr(mem, name, None), "after_forget", None)
+        if callable(write):
+            try:
+                write()
+            except Exception as exc:
+                logger.warning("the services that may still hold data could not be written down", exc_info=True)
+                failed.append(f"the record of the services outside that may still hold data: {type(exc).__name__}")
+    return failed
+
+
 async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> None:
+    from agents.core.after_turn import settled
+
+    # H426: a write already under way ends before the files go, or the forget says so.
+    if mem is not None and not await settled(orch, timeout=STORE_LOCK_WAIT_S):
+        _note_failure("conversation being saved", TimeoutError("a chat was still being written"))
+    # H432: the timeline of facts, from which recall answers and the map is drawn. Before
+    # the map: a sentence said while a store is being emptied would draw the old facts again.
+    facts = getattr(orch, "bitemporal", None)
+    if facts is not None and hasattr(facts, "clear_memory"):
+        try:
+            facts.clear_memory()
+            cleared.append("facts")
+        except Exception as exc:
+            _note_failure("facts", exc)
     if mem is not None and hasattr(mem, "clear"):
         try:
             await mem.clear()
@@ -639,6 +784,19 @@ async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> No
                     cleared.append(attr)
                 except Exception as exc:
                     _note_failure(attr, exc)
+            left = getattr(mem, "_forget_where_left", None)     # the services search memory was moved from
+            if callable(left):
+                try:
+                    await left({"all": True})
+                except Exception as exc:
+                    _note_failure("search memory left elsewhere", exc)
+            left = getattr(getattr(mem, "graph_edits", None), "forget_where_left", None)
+            if callable(left):                                  # H432: and the Neo4j it was moved from
+                try:
+                    if await asyncio.to_thread(left):
+                        cleared.append("graph left in Neo4j")
+                except Exception as exc:
+                    _note_failure("graph left in Neo4j", exc)
         finally:
             if locked:
                 store_lock.release()
@@ -705,6 +863,15 @@ async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> No
                 cleared.append("memory_proposals")
         except Exception as exc:
             _note_failure("memory_proposals", exc)
+    # H206: the owner's map edits, in memory only as above: the live copy would otherwise
+    # write the forgotten entities back with the next edit.
+    edits = getattr(getattr(orch, "memory", None), "graph_edits", None)
+    if edits is not None and hasattr(edits, "clear_memory"):
+        try:
+            edits.clear_memory()
+            cleared.append("graph_edits")
+        except Exception as exc:
+            _note_failure("graph_edits", exc)
     # H403: the review summaries waiting for the owner's next reply can preview the facts
     # a review wrote or held. The live pool is emptied and saved at once, not left to the
     # sweep: they are derived lines with nothing to recover from the pre-forget archive,
@@ -729,6 +896,21 @@ async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> No
             cleared.append("todo_plans")
     except Exception as exc:
         _note_failure("todo_plans", exc)
+    # What the hub shows of its last work: the runs of workflows, the last reflection, the sub-agents
+    # and what the advisors of a committee said. Their files go with the sweep.
+    from agents.core.llm import moa
+
+    moa.clear_recent_runs()
+    for attr, empty in (("workflow_engine", lambda engine: engine.recent_runs.clear()),
+                        ("reflector", lambda reflector: reflector.forget()),
+                        ("subagents", lambda children: children.forget())):
+        if (holder := getattr(orch, attr, None)) is None:
+            continue
+        try:
+            if running := empty(holder):
+                raise RuntimeError(f"{running} still running; let them end or stop them, and run the forget again")
+        except Exception as exc:
+            _note_failure(attr, exc)
     # H20: drop the frozen core-block prompt snapshot — a purge is exactly the
     # case where snapshot staleness is unacceptable (forgotten facts must not
     # keep being injected until the session/day cache key rolls).
@@ -760,6 +942,20 @@ def _forget_in_flight(orch, mem, *, erasing: bool) -> None:
     """
     if mem is not None and hasattr(mem, "discard_pending_embeddings"):
         mem.discard_pending_embeddings()
+    if mem is not None:
+        # H426: nor is a message, or what a finished turn leaves behind, that is still queued.
+        from agents.core.memory.persist_lane import LANE
+
+        LANE.drop()
+        queue = getattr(orch, "__dict__", {}).get("_after_turn")
+        if queue is not None:
+            queue.discard()
+    if orch is not None:
+        from .observability.trace_export import forget as drop_waiting_traces
+
+        drop_waiting_traces(orch)
+        if (tracer := getattr(orch, "tracer", None)) is not None:
+            tracer.clear()                  # the first words of each question and answer
     if hasattr(orch, "_recall_purged"):
         orch._recall_purged(erasing=erasing)
 
@@ -820,9 +1016,14 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
     # The disk-backed store has no live cache to re-persist after this deletion.
     from .artifact_store import BinaryArtifactStore
     from .observability.egress_monitor import EGRESS_MONITOR
+    from .observability.tool_stats import TOOL_STATS
+    from .observability.trace_history import TRACE_HISTORY
+    from .token_calibration import CALIBRATION
     # The egress ledger's write-behind queue must not put back what this erases: events
     # recorded before the forget are dropped and the writer stays off the file until done.
-    with BinaryArtifactStore(root).forget(), EGRESS_MONITOR.forgetting(root):
+    # The counts of tool calls (H047) and of tokens (H048) are written behind too.
+    with (BinaryArtifactStore(root).forget(), EGRESS_MONITOR.forgetting(root), TOOL_STATS.forgetting(root),
+          CALIBRATION.forgetting(root), TRACE_HISTORY.forgetting(root)):
 
         if backup_first:
             # AUDIT-2c. Three deliberate changes from the old call, each closing a way the
@@ -838,9 +1039,12 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
             #   prune     old pre-forget archives are removed, because retaining N full copies
             #             of data the owner asked to be deleted is not a safety net.
             out_dir = _backup.pre_forget_dir(root)
-            snap = _backup.create_backup(source_root=str(root), out_dir=str(out_dir),
-                                         label="pre-forget", encrypt=True)
-            verdict = _backup.verify_backup(snap["archive"])
+            try:
+                snap = _backup.create_backup(source_root=str(root), out_dir=str(out_dir),
+                                             label="pre-forget", encrypt=True)
+                verdict = _backup.verify_backup(snap["archive"])
+            except Exception as exc:   # a damaged database, a full disk: nothing is erased yet
+                raise PurgeError(f"the pre-forget backup could not be made ({type(exc).__name__}: {exc})") from exc
             if not verdict.get("ok"):
                 raise PurgeError(
                     f"pre-forget backup failed verification ({snap['archive']}); aborting purge"
@@ -850,6 +1054,7 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
                 "verified": True,
                 "encrypted": True,
                 "outside_data_root": True,
+                "key_note": snap.get("key_note"),
                 "pruned": _backup.prune_pre_forget_archives(source_root=root),
             }
 
@@ -858,6 +1063,7 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
         # including the CLI/direct-function path that has no live orchestrator.
         from agents.core.ingestion.pipeline import clear_live_ingestion
         report["purged"]["live_ingestion"] = clear_live_ingestion()
+        report["purged"]["live_stores"], still_held = _empty_live_stores(root)
 
         for name in PURGE_DBS:
             p = root / name
@@ -875,8 +1081,13 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
             p.write_text("{}", encoding="utf-8")
             report["purged"][name] = {"reset": before}
 
+        copies_left: list[str] = []
         if memory:
             report["purged"]["memory"] = _purge_memory_at_rest(root, sessions)
+            # H141: the copies that let a deleted chat be brought back live outside the data
+            # root; left there, "undo" would return a chat after the owner forgot everything.
+            removed, copies_left = _purge_deleted_chat_copies(root)
+            report["purged"]["memory"]["deleted_chat_copies"] = removed
 
         # AUDIT-2: the named passes above handle the stores whose erasure has a *specific*
         # shape (schema-preserving row deletes, the confirmed-session transcript rule). This
@@ -886,7 +1097,10 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
         sweep = _purge_everything_but_keep(root)
         report["purged"]["sweep"] = sweep
         report["total_rows"] += sweep["rows"]
-        not_erased = list(sweep.get("failed") or [])
+        if "skill_ledger/entries.jsonl" in sweep["jsonl"] and root.resolve() == data_root().resolve():
+            from agents.core.skills.mutation_ledger import note_erased
+            note_erased()       # the audit log stays, and must not report the erased lines as cut
+        not_erased = list(sweep.get("failed") or []) + copies_left + still_held
         legacy_remaining = legacy_import_status()
         report["legacy_private_ingestion"] = legacy_remaining
         if legacy_remaining["detected"]:
@@ -923,6 +1137,12 @@ def _main(argv=None) -> int:
     if not args.confirm:
         print("refusing to purge without --confirm (this irreversibly erases user content)")
         return 2
+    root = Path(args.source_root) if args.source_root else data_root()
+    if _install_identity.hub_lock_held_elsewhere(root):
+        print("Nerva is running on this folder. It holds in memory what this command erases from the disk, and "
+              "would write it back. Use \"forget me\" on its page Home, Command center, Maintenance, or stop Nerva "
+              "and run this again. Nothing was erased.")
+        return 1
     try:
         # memory on by default so an offline CLI forget is as complete as the endpoint's
         # (which also clears the *live* stores first — the CLI can only reach what's at rest).

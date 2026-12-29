@@ -13,6 +13,7 @@ is reversible.
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import errno
 import logging
@@ -25,6 +26,8 @@ from pathlib import Path
 
 from agents.core.persistence import JsonStore
 from agents.core.skill_drift import manifest_hash
+
+from . import mutation_ledger
 
 logger = logging.getLogger("jarvis.skills.proposals")
 
@@ -146,6 +149,14 @@ def _write_via(tmp: Path, path: Path, data: bytes, mode: int) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def scan_change(folder: str | Path, proposed: str) -> dict:
+    """H332 — the package check of a skill's folder with ``proposed`` as its SKILL.md."""
+    from . import package_scan
+
+    files, odd = package_scan.tree_with(folder, {"SKILL.md": proposed.encode("utf-8", "replace")})
+    return package_scan.review(files, odd=odd)
 
 
 class SkillProposalStore(JsonStore):
@@ -291,6 +302,11 @@ class SkillProposalStore(JsonStore):
         except (OSError, UnicodeError):
             return {**out, "diff": "", "drifted": True, "flags": ["the skill cannot be read"]}
         flags = []
+        try:
+            out["scan"] = scan_change(Path(skill.path), rec.get("proposed", ""))          # H332
+        except Exception:
+            logger.warning("skill '%s': its proposed change could not be scored", rec.get("skill"), exc_info=True)
+            out["scan"] = {"verdict": "unknown", "decision": "block", "findings": [], "more": 0}
         naming = getattr(loader, "manifest_name", None)
         if callable(naming):
             try:
@@ -306,6 +322,11 @@ class SkillProposalStore(JsonStore):
     # ── apply (curator-driven, owner-approved) ───────────────────────────────
 
     def apply(self, proposal_id: str, loader, backup_dir: str | Path, *, kernel_gate=None) -> dict:
+        """:meth:`_apply`, with the change recorded in the skill ledger (H346)."""
+        with contextlib.ExitStack() as record:
+            return self._apply(proposal_id, loader, backup_dir, record, kernel_gate=kernel_gate)
+
+    def _apply(self, proposal_id: str, loader, backup_dir: str | Path, record, *, kernel_gate=None) -> dict:
         """Apply an APPROVED proposal to its skill's SKILL.md.
 
         Hash-checked (drift ⇒ ``stale``), backed up (reversible), then the
@@ -380,15 +401,47 @@ class SkillProposalStore(JsonStore):
             return {"ok": False, "reason": "drifted_since_proposal"}
         from agents.core.acquisition.promotion import cross_skill_gate, hub_skill_kernel_gate
 
-        refused = cross_skill_gate(
-            kernel_gate or hub_skill_kernel_gate("skill.generation", title="Apply an approved skill change"),
-            {"kind": "skill.generation", "action": "patch", "operation": "proposal", "skill": rec["skill"],
-             "proposal_id": proposal_id, "requested_by": str(rec.get("origin") or "agent"), "risk_tier": 3,
-             "reversible": True, "approval_mode": "owner"})
-        if refused:
-            logger.warning("approved proposal %s for skill '%s' not applied: the action kernel said %s",
-                           proposal_id, rec["skill"], refused)
+        from . import package_scan
+
+        gate = kernel_gate or hub_skill_kernel_gate("skill.generation", title="Apply an approved skill change")
+        payload = {"kind": "skill.generation", "action": "patch", "operation": "proposal", "skill": rec["skill"],
+                   "proposal_id": proposal_id, "requested_by": str(rec.get("origin") or "agent"), "risk_tier": 3,
+                   "reversible": True, "approval_mode": "owner"}
+        try:
+            # H332 — the folder as the approved text leaves it is scored before the write; the
+            # same crossing carries the verdict, and a dangerous one is refused for good.
+            files, odd = package_scan.tree_with(Path(skill.path), {"SKILL.md": proposed_raw})
+            admission = package_scan.admit(files, odd=odd, name=rec["skill"], source=f"proposal:{rec.get('origin') or 'agent'}",
+                                           trust=package_scan.OWNER_REVIEWED,
+                                           gate=lambda scanned: cross_skill_gate(gate, {**payload, **scanned}))
+        except Exception as exc:
+            refused = exc.reason if isinstance(exc, package_scan.PackageRefused) else "scan_unavailable"
+            logger.warning("approved proposal %s for skill '%s' not applied: %s", proposal_id, rec["skill"], refused)
+            if refused == "scan_dangerous":
+                self.mark(proposal_id, STATUS_REJECTED, reason=refused)
             return {"ok": False, "reason": refused}
+        try:
+            try:
+                record.enter_context(mutation_ledger.mutation(
+                    Path(skill.path), "patch", actor=str(rec.get("origin") or "agent"), origin="approved_proposal",
+                    skill=rec["skill"], approvals=getattr(loader, "_approval_store", None)))
+            except mutation_ledger.SkillLedgerError:
+                # The old bytes could not be kept, so nothing is written; tried again next pass.
+                logger.warning("proposal apply for %s: the skill ledger could not record it", rec["skill"], exc_info=True)
+                return {"ok": False, "reason": "ledger_unavailable"}
+            out = self._write_approved(proposal_id, rec, loader, backup_dir, standing=standing, skill_md=skill_md,
+                                       sig=sig, current_raw=current_raw, old_sig=old_sig, proposed_raw=proposed_raw)
+            if out["ok"]:
+                admission.placed("changed")
+            return out
+        finally:
+            admission.close()
+
+    def _write_approved(self, proposal_id: str, rec: dict, loader, backup_dir: str | Path, *, standing: dict,
+                        skill_md: Path, sig: Path, current_raw: bytes, old_sig: bytes | None,
+                        proposed_raw: bytes) -> dict:
+        """Write the text :meth:`_apply` checked, or put everything back as it was."""
+        skill = loader.skills[rec["skill"]]
         try:
             backup_root = Path(backup_dir)
             backup_root.mkdir(parents=True, exist_ok=True)

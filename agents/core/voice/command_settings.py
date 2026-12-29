@@ -21,7 +21,10 @@ host-exec capability and is written only here:
   refuses in safe mode, and refuses when a bound file or the stored value changed since
   the request (``changed_since_request``) — the owner asks again;
 * every spawn re-checks it all (``local_providers.command_ready``), once more after the
-  concurrency slot is held.
+  concurrency slot is held;
+* a TTS request also says what the command's voice is (``voice_capability``: ``stock`` or ``cloning``),
+  and the card shows it (H525). Approving the card lets the program run; a voice that is not stock, or
+  that nobody declared, still needs its own consent (``voice_consent``).
 
 ``settings.voice_command`` is registered for kernel mediation. In ``enforce`` mode
 its signed kernel decision still requires tier-three human approval; execution
@@ -41,8 +44,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agents.core.security.store_seal import open_text, seal_text
+
 from . import local_providers as lp
 from . import provider_store as providers
+from . import voice_capability as voices
 
 logger = logging.getLogger("jarvis.voice.commands")
 
@@ -58,7 +64,8 @@ NOTE = ("Runs on this machine as the hub's user, with that user's permissions; w
 #: never applies one (the owner asks again from the settings block).
 PLAIN_ACCEPT = frozenset({"accept", "approve"})
 #: The payload keys a card's record pins: everything the card shows or the write uses.
-RECORDED_KEYS = ("side", "argv", "fingerprint", "exe_identity", "bound", "before_fingerprint", "preview")
+RECORDED_KEYS = ("side", "argv", "fingerprint", "exe_identity", "bound", "before_fingerprint", "preview",
+                 "voice_capability")
 #: The most requests kept on record (the oldest go first).
 NAMED_RECORDED_KEYS = RECORDED_KEYS + ("provider_id", "provider_revision")
 MAX_RECORDS = 64
@@ -73,7 +80,7 @@ def _records_path() -> Path:
 
 def _load_records() -> dict[str, dict]:
     try:
-        raw = json.loads(_records_path().read_text(encoding="utf-8"))
+        raw = json.loads(open_text(_records_path().read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return {}
     return {str(k): v for k, v in raw.items() if isinstance(v, dict)} if isinstance(raw, dict) else {}
@@ -85,7 +92,7 @@ def _save_records(records: dict[str, dict]) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(records, fh, ensure_ascii=False)
+        fh.write(seal_text(json.dumps(records, ensure_ascii=False)))      # H495
     os.replace(tmp, path)
 
 
@@ -214,6 +221,19 @@ def _provider_error(exc):
     return 503, {'error': 'provider_store_unavailable'}
 
 
+#: How a card's title says what the voice is: some surfaces show only the title.
+_VOICE_WORDS = {voices.STOCK: "a stock voice, as you declared", voices.CLONING: "a cloned or persona voice",
+                voices.UNCLASSIFIED: "a voice nobody classified"}
+
+
+def _voice_of(side: str, argv: Any, declared: Any, provider_id: Any = None) -> dict[str, Any]:
+    """What a TTS command's voice is, for a card or a status; nothing for STT (H525)."""
+    if side != "tts":
+        return {}
+    kind, why = voices.command_capability(argv, declared, name=provider_id or "")
+    return {"voice": {"capability": kind, "declared": declared, "why": why, "needs_consent": kind != voices.STOCK}}
+
+
 def status(orch: Any) -> dict[str, Any]:
     """Per side: configured, armed, safe mode, ready (and why not), the approved program
     and fingerprint, and the request waiting for a decision."""
@@ -232,6 +252,7 @@ def status(orch: Any) -> dict[str, Any]:
             "files": [lp.shown_file(b) for b in (value.get("bound") or []) if isinstance(b, dict)],
             "approved_task": value.get("approved_task"),
             "pending_task": int(waiting[0].id) if waiting else None,
+            **(_voice_of(side, value["argv"], value.get("voice_capability")) if value.get("argv") else {}),
         }
     catalog = {side: [] for side in lp.SIDES}
     try:
@@ -252,6 +273,7 @@ def status(orch: Any) -> dict[str, Any]:
                     'argv': value.get('argv') or None, 'exe': exe.get('path'), 'fingerprint': value.get('fingerprint'),
                     'files': [lp.shown_file(b) for b in value.get('bound', []) if isinstance(b, dict)],
                     'approved_task': value.get('approved_task'), 'pending_task': int(waiting[0].id) if waiting else None,
+                    **(_voice_of(side, value['argv'], value.get('voice_capability'), name) if value.get('argv') else {}),
                 })
     except providers.ProviderStoreError:
         return {'sides': sides, 'arm_env': lp.ARM_ENV, 'kind': APPROVAL_KIND,
@@ -322,15 +344,20 @@ def _marked_argv(argv: list[str]) -> list[dict]:
     return [{"value": item, "placeholder": item in lp.PLACEHOLDERS} for item in argv]
 
 
-async def request(orch: Any, side: str, argv: list[str], *, dry_run: bool = False, provider_id=None) -> tuple[int, dict]:
+async def request(orch: Any, side: str, argv: list[str], *, dry_run: bool = False, provider_id=None,
+                  voice_capability: str | None = None) -> tuple[int, dict]:
     """Ask for *argv* as the *side* command: 422 invalid, 409 unarmed / safe mode / another
     request waiting, 200 on a dry run, 202 with the waiting task, 503 when the approval
-    queue cannot take it. Nothing is written here."""
+    queue cannot take it. Nothing is written here. *voice_capability* is what the owner says
+    the voice of a TTS command is; without it the voice is unclassified."""
     from agents.core import safe_mode
     from agents.core.autonomy import irreversible
 
     if provider_id is not None and not providers.valid_provider_id(provider_id):
         return 422, {'error': 'invalid_provider_id'}
+    if voice_capability is not None and (side != "tts" or voice_capability not in voices.DECLARABLE):
+        return 422, {"error": "invalid_voice_capability",
+                     "detail": f"voice_capability says what a TTS voice is: {' or '.join(voices.DECLARABLE)}"}
     try:
         current = providers.load(side, provider_id) if provider_id is not None else lp.stored_command(side)
         named = {'provider_id': provider_id, 'provider_revision': current['provider_revision']} if provider_id is not None else {}
@@ -357,11 +384,13 @@ async def request(orch: Any, side: str, argv: list[str], *, dry_run: bool = Fals
     identity = bound[0]
     fingerprint = _fingerprint(argv)
     timeout = lp.timeout_for(lp.TTS_TIMEOUT_S if side == "tts" else lp.STT_TIMEOUT_S)
+    voice = _voice_of(side, list(argv), voice_capability, provider_id)
     if dry_run:
         return 200, {"ok": True, "dry_run": True, "side": side, "exe": str(exe), "fingerprint": fingerprint,
-                     "files": [lp.shown_file(b) for b in bound], "timeout_s": timeout, **named}
+                     "files": [lp.shown_file(b) for b in bound], "timeout_s": timeout, **voice, **named}
     for task in await asyncio.to_thread(_pending_for, orch, side, provider_id):
-        if task.payload.get("fingerprint") == fingerprint:
+        if (task.payload.get("fingerprint") == fingerprint
+                and task.payload.get("voice_capability") == voice_capability):
             if task.payload.get("bound") != bound or any(task.payload.get(k) != v for k, v in named.items()):     # verify round, N2: that card cannot apply
                 return 409, {"error": "request_stale", "pending": int(task.id),
                              "detail": "the waiting request was made before the program or its script "
@@ -373,25 +402,27 @@ async def request(orch: Any, side: str, argv: list[str], *, dry_run: bool = Fals
     before = current.get("fingerprint")
     preview = {"kind": side, "program": str(exe), "files": [lp.shown_file(b) for b in bound],
                "argv": list(argv), "argv_marked": _marked_argv(list(argv)), "side": side,
-               "runs_as": _runs_as(), "timeout_s": timeout, "note": NOTE, **named}
+               "runs_as": _runs_as(), "timeout_s": timeout, "note": NOTE, **voice, **named}
     payload = {"side": side, "argv": list(argv), "fingerprint": fingerprint, "exe_identity": identity,
-               "bound": bound, "before_fingerprint": before, **named}
+               "bound": bound, "before_fingerprint": before, "voice_capability": voice_capability, **named}
     queued = irreversible.enqueue(
         orch, APPROVAL_KIND,
-        title=f"Run {exe} as the {side.upper()} voice provider" + (f" ({provider_id})" if provider_id is not None else ""),
+        title=f"Run {exe} as the {side.upper()} voice provider" + (f" ({provider_id})" if provider_id is not None else "")
+              + (f", in {_VOICE_WORDS[voice['voice']['capability']]}" if voice else ""),
         payload=payload,
         preview=preview,
     )
     if "refused" in queued:
         return 503, {"error": "approval_unavailable", "reason": queued["refused"],
-                     "detail": "setting a command provider needs an available approval queue "
-                               "and, in enforce mode, signed kernel authority; hold mode refuses "
-                               "intake; nothing was written"}
+                     "detail": queued.get("detail") or (
+                         "setting a command provider needs an available approval queue "
+                         "and, in enforce mode, signed kernel authority; hold mode refuses "
+                         "intake; nothing was written")}
     if not await asyncio.to_thread(_record_request, queued["pending"], {**payload, "preview": preview}):
         return 503, {'error': 'approval_record_unavailable', 'pending': queued['pending']}
     await _audit(orch, f"{_target(side, provider_id, named.get('provider_revision'), role='based_on')} change sent to approval "
                        f"(task {queued['pending']}): {_shown(exe, fingerprint)}", "voice_command_requested")
-    return 202, {"pending": queued["pending"], "side": side, "exe": str(exe), "fingerprint": fingerprint, **named}
+    return 202, {"pending": queued["pending"], "side": side, "exe": str(exe), "fingerprint": fingerprint, **voice, **named}
 
 
 def _canonical(value: Any) -> str:
@@ -446,13 +477,16 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         return _store_failed()
     if provider_id is not None and current['provider_revision'] != payload.get('provider_revision'):
         return _refused('provider_revision_conflict')
+    if side == "tts" and payload.get("voice_capability") not in (None, *voices.DECLARABLE):
+        return _refused("payload_invalid")
     if current.get("fingerprint") != payload.get("before_fingerprint"):
         return _refused("changed_since_request", detail="the command changed since the request: ask again")
     identity = bound[0]
     revision = None
     decided_by = str(getattr(task, "decided_by", "") or "")
     value = {"argv": list(argv), "exe": identity, "bound": bound, "fingerprint": fingerprint,
-             "approved_task": task_id, "approved_at": time.time()}
+             "approved_task": task_id, "approved_at": time.time(),
+             **({"voice_capability": payload.get("voice_capability")} if side == "tts" else {})}
     try:
         if provider_id is not None:
             revision = await asyncio.to_thread(providers.save_approved, side, provider_id, value,

@@ -75,7 +75,10 @@ async def test_paired_document_is_extracted_fenced_and_routed_as_untrusted_conte
 async def test_unpaired_sender_never_downloads_or_extracts_document(tmp_path, monkeypatch):
     channel, _pairing, turns, _sent, downloads = _channel(tmp_path, monkeypatch)
     await channel._handle_update(_message(caption=""))
-    assert downloads == [] and turns == []
+    # The gateway gets a word standing for the file, so it can hold the sender like one who
+    # wrote text (H059): neither the file, its name nor its id.
+    assert downloads == [] and [text for text, _metadata in turns] == ["[document]"]
+    assert "opaque-secret" not in str(turns) and "notes" not in str(turns)
 
 
 @pytest.mark.asyncio

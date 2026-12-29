@@ -8,13 +8,15 @@ open/close a session        ``POST``/``DELETE /api/acp/sessions``
 load/resume/fork a session  ``POST /api/acp/sessions`` (``load`` / ``fork``)
 list the editor sessions    ``GET /api/acp/sessions``
 replay a loaded session     ``GET /sessions/{id}/transcript`` (redacted)
-a turn                      ``POST /chat/stream`` (``tool_events`` on)
+a turn                      ``POST /chat/stream`` (``tool_events`` and ``tool_places`` on)
+a word to a running turn    ``POST /chat/steer``
 the command catalog         ``GET /api/commands``
 the turn's approval cards   ``GET /autonomy/approvals``
 decide a card               ``POST /autonomy/tasks/{id}/decision`` / ``/consent``
 follow a decided card       ``GET /autonomy/tasks``
 answer a clarify question   ``POST /chat/pending/{id}/answer``
 an editor's MCP server      ``POST /api/acp/sessions/{id}/mcp``
+its mode, read and chosen   ``POST /api/acp/sessions/{id}/lease`` / ``/mode``
 the plan panel              ``GET /sessions/{id}/todo``
 ==========================  ===============================================
 
@@ -26,13 +28,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
+import signal
 import socket
 import sys
 import threading
-import urllib.error
-import urllib.request
+import uuid
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -43,14 +44,19 @@ from .client import HubClient, HubError, HubUnavailable, hub_open
 
 #: The longest a turn may run with nothing on its stream (the hub's clarify window).
 STREAM_TIMEOUT_SECONDS = 75 * 60.0
+#: How long a cancel waits for the hub to hear that the turn is over.
+STOP_TURN_SECONDS = 3.0
 
 
 class HubBackend:
     def __init__(self, client: HubClient, *, opener=hub_open) -> None:
         self.client = client
+        client.surface = "editor"            # H226: an answer given in the editor is recorded as its own
         self._opener = opener
         #: session id -> the binding's holder token the hub handed back (H542 review m1).
         self._holders: dict[str, str] = {}
+        #: session id -> the id of the turn that runs in it now.
+        self._turns: dict[str, str] = {}
 
     def _held(self, session_id: str) -> dict[str, str]:
         holder = self._holders.get(session_id)
@@ -94,9 +100,17 @@ class HubBackend:
         return reply if isinstance(reply, dict) else {}
 
     async def transcript(self, session_id: str) -> list[dict[str, Any]]:
-        reply = await self._call("GET", f"/sessions/{quote(session_id, safe='')}/transcript")
-        turns = reply.get("turns") if isinstance(reply, dict) else None
-        return [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+        """Every message of the conversation, a page at a time (``session/load`` replays it all)."""
+        rows: list[dict[str, Any]] = []
+        start = 0
+        while True:
+            reply = await self._call("GET", f"/sessions/{quote(session_id, safe='')}/transcript?from_turn={start}")
+            turns = reply.get("turns") if isinstance(reply, dict) else None
+            rows += [t for t in turns if isinstance(t, dict)] if isinstance(turns, list) else []
+            following = reply.get("next_turn") if isinstance(reply, dict) else None
+            if type(following) is not int or following <= start:
+                return rows
+            start = following
 
     async def close_session(self, session_id: str) -> None:
         try:
@@ -105,8 +119,14 @@ class HubBackend:
         finally:
             self._holders.pop(session_id, None)
 
-    async def renew(self, session_id: str) -> None:
-        await self._call("POST", f"/api/acp/sessions/{quote(session_id, safe='')}/lease",
+    async def renew(self, session_id: str) -> str:
+        """Keep the conversation; the mode it is in."""
+        reply = await self._call("POST", f"/api/acp/sessions/{quote(session_id, safe='')}/lease",
+                                 headers=self._held(session_id))
+        return str(reply.get("mode") or "") if isinstance(reply, dict) else ""
+
+    async def set_mode(self, session_id: str, mode: str) -> None:
+        await self._call("POST", f"/api/acp/sessions/{quote(session_id, safe='')}/mode", {"mode": mode},
                          headers=self._held(session_id))
 
     async def commands(self) -> list[dict[str, Any]]:
@@ -150,12 +170,23 @@ class HubBackend:
                 return str(task.get("status") or "")
         return ""
 
-    async def task_status(self, task_id: int) -> str | None:
+    async def _task(self, task_id: int) -> dict[str, Any] | None:
         reply = await self._call("GET", "/autonomy/tasks?limit=200")
         for task in (reply.get("tasks") if isinstance(reply, dict) else None) or []:
             if isinstance(task, dict) and task.get("id") == task_id:
-                return str(task.get("status") or "")
+                return task
         return None
+
+    async def task_status(self, task_id: int) -> str | None:
+        task = await self._task(task_id)
+        return None if task is None else str(task.get("status") or "")
+
+    async def task_result(self, task_id: int) -> dict[str, Any]:
+        """What the tool of an executed card answered, or {}."""
+        task = await self._task(task_id) or {}
+        ran = task.get("result")
+        ran = ran.get("result") if isinstance(ran, dict) else None
+        return ran if isinstance(ran, dict) else {}
 
     async def answer_question(self, prompt_id: str, answer: str | None) -> bool:
         body: dict[str, Any] = {"answer": answer} if answer else {"cancel": True}
@@ -167,56 +198,59 @@ class HubBackend:
 
     # ── the turn ─────────────────────────────────────────────────────────────
 
+    async def steer(self, session_id: str, text: str) -> dict[str, Any]:
+        """Pass *text* to the turn that this process started in the session, and to no other one.
+        Answers its place in that turn's inbox (``queue``, ``position``)."""
+        turn = self._turns.get(session_id)
+        if turn is None:
+            raise BackendRefused(404, "no_active_turn")
+        reply = await self._call("POST", "/chat/steer", {"message": text, "turn_id": turn})
+        receipt = reply.get("steering") if isinstance(reply, dict) else None
+        return receipt if isinstance(receipt, dict) else {}
+
     async def stream_turn(self, session_id: str, message: str, on_event, cancel: asyncio.Event, *,
                           attachments=None):
         """``POST /chat/stream`` read event by event on a worker thread. A cancel closes
-        the connection; the hub cancels a turn whose stream went away."""
+        the connection and tells the hub to drop the turn."""
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         holder: dict[str, Any] = {}
-        payload: dict[str, Any] = {"message": message, "session_id": session_id, "tool_events": True}
+        payload: dict[str, Any] = {"message": message, "session_id": session_id, "tool_events": True,
+                                   "tool_places": True}
         if attachments:
             payload["attachments"] = list(attachments)
-        body = json.dumps(payload).encode("utf-8")
-        headers = self.client._headers()
-        headers["Accept"] = "text/event-stream"
-        request = urllib.request.Request(f"{self.client.base_url}/chat/stream", data=body, method="POST",
-                                         headers=headers)
+        stopping = threading.Event()
+        turn = self._turns[session_id] = uuid.uuid4().hex
 
         def put(item):
             loop.call_soon_threadsafe(queue.put_nowait, item)
 
-        def reader():
-            try:
-                response = self.client.open_request(request, timeout=STREAM_TIMEOUT_SECONDS, opener=self._opener)
-            except HubError as exc:
-                put(("refused", exc.status))
-                return
-            except urllib.error.HTTPError as exc:
-                put(("refused", exc.code))
-                return
-            except Exception:  # noqa: BLE001 - the hub is unreachable
-                put(("refused", 0))
-                return
+        def opened(response):
             holder["response"] = response
+            if stopping.is_set():   # cancelled while the hub was still answering
+                _hang_up(response)
+
+        def reader():
+            # H177: the client picks a dropped connection up again after the last event.
+            events = self.client.stream(
+                "/chat/stream", payload, timeout=STREAM_TIMEOUT_SECONDS, opener=self._opener,
+                headers={"X-Nerva-Turn-Id": turn}, stopped=stopping.is_set,
+                on_response=opened, largest=MAX_MESSAGE_BYTES)
+            answered = False
             try:
-                with response:
-                    while True:
-                        line = response.readline(MAX_MESSAGE_BYTES)
-                        if not line:
-                            break
-                        if not line.startswith(b"data:"):
-                            continue
-                        try:
-                            event = json.loads(line[5:].strip() or b"null")
-                        except ValueError:
-                            continue
-                        if isinstance(event, dict):
+                with contextlib.closing(events):
+                    for event in events:
+                        answered = True   # also when only the hub's answer was lost: it may have the prompt
+                        if event.get("type") != "reconnecting":
                             put(("event", event))
+            except HubError as exc:
+                if not answered and "response" not in holder:
+                    put(("refused", exc.status))
+                    return
+                print(f"nerva acp: the turn's stream ended ({type(exc).__name__})", file=sys.stderr)
             except Exception as exc:  # noqa: BLE001 - a closed or broken stream ends the turn
                 print(f"nerva acp: the turn's stream ended ({type(exc).__name__})", file=sys.stderr)
-            finally:
-                put(("eof", None))
+            put(("eof", None))
 
         worker = threading.Thread(target=reader, name="nerva-acp-turn", daemon=True)
         worker.start()
@@ -228,7 +262,6 @@ class HubBackend:
                 done, _ = await asyncio.wait({getter, waiter}, return_when=asyncio.FIRST_COMPLETED)
                 if getter not in done:
                     getter.cancel()
-                    _hang_up(holder.get("response"))
                     return None
                 kind, data = getter.result()
                 if kind == "refused":
@@ -240,7 +273,15 @@ class HubBackend:
                     continue
                 await on_event(data)
         finally:
+            if self._turns.get(session_id) == turn:
+                del self._turns[session_id]
             waiter.cancel()
+            if worker.is_alive():
+                # Cancelled, or the editor is gone. The hub keeps a turn whose connection merely
+                # drops (H177), so this waits until the reader has told it to stop.
+                stopping.set()
+                _hang_up(holder.get("response"))
+                await asyncio.to_thread(worker.join, STOP_TURN_SECONDS)
 
 
 def _hang_up(response: Any) -> None:
@@ -265,11 +306,28 @@ class _StdoutWriter:
         return None
 
 
-async def _stdin_reader(stream) -> asyncio.StreamReader:
-    """stdin fed into a StreamReader from a thread (works on every platform)."""
+async def _stdin_reader(stream, *, signals: bool = False) -> asyncio.StreamReader:
+    """stdin fed into a StreamReader from a thread (works on every platform). With *signals*,
+    being told to end is the end of stdin."""
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=MAX_MESSAGE_BYTES + 1)
+    ended = threading.Event()
     fd = stream.fileno()
+
+    def feed(chunk: bytes) -> None:
+        if not ended.is_set():
+            reader.feed_data(chunk)
+
+    def end() -> None:
+        if not ended.is_set():
+            ended.set()
+            reader.feed_eof()
+
+    def told_to_stop(number: int) -> None:
+        # An editor ends its agent with a signal (Neovim, Emacs), not by closing the pipe. What
+        # it left open is rejected and let go first; the same signal once more ends at once.
+        loop.remove_signal_handler(number)
+        end()
 
     def pump():
         try:
@@ -277,11 +335,18 @@ async def _stdin_reader(stream) -> asyncio.StreamReader:
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
-                loop.call_soon_threadsafe(reader.feed_data, chunk)
-        except OSError:
+                loop.call_soon_threadsafe(feed, chunk)
+        except (OSError, RuntimeError):          # the pipe is gone, or a signal ended the loop first
             pass
         finally:
-            loop.call_soon_threadsafe(reader.feed_eof)
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(end)
+
+    for name in ("SIGTERM", "SIGHUP") if signals else ():
+        with contextlib.suppress(AttributeError, NotImplementedError, RuntimeError, ValueError):   # not on Windows
+            number = getattr(signal, name)
+            if signal.getsignal(number) is not signal.SIG_IGN:        # an editor started under nohup
+                loop.add_signal_handler(number, told_to_stop, number)
 
     threading.Thread(target=pump, name="nerva-acp-stdin", daemon=True).start()
     return reader
@@ -289,7 +354,7 @@ async def _stdin_reader(stream) -> asyncio.StreamReader:
 
 async def serve_stdio(client: HubClient, *, permission_timeout: float, version: str = "") -> None:
     server = AcpServer(HubBackend(client), version=version, permission_timeout=permission_timeout)
-    reader = await _stdin_reader(sys.stdin.buffer)
+    reader = await _stdin_reader(sys.stdin.buffer, signals=True)
     await server.serve(reader, _StdoutWriter(sys.stdout.buffer))
 
 

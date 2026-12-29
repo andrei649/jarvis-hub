@@ -81,8 +81,10 @@ def test_strict_tier_lets_ordinary_prompts_through(prompt):
 def test_every_shipped_blueprint_passes_the_strict_scan(home):
     checked = 0
     for blueprint in blueprint_catalog():
+        # A schedule is given once: as words, or as the time and days slots where there are any (H458).
+        given = [field for field in blueprint["fields"] if field["key"] not in ("time", "days")]
         params = {field["key"]: (field.get("default") or ("9" if field.get("type") == "number" else "news"))
-                  for field in blueprint["fields"]}
+                  for field in given}
         _name, _schedule, action = instantiate_blueprint(blueprint["id"], params)
         if action.get("type") == "ask":
             checked += 1
@@ -216,6 +218,11 @@ async def test_loaded_previous_output_is_sanitized_not_blocked(home):
     "docker compose -p jarvis restart",
     "docker restart jarvis",
     "nerva update apply --ref main",
+    "nerva hub stop --force",
+    "python -m agents.cli.nerva hub restart",
+    "nerva service restart",
+    "nerva -p work hub stop",
+    "python3 -m agents.cli --profile work service stop",
     "python -m agents.cli.nerva uninstall",
     "./uninstall.sh",
     "cmd /c UNINSTALL.bat",
@@ -244,6 +251,8 @@ def test_lifecycle_commands_are_found(text):
     "pkill -f other_tool.py",
     "launchctl list",
     "nerva update status",
+    "nerva hub status",
+    "nerva -p work hub status",
     "./start.sh",
 ])
 def test_prose_and_unrelated_commands_are_not_lifecycle(text):

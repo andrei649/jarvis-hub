@@ -36,6 +36,7 @@ from fastapi.testclient import TestClient
 from agents.core import idempotency, managed_scope, settings_db
 from agents.core.action_origin import current_action_origin
 from agents.core.autonomy.policy import AutonomyPolicy
+from agents.core.channels.outbound_safety import EMPTY_TURN_REPLY
 from agents.core.kernel import Action, Verdict, authorize
 from agents.core.openai_api import policy, protocol
 from agents.core.openai_api.store import OpenAIApiStore, set_store
@@ -330,6 +331,24 @@ def test_no_model_loaded_is_a_503(enabled, store, tmp_path, client, monkeypatch)
     key, _ = _key(store)
     res = client.post("/v1/chat/completions", json=_chat(), headers=_auth(key))
     assert res.status_code == 503 and res.json()["error"]["code"] == "model_unavailable"
+
+
+@pytest.mark.parametrize("reply, status, code, said", [
+    (EMPTY_TURN_REPLY, 502, "agent_incomplete", "could not finish"),
+    ("⚠️ I can't reach the local LM Studio model right now.", 503, "model_unavailable", "can't reach the local"),
+    ("[jarvis error: private detail]", 502, "agent_incomplete", "could not finish"),
+    ("[jarvis timeout]", 502, "agent_incomplete", "could not finish"),
+])
+def test_a_model_that_failed_is_an_error_and_what_it_queued_is_still_named(
+        enabled, store, tmp_path, client, monkeypatch, reply, status, code, said):
+    from agents import web
+
+    monkeypatch.setattr(web, "orch", _Hub(tmp_path, reply=reply).orch)
+    key, _ = _key(store)
+    res = client.post("/v1/chat/completions", json=_chat(), headers=_auth(key))
+    assert res.status_code == status and res.json()["error"]["code"] == code
+    assert said in res.json()["error"]["message"] and "private detail" not in res.text
+    assert res.json()["nerva"]["pending_approvals"] == [QUEUED_ID]
 
 
 def test_malformed_requests_get_openai_errors(enabled, store, hub, client):

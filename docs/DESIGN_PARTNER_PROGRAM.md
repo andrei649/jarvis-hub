@@ -18,6 +18,19 @@ that the metrics layer tracks.
 - Small on purpose: 1–3 partners give depth over breadth. Add more only after the first
   cohort is getting value.
 
+## Install it with the partner settings
+
+A partner runs one command on their own machine:
+
+```bash
+./install.sh --partner        # Windows: INSTALL.bat --partner
+```
+
+It installs Nerva, turns on the `design_partner` posture and the hardened mode, makes the key of the
+audit log, asks which agents may use the plugins that send something out, and checks the result. What
+it writes and how to go back: [`INSTALL.md`](INSTALL.md#for-a-design-partner---partner). Before the
+first start, ask the partner to save a copy of `NERVA_AUDIT_KEY` in their password manager.
+
 ## The in-app feedback loop (built — H23.21)
 
 A footer widget posts to a **first-party, local** store — feedback never leaves the

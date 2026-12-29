@@ -41,6 +41,8 @@ from agents.core.persistence import JsonStore
 DEFAULT_PATH = data_path("pets.json")
 
 AGENT_STATES = ("idle", "thinking", "tool", "finishing", "failing")
+#: Three names of one built-in drawing: each only starts it from another number. No picture model
+#: is asked, whatever the name says.
 IMAGE_BACKENDS = ("procedural-pixel", "svg-synth", "local-vlm")
 EXAMPLE_PROMPTS = (
     "cyberpunk barn owl with copper goggles",

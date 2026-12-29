@@ -19,6 +19,8 @@
    Each line says what it is in words; the mark only repeats it. Alarms are role="alert", the
    rest role="status". */
 import React, { useEffect, useState } from 'react';
+import { CRASH_STRINGS, CopyButton } from '../crash-recovery';
+import { failureDetail, failureWords, surelyRefused } from '../failure-words';
 import { actionFailures, clearActionFailures, onActionFailure, type ActionFailure } from '../api/client';
 import { pageForRoute, type RoutePage } from '../nav/routes';
 import type { PowerState } from '../power-chip';
@@ -109,19 +111,24 @@ function FailureNotice({ lang }: { lang: Lang }) {
   const [fails, setFails] = useState<ActionFailure[]>(() => shownFailures(actionFailures()));
   useEffect(() => onActionFailure((all) => setFails(shownFailures(all))), []);
   if (!fails.length) return null;
+  const detail = fails.map(failureDetail).join('\n');
   return (
     <Line kind="failures" mark="problem" alarm lang={lang}
       actions={<Act onClick={() => { clearActionFailures(); setFails([]); }}>{s.dismiss}</Act>}>
-      <p className="n-notice__lead">{plural(lang, s.failures, fails.length)}</p>
+      <p className="n-notice__lead">{plural(lang, fails.every(surelyRefused) ? s.failures : s.failuresUnsure, fails.length)}</p>
       <ul className="n-notice__list">
         {fails.slice(0, 5).map((f, i) => (
           <li key={`${f.at}-${i}`}>
-            <code>{fmt(s.failureLine, { method: f.method, path: f.path, status: f.status })}</code>
-            {f.status === 403 && <span className="n-notice__why">{s.failure403}</span>}
-            {f.status === 401 && <span className="n-notice__why">{s.failure401}</span>}
+            <code>{fmt(s.failureLine, { method: f.method, path: f.path, status: f.status || s.noAnswer })}</code>
+            <span className="n-notice__why">{failureWords(f, lang)}</span>
           </li>
         ))}
       </ul>
+      <details className="n-notice__more">
+        <summary>{s.failureDetails}</summary>
+        <pre>{detail}</pre>
+        <CopyButton text={detail} label={pick(CRASH_STRINGS, lang).copyDetail} lang={lang} className="n-btn n-btn--sm n-btn--quiet" />
+      </details>
     </Line>
   );
 }

@@ -19,6 +19,9 @@
    · a `query` plan shows its `route_hint` labelled as a GUESS, because the authoritative
      routing happens on submit and a preview that read as a decision would be a lie about
      which agent is going to answer;
+   · a slash line means here what it means in the chat (the hub asks the same resolver), and a
+     mistyped or double-meaning one shows the choices the chat would name. Choosing a command
+     only writes it into the message box; the owner sends it there;
    · recall history lives in this browser (localStorage), never on the server. A
      server-side quickbar history is a keystroke log of everything the owner typed into a
      floating bar — the most sensitive store in the product, for the least reason.
@@ -27,9 +30,12 @@
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useState } from 'react';
 import { apiPost } from '../api/client';
+import { CHAT_RECIPIENT_KEY } from '../chat-window';
+import { putInComposer } from '../composer-line';
 import { HUD_MODES_SET } from '../hud-modes';
 import { navigateHud } from '../hud-routing';
 import { openWorkshopImport } from '../workshop-import';
+import { SlashHints, useSlashComplete } from '../slash-complete';
 import { useApi, arr, mono, note, Card, State, Row, Tag, inpS } from '../panel-kit';
 import { LABEL } from '../theme/type';
 
@@ -62,6 +68,8 @@ export const pushHistory = (line: string): string[] => {
    not understand you has not succeeded at anything. */
 const KIND_COLOR: Record<string, string> = {
   navigate: 'var(--accent-light)',
+  command: 'var(--accent-light)',
+  ambiguous: 'var(--amber)',
   summon: 'var(--accent-light)',
   query: 'var(--ink-2)',
   help: 'var(--ink-2)',
@@ -73,6 +81,14 @@ const Note = ({ c, children }: { c?: any; children?: any }) => (
   <div style={{ fontSize: 'var(--n-fs-meta)', lineHeight: 1.5, color: c || 'var(--ink-2)', padding: '3px 0 5px' }}>{children}</div>
 );
 
+/* Whom the chat writes to: some skills belong to one agent. Nobody chosen is the hub's default. */
+const recipient = (): { agent?: string } => {
+  try {
+    const agent = JSON.parse(sessionStorage.getItem(CHAT_RECIPIENT_KEY) || 'null')?.agent;
+    return typeof agent === 'string' && agent ? { agent } : {};
+  } catch { return {}; }
+};
+
 /* What the plan would do, in one sentence, without doing it. */
 export const describePlan = (plan: any): string => {
   if (!plan) return EM;
@@ -81,6 +97,10 @@ export const describePlan = (plan: any): string => {
       return `would go to ${plan.tab || plan.mode || EM}`;
     case 'summon':
       return `would ask ${plan.agent}${plan.text ? `: ${plan.text}` : ''}`;
+    case 'command':
+      return `would run ${plan.command || EM} in chat${plan.description ? ` — ${plan.description}` : ''}`;
+    case 'ambiguous':
+      return `${plan.reason || 'more than one meaning'} — choose one`;
     case 'query':
       return plan.route_hint
         ? `would ask — probably ${plan.route_hint}`
@@ -105,21 +125,32 @@ export function QuickbarPanel() {
   const [err, setErr] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>(readHistory);
 
+  const [full, setFull] = useState(false);
+  const slash = useSlashComplete(line, setLine, recipient());
+
   const resolve = (text: string) => {
     setErr(null);
-    apiPost(RESOLVE_PATH, { text })
+    setFull(false);
+    apiPost(RESOLVE_PATH, { text, ...recipient() }, { admin: true })   // as the chat does: the owner's names are the owner's
       .then((body: any) => {
         setPlan(body && body.plan);
         const kind = body && body.plan && body.plan.kind;
-        // Only actionable lines are recalled — the same rule CommandBar.resolve
-        // uses, so up-arrow does not fill with /help and blanks.
-        if (['navigate', 'summon', 'query'].includes(kind)) setHistory(pushHistory(text));
+        // Only actionable lines are recalled, so up-arrow does not fill with /help and blanks.
+        if (['navigate', 'command', 'summon', 'query'].includes(kind)) setHistory(pushHistory(text));
       })
       .catch((e: any) => {
         setPlan(null);
         setErr(`refused · ${(e && e.body && e.body.reason) || (e && e.status) || 'error'}`);
       });
   };
+
+  // One of the meanings a line can have. A command waits in the message box to be sent.
+  const pickChoice = (choice: any) => {
+    if (choice.kind === 'command') setFull(!putInComposer(String(choice.line)));
+    else if (choice.kind === 'navigate') navigateHud(`/v2/${String(choice.mode)}`);
+    else { const text = `${choice.command} ${choice.text || ''}`.trim(); setLine(text); resolve(text); }
+  };
+  const choices = plan ? (plan.kind === 'command' ? [plan] : arr(plan, 'choices')) : [];
 
   const commands = arr(help.d, 'commands');
   const chatCommands = catalog.e || catalog.loading ? [] : arr(catalog.d, 'commands');
@@ -135,14 +166,20 @@ export function QuickbarPanel() {
       <State e={help.e} loading={help.loading} n={help.d ? 1 : 0} />
 
       <Row>
+        <div style={{ position: 'relative', flex: 1, display: 'flex' }}>
         <input
           style={{ ...inpS, flex: 1 }}
           placeholder="/artifacts · @friday what's up · open memory"
           value={line}
           aria-label="quickbar line"
           onChange={(e: any) => setLine(e.target.value)}
-          onKeyDown={(e: any) => { if (e.key === 'Enter') resolve(line); }}
+          onKeyDown={(e: any) => { if (!slash.onKey(e) && e.key === 'Enter') resolve(line); }}
+          aria-autocomplete="list"
+          aria-controls={slash.activeId && slash.listId}
+          aria-activedescendant={slash.activeId}
         />
+        <SlashHints of={slash} below />
+        </div>
         <button className="tool-btn" title="resolve this line" onClick={() => resolve(line)}>
           resolve
         </button>
@@ -157,9 +194,19 @@ export function QuickbarPanel() {
               <Tag c={KIND_COLOR[String(plan.kind)] || 'var(--ink-2)'}>{plan.kind}</Tag>
             </span>
           </Row>
-          <Note c={plan.kind === 'unresolved' ? 'var(--amber)' : undefined}>
+          <Note c={plan.kind === 'unresolved' || plan.kind === 'ambiguous' ? 'var(--amber)' : undefined}>
             {describePlan(plan)}
           </Note>
+          {plan.kind === 'unresolved' && choices.length > 0 && <Note>Did you mean one of these?</Note>}
+          {choices.map((choice: any) => (
+            <Row key={`${choice.kind}:${choice.command}`}>
+              <button type="button" className="tool-btn" onClick={() => pickChoice(choice)}>
+                {choice.kind === 'command' ? `Put ${choice.line} in the message box` : choice.command}
+              </button>
+              {plan.kind !== 'command' && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{choice.description}</span>}
+            </Row>
+          ))}
+          {full && <Note c="var(--amber)">The message box already holds a draft. Send or clear it, then choose again.</Note>}
           {plan.kind === 'query' && plan.route_hint && (
             <Note c="var(--ink-2)">
               The agent is a <b>guess</b> — routing is decided when you actually send it.

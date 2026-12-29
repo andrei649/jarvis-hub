@@ -18,12 +18,15 @@ from typing import Optional
 from agents.core.paths import data_path
 
 from .config import RUN_HISTORY_MAX_PER_AGENT as MAX_PER_AGENT  # Q4: centralized limit
+from .cost_tracker import route_bills_nothing
 from .persistence import JsonStore
 
 DEFAULT_PATH = data_path("run_history.json")
 
 
 class RunHistory(JsonStore):
+    sealed = False   # what comes here is masked already (H495)
+
     def __init__(self, path: str | Path = DEFAULT_PATH, max_per_agent: int = MAX_PER_AGENT) -> None:
         self.max_per_agent = max_per_agent
         super().__init__(path)
@@ -46,6 +49,7 @@ class RunHistory(JsonStore):
         latency_ms: float = 0.0,
         ok: bool = True,
         cost: float = 0.0,
+        priced: bool = False,
         route: str = "",
         ts: Optional[float] = None,
     ) -> dict:
@@ -59,6 +63,7 @@ class RunHistory(JsonStore):
             "latency_ms": round(float(latency_ms), 1),
             "ok": bool(ok),
             "cost": round(float(cost), 6),
+            "priced": bool(priced),
             "route": route,
         }
         with self._lock:
@@ -80,12 +85,17 @@ class RunHistory(JsonStore):
         items.reverse()
         return items[:max(1, limit)]
 
-    def agents(self) -> list[dict]:
-        """Per-agent rollup: run count, last run, success rate, avg latency."""
+    def agents(self, since: float | None = None) -> list[dict]:
+        """Per-agent rollup: run count, last run, success rate, avg latency.
+
+        ``since`` (epoch seconds) keeps the runs recorded at or after it. Only the newest
+        ``max_per_agent`` runs of an agent are kept, so ``complete`` is false when older ones
+        of the period may have left: the count is then at least this many."""
         with self._lock:
             snapshot = {a: list(d) for a, d in self._runs.items()}
         out = []
-        for agent_id, runs in snapshot.items():
+        for agent_id, kept in snapshot.items():
+            runs = [r for r in kept if since is None or float(r.get("ts", 0.0)) >= since]
             if not runs:
                 continue
             n = len(runs)
@@ -97,6 +107,10 @@ class RunHistory(JsonStore):
                 "ok_rate": round(oks / n, 3),
                 "avg_latency_ms": round(sum(r.get("latency_ms", 0) for r in runs) / n, 1),
                 "total_cost": round(sum(r.get("cost", 0.0) for r in runs), 6),
+                # Runs whose cost is unknown: no price for the model, or written before
+                # the recorder kept one. `total_cost` does not cover them.
+                "unpriced_runs": sum(r.get("priced") is not True for r in runs),
+                "complete": len(kept) < self.max_per_agent or len(runs) < len(kept),
             })
         out.sort(key=lambda r: r["last_ts"], reverse=True)
         return out
@@ -105,9 +119,10 @@ class RunHistory(JsonStore):
         """% of recorded runs served on-device vs cloud, from the route field.
 
         The brand's north-star counter-metric (MOONSHOT §6: "% tasks served
-        locally vs cloud"). A route is local unless it starts with "cloud" or is
-        a known cloud route ("claude"); unrouted/empty rows are 'unknown' and
-        excluded from the percentage so the meter never fabricates a split.
+        locally vs cloud"). The meter's own rule says which routes are cloud
+        (``cost_tracker.route_bills_nothing``), so the two cannot differ: a committee
+        with a cloud member is cloud. Unrouted/empty rows are 'unknown' and excluded
+        from the percentage so the meter never fabricates a split.
 
         ``since`` (epoch seconds) restricts the split to runs recorded at/after
         that instant, so a windowed report (the north-star's trailing 7 days)
@@ -122,13 +137,13 @@ class RunHistory(JsonStore):
             ]
         local = cloud = unknown = 0
         for r in snapshot:
-            route = str(r.get("route", "")).lower()
+            route = str(r.get("route", "")).strip()
             if not route:
                 unknown += 1
-            elif route.startswith("cloud") or route in ("claude", "gemini"):
-                cloud += 1
-            else:  # local, local-deep, local-fallback, ollama-howard, …
+            elif route_bills_nothing(route):  # local, local-deep, local-fallback, ollama-howard, …
                 local += 1
+            else:
+                cloud += 1
         decided = local + cloud
         return {
             "local": local, "cloud": cloud, "unknown": unknown, "total": len(snapshot),

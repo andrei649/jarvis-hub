@@ -3,7 +3,8 @@
    What the sheet finds: the nine areas, every page (the modes, the views, all Console panels and
    All pages), one "Open" and one "Write to" per agent, and a short list of read-only actions
    plus the appearance rows of the old palette, word for word ("Look · Ledger ✓", "Scheme · Dark",
-   "Density · Compact" …).
+   "Density · Compact" …). The owner's sessions, projects and skills come from entities.ts and are
+   ranked in the same list.
 
    What it never holds: a verdict. defineCommands() refuses an *action* whose id or label names an
    approval, a decision, a rejection, a deferral, a signature, the stop or a mode change (the same
@@ -18,6 +19,7 @@ import { defineStrings, fmt, pick, type Lang } from '../frame/strings';
 import { selectableChatAgents, type ChatAgent } from '../chat-routing-policy';
 import { talkStrings } from '../home/talk/strings';
 import type { AttentionKey } from '../signals/types';
+import type { Picker } from './pickers';
 import {
   ALL_PAGES, AREAS, PAGES, textOf, type PageEntry, type Text,
 } from './areas';
@@ -31,31 +33,39 @@ export const COMMAND_STRINGS = defineStrings({
     groupRecent: 'Recent', groupAreas: 'Areas', groupPages: 'Pages', groupPanels: 'Panels',
     groupAgents: 'Agents', groupActions: 'Actions', groupAppearance: 'Display',
     kindArea: 'Area', kindPage: 'Page', kindPanel: 'Panel', kindAgent: 'Agent', kindAction: 'Action',
+    groupSessions: 'Sessions', groupProjects: 'Projects', groupSkills: 'Skills', groupModels: 'Models',
+    kindSession: 'Session', kindProject: 'Project', kindSkill: 'Skill', kindModel: 'Model',
+    pickSessions: 'Choose a conversation…', pickModels: 'Choose a model…', pickSkills: 'Choose a skill…',
+    pickHint: 'For what you write next',
     openAgent: 'Open {name}', agentOpenHint: 'Opens the dossier, not the conversation',
     agentWriteHint: 'Changes who you write to',
     glance: 'Glance', cinema: 'Cinema', galaxy: 'Open Nerva Galaxy', shortcuts: 'Keyboard shortcuts', verifyRecord: 'Verify the record again',
     refresh: 'Refresh live data', demoOn: 'Turn the demo sample on', demoOff: 'Turn the demo sample off',
-    personalisation: 'Personalisation…', actionHint: 'Opens a view or re-reads; changes nothing on your behalf',
+    personalisation: 'Personalisation…', installTheme: 'Install a theme…', resetLook: 'Reset the look…', actionHint: 'Opens a view or re-reads; changes nothing on your behalf',
     displayHint: 'Appearance',
   },
   ro: {
     groupRecent: 'Recente', groupAreas: 'Zone', groupPages: 'Pagini', groupPanels: 'Panouri',
     groupAgents: 'Agenți', groupActions: 'Acțiuni', groupAppearance: 'Afișare',
     kindArea: 'Zonă', kindPage: 'Pagină', kindPanel: 'Panou', kindAgent: 'Agent', kindAction: 'Acțiune',
+    groupSessions: 'Sesiuni', groupProjects: 'Proiecte', groupSkills: 'Abilități', groupModels: 'Modele',
+    kindSession: 'Sesiune', kindProject: 'Proiect', kindSkill: 'Abilitate', kindModel: 'Model',
+    pickSessions: 'Alege o conversație…', pickModels: 'Alege un model…', pickSkills: 'Alege o abilitate…',
+    pickHint: 'Pentru ce scrii în continuare',
     openAgent: 'Deschide {name}', agentOpenHint: 'Deschide dosarul, nu conversația',
     agentWriteHint: 'Schimbă destinatarul mesajelor tale',
     glance: 'Dintr-o privire', cinema: 'Cinema', galaxy: 'Deschide Nerva Galaxy', shortcuts: 'Scurtături de tastatură', verifyRecord: 'Verifică din nou registrul',
     refresh: 'Reîmprospătează datele live', demoOn: 'Activează exemplul demo', demoOff: 'Dezactivează exemplul demo',
-    personalisation: 'Personalizare…', actionHint: 'Deschide o vedere sau citește din nou; nu face nimic în numele tău',
+    personalisation: 'Personalizare…', installTheme: 'Instalează o temă…', resetLook: 'Resetează aspectul…', actionHint: 'Deschide o vedere sau citește din nou; nu face nimic în numele tău',
     displayHint: 'Aspect',
   },
 });
 
 // ---- types --------------------------------------------------------------------------------------
 
-export type CommandKind = 'area' | 'page' | 'agent' | 'action';
+export type CommandKind = 'area' | 'page' | 'agent' | 'action' | 'session' | 'project' | 'skill' | 'model';
 /** The section a command is listed under when the query is empty. */
-export type CommandGroup = 'areas' | 'pages' | 'panels' | 'agents' | 'actions' | 'appearance';
+export type CommandGroup = 'areas' | 'pages' | 'panels' | 'agents' | 'actions' | 'appearance' | 'sessions' | 'projects' | 'skills' | 'models';
 
 export interface Command {
   /** Unique and stable: 'area:work', 'page:panel:logs', 'agent:open:frigga', 'action:glance',
@@ -69,6 +79,8 @@ export interface Command {
   readonly ids: readonly string[];
   /** Quiet context in both languages: "Trust › The record". */
   readonly hint: Text | null;
+  /** What search reads instead of the hint, where the hint says more than a search should match (a date). */
+  readonly searchHint?: string;
   /** The key that already does this, as written for the owner ("Ctrl+K", "G"), when it has one. */
   readonly chord?: string;
   /** The page this opens, when it opens one: lets the contents and the sheet agree. */
@@ -88,6 +100,12 @@ export interface SheetActions {
   demo: boolean;
   setDemo(on: boolean): void;
   onPersonalisation(): void;
+  /** The same page, at the part where a theme is installed (H212). */
+  onInstallTheme?(): void;
+  /** The sheet again, listing one kind of thing to choose for the conversation (H232). */
+  onPick?(what: Picker): void;
+  /** The same page, at the question whether to reset the look (H617). */
+  onResetLook?(): void;
 }
 
 /** The appearance object App hands the sheet as `ui` (the shape the HUD v2 palette took). */
@@ -96,6 +114,9 @@ export interface PaletteUi {
   look?: string; setLook?: (id: string) => void;
   scheme?: string; setScheme?: (id: string) => void;
   density?: string; setDensity?: (id: string) => void;
+  layout?: string; setLayout?: (id: string) => void;
+  /** The owner's own theme (H134) and the installed ones (H212); `look` is the one chosen beside them. */
+  themes?: readonly { id: string; name: string; on: boolean }[]; showTheme?: (id: string) => void;
   motion?: string; setMotion?: (id: string) => void;
   scanline?: string; setScanline?: (id: string) => void;
   dotgrid?: string; setDotgrid?: (id: string) => void;
@@ -217,7 +238,7 @@ const SCHEMES: ReadonlyArray<readonly [string, string]> = [['dark', 'Dark'], ['l
 /** The appearance rows of the old palette, word for word (a ✓ marks the active choice). */
 function appearanceCommands(ctx: CommandContext): Command[] {
   const u = ctx.ui;
-  const look = u.look || 'ledger';
+  const look = u.themes?.some((theme) => theme.on) ? '' : u.look || 'ledger';
   const scheme = u.scheme || 'dark';
   const hint = both(pick(COMMAND_STRINGS, 'en').displayHint, pick(COMMAND_STRINGS, 'ro').displayHint);
   const row = (id: string, name: string, run: () => void): Command => ({
@@ -232,10 +253,15 @@ function appearanceCommands(ctx: CommandContext): Command[] {
   }
   out.push(row('look-obsidian', `Look · ${look === 'obsidian' ? 'Obsidian ✓' : 'Obsidian'}`, () => u.setLook?.('obsidian')));
   out.push(row('look-graphite', `Look · ${look === 'graphite' ? 'Graphite ✓' : 'Graphite'}`, () => u.setLook?.('graphite')));
+  for (const theme of u.themes ?? []) out.push(row(`look-${theme.id}`, `Look · ${theme.name}${theme.on ? ' ✓' : ''}`, () => u.showTheme?.(theme.id)));
   for (const [id, name] of SCHEMES) out.push(row(`scheme-${id}`, `Scheme · ${name}${scheme === id ? ' ✓' : ''}`, () => u.setScheme?.(id)));
   const density = u.density || 'normal';
   for (const [id, name] of [['compact', 'Compact'], ['normal', 'Normal'], ['comfy', 'Comfy']] as const) {
     out.push(row(`density-${id}`, `Density · ${density === id ? `${name} ✓` : name}`, () => u.setDensity?.(id)));
+  }
+  const layout = u.layout || 'standard';
+  for (const [id, name] of [['standard', 'Standard'], ['wide', 'Wide'], ['centred', 'Centred']] as const) {
+    out.push(row(`layout-${id}`, `Layout · ${layout === id ? `${name} ✓` : name}`, () => u.setLayout?.(id)));
   }
   const motion = u.motion || 'lively';
   for (const [id, name] of [['system', 'System'], ['lively', 'Lively'], ['calm', 'Calm']] as const) {
@@ -306,7 +332,17 @@ export function buildCommands(ctx: CommandContext): Command[] {
     action('refresh', both(en.refresh, ro.refresh), a.onRefresh, { aliases: ['Reload', 'Reîncarcă'] }),
     action('demo', a.demo ? both(en.demoOff, ro.demoOff) : both(en.demoOn, ro.demoOn), () => a.setDemo(!a.demo), { aliases: ['Demo sample', 'Exemplu demo'] }),
     action('personalisation', both(en.personalisation, ro.personalisation), a.onPersonalisation, { aliases: ['Personalisation', 'Personalizare', 'Appearance', 'Theme'] }),
+    action('install-theme', both(en.installTheme, ro.installTheme), a.onInstallTheme ?? a.onPersonalisation, { aliases: ['VS Code Marketplace', 'Import a theme', 'Importă o temă'] }),
+    action('reset-look', both(en.resetLook, ro.resetLook), a.onResetLook ?? a.onPersonalisation, { aliases: ['Reset appearance', 'Default look', 'Aspect implicit'] }),
   );
+  if (a.onPick) {
+    const onPick = a.onPick.bind(a), picks = both(en.pickHint, ro.pickHint);
+    list.push(
+      action('choose-sessions', both(en.pickSessions, ro.pickSessions), () => onPick('sessions'), { hint: picks, aliases: ['Switch chat', 'Open a chat', 'Schimbă conversația'] }),
+      action('choose-models', both(en.pickModels, ro.pickModels), () => onPick('models'), { hint: picks, aliases: ['Switch model', 'Model picker', 'Schimbă modelul'] }),
+      action('choose-skills', both(en.pickSkills, ro.pickSkills), () => onPick('skills'), { hint: picks, aliases: ['Use a skill', 'Folosește o abilitate'] }),
+    );
+  }
   list.push(...appearanceCommands(ctx));
   return defineCommands(list);
 }
@@ -321,7 +357,7 @@ export function searchableOf(command: Command, lang: Lang): Searchable {
     otherLabels: [command.label[other]],
     aliases: command.aliases,
     ids: command.ids.flatMap((id) => [id, id.replace(/[-_]/g, ' ')]),
-    ...(command.hint ? { hint: `${command.hint.en} ${command.hint.ro}` } : {}),
+    ...(command.searchHint !== undefined ? { hint: command.searchHint } : command.hint ? { hint: `${command.hint.en} ${command.hint.ro}` } : {}),
   };
 }
 
@@ -331,10 +367,14 @@ export function kindWord(command: Command, lang: Lang): string {
   if (command.kind === 'area') return s.kindArea;
   if (command.kind === 'agent') return s.kindAgent;
   if (command.kind === 'action') return s.kindAction;
+  if (command.kind === 'session') return s.kindSession;
+  if (command.kind === 'project') return s.kindProject;
+  if (command.kind === 'skill') return s.kindSkill;
+  if (command.kind === 'model') return s.kindModel;
   return command.group === 'panels' ? s.kindPanel : s.kindPage;
 }
 
-export const GROUP_ORDER: readonly CommandGroup[] = ['areas', 'pages', 'panels', 'agents', 'actions', 'appearance'];
+export const GROUP_ORDER: readonly CommandGroup[] = ['areas', 'pages', 'panels', 'agents', 'actions', 'appearance', 'sessions', 'projects', 'skills'];
 
 /** A group's heading. */
 export function groupWord(group: CommandGroup, lang: Lang): string {
@@ -345,6 +385,10 @@ export function groupWord(group: CommandGroup, lang: Lang): string {
     case 'panels': return s.groupPanels;
     case 'agents': return s.groupAgents;
     case 'actions': return s.groupActions;
+    case 'sessions': return s.groupSessions;
+    case 'projects': return s.groupProjects;
+    case 'skills': return s.groupSkills;
+    case 'models': return s.groupModels;
     default: return s.groupAppearance;
   }
 }

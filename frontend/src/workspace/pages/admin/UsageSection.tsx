@@ -122,11 +122,11 @@ export function UsageSection() {
           <Button variant="ghost" icon="refresh" onClick={() => void stats.reload()} disabled={stats.loading}>{t('common.refresh')}</Button>
         </div>
       </div>
-      {stats.error && (
+      {stats.error ? (
         <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void stats.reload()}>{t('common.retry')}</Button>}>
           {describeError(i18n, stats.error)}
         </Notice>
-      )}
+      ) : null}
       {!stats.error && !stats.data && (
         <>
           <div className="ws-kpis">{Array.from({ length: 6 }, (_, i) => <div key={i} className="ws-kpi"><Skeleton width="50%" /><Skeleton width="40%" height={28} /></div>)}</div>

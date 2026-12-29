@@ -8761,10 +8761,10 @@
      "sha256": "e5404b443ee1b74da558d1ea6d3bfac888061a93561138adf500c0a4b124fe47"
     },
     {
-     "bytes": 7400,
+     "bytes": 7165,
      "executable": true,
      "path": "install.ps1",
-     "sha256": "7ef8544f6560231ffa4e3886e94dd3038c461c6532e7941b82cb7d3c567c7268"
+     "sha256": "e61f32729a8b54dc7bcc27adcafd91511cbbd0ea963493e1d2e79a221b683bbf"
     },
     {
      "bytes": 7581,
@@ -8821,10 +8821,10 @@
      "sha256": "855bfff217926ef3bfbc3d03207cfb7dce3be7719ca92bd5d8cf57f40182977d"
     },
     {
-     "bytes": 5824,
+     "bytes": 5701,
      "executable": true,
      "path": "tests/smoke.ps1",
-     "sha256": "9a59314545cbfa5330a65285f98614b4cdcd4302da70e506884021f7e292d7a6"
+     "sha256": "36316c7e369f32e74f31c6d1bec0bead7088b87c0d345f85f1f23ca0830c0b56"
     },
     {
      "bytes": 7765,

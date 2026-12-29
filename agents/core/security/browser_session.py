@@ -18,12 +18,16 @@ Workspace session (``agents/core/workspace/auth.py``) cut down to the single own
   the store keeps the credential's hash and the hub re-checks it on every use.
 * **CSRF.** Cookie authentication needs *positive* browser evidence of the same origin:
   ``Sec-Fetch-Site: same-origin`` (with any ``Origin`` matching), or, from a browser that
-  sends no ``Sec-Fetch-Site``, an ``Origin`` equal to the hub's own. A request with
-  neither header (curl, a replayed cookie) is not cookie-authenticated, and the CSRF
-  token is never handed out without that evidence. A mutating request must also echo
-  the session's synchronizer token in ``X-CSRF-Token``. A request that authenticates
-  with a header token never consults the cookie, so the existing token routes do not
-  become CSRF-able because a cookie exists.
+  sends no ``Sec-Fetch-Site``, an ``Origin`` equal to the hub's own. A browser sends no
+  ``Origin`` on a read, so a networked HUD page states its own address on the guarded
+  reads its scripts make, in :data:`PAGE_ORIGIN_HEADER` (another site cannot add that
+  header without a preflight the hub refuses). An address that is not the hub's rules the
+  cookie out everywhere; one that is counts as evidence only on a plain-HTTP read, where
+  browsers send no ``Sec-Fetch-Site`` either. A request with none of these (curl, a
+  replayed cookie) is not cookie-authenticated, and the CSRF token is never handed out
+  without that evidence. A mutating request must also echo the session's synchronizer token
+  in ``X-CSRF-Token``. A request that authenticates with a header token never consults the
+  cookie, so the existing token routes do not become CSRF-able because a cookie exists.
 * **Transport.** Over plain HTTP a browser sends a cookie to every port of the host, so
   any other service there could read and replay it. Browser sign-in from another
   device is therefore refused over plain HTTP unless the owner sets
@@ -32,8 +36,14 @@ Workspace session (``agents/core/workspace/auth.py``) cut down to the single own
   own machine is a loopback client that opened a loopback name (:func:`on_this_machine`):
   a local forwarder that adds no forwarding headers (an SSH or ``socat`` port forward,
   Windows ``netsh interface portproxy``) relays network browsers from loopback too, and
-  only the name they opened — the LAN address, a listed name — tells them apart. The same
-  rule decides whether a cookie counts on each request.
+  only the name they opened — the LAN address, a listed name — tells them apart. A proxy
+  that rewrites ``Host`` to loopback hides that name, so the page's own address (its
+  ``Origin``, or :data:`PAGE_ORIGIN_HEADER`) must be a loopback one too. The same
+  rule decides whether a cookie counts on each request, and Nerva Workspace sign-in
+  (``agents/core/workspace/auth.py``) follows it.
+* **Other ways in (H159).** A session also opens with a one-time code that a signed-in owner
+  asked for (``sign_in_code.py``), or with the owner's account at an identity provider
+  (``oidc_sign_in.py``). Transport, throttle, cookie and CSRF are the same for all three.
 * **Throttling.** Failed sign-ins are counted per client address: the 6th within 15
   minutes from one address is refused before its secret is checked. Failures from all
   addresses together (30 per 15 minutes) never refuse a *correct* secret — that would
@@ -45,8 +55,8 @@ Workspace session (``agents/core/workspace/auth.py``) cut down to the single own
   are untouched by any lockout.
 * **Cost.** Session lookups are cached in memory for :data:`CACHE_SECONDS` (dropped on
   sign-out), malformed cookie values never reach the database, and only user-initiated
-  requests (writes, and the HUD's session read) count toward the idle clock — polling
-  and WebSocket loops do not keep a session alive.
+  requests (writes, and the HUD's session read) count toward the idle clock — polling,
+  WebSocket loops and the tickets that open them again do not keep a session alive.
 
 Loopback behaviour does not change: with no admin credential configured, a direct
 loopback caller is still the owner without signing in, and nothing here runs for it.
@@ -67,15 +77,27 @@ import time
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from agents.core.host_policy import LOOPBACK_NAMES, normalize_host
 from agents.core.paths import data_path
+from agents.core.security.auth_audit import submit_auth_event
 
 SESSION_COOKIE = "nerva_session"
 HOST_SESSION_COOKIE = "__Host-nerva_session"
 COOKIE_NAMES = (HOST_SESSION_COOKIE, SESSION_COOKIE)
 CSRF_HEADER = "x-csrf-token"
+#: The page's own ``location.origin``, sent by the scripts of a networked page (see the
+#: docstring). An ``EventSource`` and a download or image the browser fetches itself cannot
+#: carry it, so over plain HTTP those reads have no evidence and no cookie counts for them.
+PAGE_ORIGIN_HEADER = "x-nerva-page-origin"
+#: The sealed half of a sign-in under way at an identity provider (``oidc_sign_in``). ``Lax``: the
+#: provider's redirect back is a cross-site navigation, which a ``Strict`` cookie would miss.
+FLOW_COOKIE = "nerva_signin"
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+#: Writes that a page makes by itself whenever its live connection has to open again (H159). They
+#: need the CSRF token like any write, and are no sign that somebody is there.
+_UNATTENDED = ("/api/kanban/events/ticket", "/api/hermes/ws/ticket")
 
 ABSOLUTE_SECONDS = 7 * 86400
 IDLE_SECONDS = 24 * 3600
@@ -95,7 +117,7 @@ MAX_USER_AGENT = 300
 
 def token_hash(token: str) -> str:
     """SHA-256 hex of a session token or an owner secret (what the store keeps)."""
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 class Throttled(Exception):
@@ -146,12 +168,13 @@ class BrowserSessionStore:
     # ── sessions ──────────────────────────────────────────────────────────────────
 
     def create(self, *, cred_hash: str, ip: str = "", user_agent: str = "",
-               now: float | None = None) -> dict[str, Any]:
-        """Open a session; returns ``{"token", "csrf", "expires_at"}`` (token in clear once)."""
+               now: float | None = None, ends_by: float | None = None) -> dict[str, Any]:
+        """Open a session; returns ``{"token", "csrf", "expires_at"}`` (token in clear once).
+        With *ends_by* it lasts no longer than that (the session a one-time code came from)."""
         stamp = now if now is not None else time.time()
         token = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(32)
-        expires_at = stamp + ABSOLUTE_SECONDS
+        expires_at = min(stamp + ABSOLUTE_SECONDS, ends_by if ends_by is not None else math.inf)
         with self._lock:
             self._conn.execute(
                 "INSERT INTO sessions (id_hash, csrf_token, cred_hash, created_at, last_seen_at, "
@@ -173,7 +196,7 @@ class BrowserSessionStore:
         A malformed token never reaches the database. A live row is cached for
         :data:`CACHE_SECONDS`; :meth:`revoke` / :meth:`revoke_all` drop the cache, so a
         sign-out takes effect at once. With *touch* (a user-initiated request) the idle
-        clock is refreshed, at most once a minute."""
+        clock is refreshed, at most once a minute; ``touched`` says whether it was."""
         if not token or not _TOKEN_RE.match(token):
             return None
         stamp = now if now is not None else time.time()
@@ -195,7 +218,8 @@ class BrowserSessionStore:
             if row is None or row["revoked_at"] is not None or row["expires_at"] <= stamp \
                     or row["last_seen_at"] + IDLE_SECONDS <= stamp:
                 return None
-            if touch and stamp - row["last_seen_at"] >= TOUCH_INTERVAL_SECONDS:
+            touched = touch and stamp - row["last_seen_at"] >= TOUCH_INTERVAL_SECONDS
+            if touched:
                 self._conn.execute("UPDATE sessions SET last_seen_at = ? WHERE id_hash = ?",
                                    (stamp, id_hash))
                 self._conn.commit()
@@ -203,6 +227,7 @@ class BrowserSessionStore:
                 self._cache[id_hash] = (row, stamp)
         session = dict(row)
         session["idle_expires_at"] = row["last_seen_at"] + IDLE_SECONDS
+        session["touched"] = touched
         return session
 
     def revoke(self, id_hash: str, now: float | None = None) -> bool:
@@ -277,6 +302,13 @@ class BrowserSessionStore:
     def settle_success(self, attempt_id: int) -> None:
         with self._lock:
             self._conn.execute("UPDATE login_attempts SET ok = 1 WHERE id = ?", (attempt_id,))
+            self._conn.commit()
+
+    def withdraw_attempt(self, attempt_id: int) -> None:
+        """An attempt that judged nothing (the identity provider did not answer) is no failure,
+        and no success either: that would wipe the failures of this address before it."""
+        with self._lock:
+            self._conn.execute("DELETE FROM login_attempts WHERE id = ?", (attempt_id,))
             self._conn.commit()
 
     def close(self) -> None:
@@ -356,22 +388,34 @@ def _expected_origin(request) -> str:
     return f"{scheme}://{base.netloc}".lower()
 
 
+def _is_own_origin(request, origin: str) -> bool:
+    expected = _expected_origin(request)
+    return bool(expected) and origin.strip().rstrip("/").lower() == expected
+
+
+def page_origin_matches(request) -> bool:
+    """False when the page states an address (:data:`PAGE_ORIGIN_HEADER`) that is not this
+    hub's own: a proxy on the way changed the name the browser opened."""
+    stated = _headers(request).get(PAGE_ORIGIN_HEADER)
+    return stated is None or _is_own_origin(request, stated)
+
+
 def same_origin(request) -> bool:
     """Browser evidence says same-origin, or there is no browser evidence at all.
 
     The lenient check for sign-in and sign-out only (they need no session): a
     ``same-site``/``cross-site`` ``Sec-Fetch-Site`` is refused, and an ``Origin``, when
-    sent, must equal this hub's own. A request with neither header is not from a browser
-    page (curl, the CLI). Cookie *use* needs :func:`positive_same_origin` instead."""
+    sent, must equal this hub's own, as must the address the page states. A request with
+    none of these is not from a browser page (curl, the CLI). Cookie *use* needs
+    :func:`positive_same_origin` instead."""
     headers = _headers(request)
     site = (headers.get("sec-fetch-site") or "").strip().lower()
     if site and site not in ("same-origin", "none"):
         return False
     origin = headers.get("origin")
-    if origin is not None:
-        expected = _expected_origin(request)
-        return bool(expected) and origin.strip().rstrip("/").lower() == expected
-    return True
+    if origin is not None and not _is_own_origin(request, origin):
+        return False
+    return page_origin_matches(request)
 
 
 def positive_same_origin(request) -> bool:
@@ -379,23 +423,42 @@ def positive_same_origin(request) -> bool:
 
     ``Sec-Fetch-Site: same-origin`` (and any ``Origin`` sent with it matching), or — from
     a browser that sends no ``Sec-Fetch-Site`` — an ``Origin`` equal to this hub's own.
-    ``none`` (a typed URL, a bookmark) and a request with neither header are not
-    evidence: cookie authentication and the CSRF token need this to be true."""
+    A page that states another address is refused whatever else it sends: its writes
+    could never pass, so its reads do not either.
+    On a plain-HTTP read, where browsers send neither, the address the HUD states
+    (:data:`PAGE_ORIGIN_HEADER`) equal to this hub's own: a browser lets only this
+    origin's pages add that header. ``none`` (a typed URL, a bookmark) and a request with
+    no such header are not evidence: cookie authentication and the CSRF token need this
+    to be true."""
+    if not page_origin_matches(request):
+        return False
     headers = _headers(request)
     site = (headers.get("sec-fetch-site") or "").strip().lower()
     origin = headers.get("origin")
-    expected = _expected_origin(request)
-    origin_ok = origin is not None and bool(expected) \
-        and origin.strip().rstrip("/").lower() == expected
+    origin_ok = origin is not None and _is_own_origin(request, origin)
     if site:
         return site == "same-origin" and (origin is None or origin_ok)
-    return origin_ok
+    if origin is not None:
+        return origin_ok
+    return not is_https(request) and _method(request) not in MUTATING_METHODS \
+        and PAGE_ORIGIN_HEADER in headers
 
 
 def insecure_signin_allowed() -> bool:
     """The owner's explicit opt-in to browser sign-in over plain HTTP from the network."""
     from agents.core.env_config import env_flag
     return env_flag(INSECURE_SIGNIN_ENV, False)
+
+
+def _loopback_name(host: str) -> bool:
+    if not host:
+        return False
+    if host in LOOPBACK_NAMES or host.endswith(".localhost"):
+        return True
+    try:
+        return ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def loopback_origin(request) -> bool:
@@ -405,16 +468,25 @@ def loopback_origin(request) -> bool:
     which only the same machine can open), any other loopback IP literal, and every
     ``*.localhost`` name (browsers resolve those to their own loopback, RFC 6761; the
     per-profile ``nerva-<id>.localhost`` origin is one). An empty or unreadable ``Host``
-    is not."""
-    host = normalize_host(str(_headers(request).get("host") or ""))
-    if not host:
+    is not. When the request also carries the page's address (``Origin`` or
+    :data:`PAGE_ORIGIN_HEADER`), that must name loopback too: a proxy that rewrites
+    ``Host`` leaves those alone."""
+    headers = _headers(request)
+    if not _loopback_name(normalize_host(str(headers.get("host") or ""))):
         return False
-    if host in LOOPBACK_NAMES or host.endswith(".localhost"):
-        return True
+    for name in ("origin", PAGE_ORIGIN_HEADER):
+        page = headers.get(name)
+        if page is not None and not _loopback_name(_page_host(page)):
+            return False
+    return True
+
+
+def _page_host(origin: str) -> str:
+    """The host of a page address, ``""`` when it is not one (``null``, garbage)."""
     try:
-        return ip_address(host).is_loopback
+        return normalize_host(urlsplit(origin.strip()).netloc)
     except ValueError:
-        return False
+        return ""
 
 
 def on_this_machine(request, *, loopback: bool) -> bool:
@@ -442,6 +514,23 @@ def transport_ok(request, *, loopback: bool) -> bool:
         or insecure_signin_allowed()
 
 
+def sign_in_refusal(request, *, loopback: bool, configured: bool) -> str:
+    """Why this browser cannot open or use an owner session here, ``""`` when it can.
+
+    ``POST /api/auth/login`` refuses with it before it reads the body, and the session read
+    shows it, so the reason shown is the one sign-in gives. ``origin_mismatch``: the page's
+    address is not the one the hub is reached by (a proxy rewrites ``Host``, or does not say
+    the page is HTTPS), so every write from it is refused as cross-origin.
+    ``no_owner_credential``: no owner secret works now (*configured* false: none was set up,
+    or the last one expired or was revoked), so nothing opens a session and no cookie counts.
+    ``https_required``: the transport rule (:func:`transport_ok`)."""
+    if not same_origin(request):
+        return "origin_mismatch"
+    if not configured:
+        return "no_owner_credential"
+    return "" if transport_ok(request, loopback=loopback) else "https_required"
+
+
 def is_json(request) -> bool:
     content_type = (_headers(request).get("content-type") or "").split(";", 1)[0]
     return content_type.strip().lower() == "application/json"
@@ -455,13 +544,22 @@ def _method(request) -> str:
     return str(scope.get("method", "GET")).upper() if isinstance(scope, dict) else "GET"
 
 
-#: session_state() outcomes.
+#: session_state() outcomes. UNPROVEN and ENDED (and INSECURE, which the guard adds) refuse
+#: the request exactly as NONE does; they exist so the audit can say why (H512).
 NONE, OK, CSRF_FAILED = "none", "ok", "csrf_failed"
+UNPROVEN, ENDED, INSECURE = "unproven", "ended", "insecure"
+#: The audit reason of a cookie that did not count.
+AUDIT_REASONS = {UNPROVEN: "origin", ENDED: "session_invalid", INSECURE: "https_required",
+                 CSRF_FAILED: "csrf"}
 
 
-def session_state(request, credential_valid, *,
-                  touch: bool | None = None) -> tuple[str, dict[str, Any] | None]:
-    """Classify the request's owner cookie: ``(NONE|OK|CSRF_FAILED, session)``.
+def session_state(request, credential_valid, *, touch: bool | None = None,
+                  audit_client: str = "") -> tuple[str, dict[str, Any] | None]:
+    """Classify the request's owner cookie: ``(outcome, session or None)``.
+
+    ``NONE``: no well-formed cookie. ``UNPROVEN``: one without positive same-origin
+    evidence. ``ENDED``: one with no live session behind it (expired, signed out, its
+    credential rotated, or never issued here).
 
     *credential_valid* is ``fn(cred_hash) -> bool``: whether the admin credential the
     session was opened with is still valid (``agents.web`` supplies it). A session
@@ -471,18 +569,28 @@ def session_state(request, credential_valid, *,
     Not cached per request: a WebSocket handler re-runs its guard on the same request
     object to notice a sign-out mid-stream (the store's short cache is dropped on
     sign-out). *touch* defaults to "this is a write": only user-initiated requests
-    refresh the idle clock, never a poll or a WebSocket loop."""
+    refresh the idle clock, never a poll or a WebSocket loop. A refresh is written to
+    the audit under *audit_client* (the socket peer when not given)."""
     result: tuple[str, dict[str, Any] | None] = (NONE, None)
     token = cookie_token(request)
-    if token and positive_same_origin(request):
+    if token and not positive_same_origin(request):
+        result = (UNPROVEN, None)
+    elif token:
         store = get_session_store()
         if touch is None:
-            touch = _method(request) in MUTATING_METHODS
+            path = (getattr(request, "scope", None) or {}).get("path") or ""
+            touch = _method(request) in MUTATING_METHODS and not path.endswith(_UNATTENDED)
         session = store.resolve(token, touch=touch)
         if session is not None and not credential_valid(session["cred_hash"]):
             store.revoke(session["id_hash"])
             session = None
-        if session is not None:
+        if session is None:
+            result = (ENDED, None)
+        else:
+            if session["touched"]:
+                client = getattr(request, "client", None)
+                submit_auth_event("auth_success", tier="admin", reason="session_refresh",
+                                  client=audit_client or (client.host if client else ""))
             if _method(request) in MUTATING_METHODS:
                 sent = _headers(request).get(CSRF_HEADER) or ""
                 if not sent or not hmac.compare_digest(sent.encode("utf-8"),
@@ -500,6 +608,24 @@ def set_session_cookie(response, request, token: str) -> None:
         cookie_name(request), token, max_age=ABSOLUTE_SECONDS, path=cookie_path(request),
         secure=is_https(request), httponly=True, samesite="strict",
     )
+
+
+def _flow_cookie(request) -> str:
+    return "__Host-" + FLOW_COOKIE if is_https(request) and not _root_path(request) else FLOW_COOKIE
+
+
+def set_flow_cookie(response, request, sealed: str, max_age: int) -> None:
+    response.set_cookie(_flow_cookie(request), sealed, max_age=max_age, path=cookie_path(request),
+                        secure=is_https(request), httponly=True, samesite="lax")
+
+
+def flow_cookie(request) -> str:
+    return request.cookies.get(_flow_cookie(request)) or ""
+
+
+def clear_flow_cookie(response, request) -> None:
+    response.delete_cookie(_flow_cookie(request), path=cookie_path(request), secure=is_https(request),
+                           httponly=True, samesite="lax")
 
 
 def clear_session_cookies(response, request) -> None:

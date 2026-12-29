@@ -16,7 +16,8 @@ export interface RecordedCall {
 }
 
 export interface Reply { status?: number; body?: unknown; headers?: Record<string, string> }
-export type RouteHandler = unknown | Reply | ((call: RecordedCall) => unknown | Reply | Promise<unknown | Reply>);
+/** `object`, not `unknown`: a union with `unknown` is just `unknown`, and `call` would lose its type. */
+export type RouteHandler = object | ((call: RecordedCall) => unknown);
 
 /** Only `{status: number, body?, headers?}` is a reply envelope: documents, runs and approvals
     carry a string `status` of their own and are bodies. */
@@ -97,12 +98,12 @@ export function makeAdminUser(over: Partial<AdminUser> = {}): AdminUser {
 
 export function signedIn(user: WorkspaceUser = makeUser()): SessionInfo {
   return {
-    enabled: true, setup_required: false, sso_available: false, authenticated: true,
+    enabled: true, setup_required: false, sign_in_available: true, sso_available: false, authenticated: true,
     user, org: ORG, csrf_token: 'csrf-1', departments: DEPARTMENTS,
   };
 }
 
-export const SIGNED_OUT: SessionInfo = { enabled: true, setup_required: false, sso_available: false, authenticated: false };
+export const SIGNED_OUT: SessionInfo = { enabled: true, setup_required: false, sign_in_available: true, sso_available: false, authenticated: false };
 
 /** The polls and lists every signed-in shell makes on mount. */
 export function shellRoutes(): Record<string, RouteHandler> {

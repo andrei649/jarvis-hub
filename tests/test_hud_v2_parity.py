@@ -35,11 +35,17 @@ RULES = [
     # served shells / infra
     ("/v2", "shell"),
     ("/v1/capabilities", "NOT_IN_HUD"),  # external-client chat/session protocol discovery
+    ("/v1/toolsets", "NOT_IN_HUD"),  # H477: what a client program may use; the owner's page is Console → Skills → Tools
+    ("/v1/skills", "NOT_IN_HUD"),
+    ("/v1/runs", "NOT_IN_HUD"),  # H476: the owner's own programs; the conversation and the approvals show in the HUD
+    ("/v1/nous", "NOT_IN_HUD"),  # H041: programs on this computer; Integrations opens and closes it
     ("/v1", "shell"),
     ("/static", "shell"),
     ("/favicon", "shell"),
     ("/sw.js", "shell"),
     ("/admin", "admin"),
+    ("/api/gateways", "admin"),  # H175: Settings → Gateways, and the windows opened on one
+    ("/api/profile-scope", "admin"),  # H203: "Applies to" on every page of the frame, and before each write
     # Nerva Workspace — a separate B2B web app, not a HUD surface: its own SPA at
     # /workspace (agents/web/workspace) calls every /api/workspace route; the caller gate
     # below reads frontend/src/workspace like any other client.
@@ -54,11 +60,15 @@ RULES = [
     ("/api/os/brain/retrieve", "cockpit"),
     ("/api/os/brain/note", "cockpit"),
     ("/api/kanban/board-note/preview", "cockpit"),
+    ("/api/kanban/events", "build"),  # H581: `nerva kanban watch|tail` reads it; the page has the socket of that address
+    ("/api/kanban/events/ticket", "build"),  # H159: opens the board's live events (KanbanView)
+    ("/api/kanban/swarm", "build"),  # H470: makes a swarm and reads its state (KanbanView)
     ("/api/os/workshop/project", "cockpit"),  # GET project and projects; saving stays in /os.
     # Separate /os client owns the 3D galaxy (/api/os/brain) and live 3D workshop editor:
     # docs/design/HUD_V2_REMAINING.md and mobile/PARITY.md.
     ("/api/os/", "HUD_GAP:jarvis-os"),
     ("/os", "HUD_GAP:jarvis-os"),
+    ("/screen", "NOT_IN_HUD"),  # H535: the page a TV or a tablet opens; the Media Director page pairs it
     # machine-facing — intentionally not a HUD surface
     ("/.well-known/", "NOT_IN_HUD"),
     ("/healthz", "NOT_IN_HUD"),  # H23.11 liveness probe (LB / systemd / Docker HEALTHCHECK)
@@ -68,7 +78,7 @@ RULES = [
     ("/api/memory/tool-spec", "NOT_IN_HUD"),
     ("/api/memory/search-tool", "NOT_IN_HUD"),
     ("/api/security/dependencies/audit", "NOT_IN_HUD"),  # H022 host CLI inventories its own install
-    ("/api/curator/", "NOT_IN_HUD"),  # H027 owner CLI; existing inbox decides its exact cards
+    ("/api/curator/", "trust"),  # H347: Console → Trust (SkillCuratorPanel), beside `nerva curator`
     ("/api/acp/", "NOT_IN_HUD"),  # G11 `nerva acp`: an editor's ACP agent opens/closes its sessions
     # T-0.29 PWA: fetched by the BROWSER (install prompt / SW registration), never
     # rendered as a panel — a HUD surface for them would be meaningless.
@@ -84,6 +94,8 @@ RULES = [
     # cockpit / conversation
     ("/chat", "cockpit"),
     ("/api/chat/cloud-history/preview", "cockpit"),
+    ("/api/chat/attachments", "cockpit"),                   # H580: the files under a reply
+    ("/api/chat/models", "cockpit"),                        # H364: the composer's model for one message
     ("/api/status", "cockpit"),
     ("/status", "cockpit"),
     ("/api/agents/opinions", "cockpit"),
@@ -128,6 +140,7 @@ RULES = [
     ("/api/coach/", "knowledge"),  # 0.43 Learning Coach pack — spaced repetition + curriculum
     # finance / market intel
     ("/api/market/", "finance"),  # P3 Market Intel pack — the Finance surface (modes4 "Gecko")
+    ("/api/finance/", "finance"),  # the owner's bank accounts from the CSV export, masked
     # trust / security / payments
     (
         "/api/security-skills/",
@@ -145,6 +158,9 @@ RULES = [
     # autonomy
     ("/autonomy/", "autonomy"),
     ("/api/autonomy/", "autonomy"),
+    ("/api/terminal/", "autonomy"),  # H138: Build → Automate → Terminal
+    ("/api/environments/", "autonomy"),  # H219: Build → Automate → Execution targets
+    ("/api/processes", "autonomy"),  # H302: Build → Automate → Background programs
     ("/api/presence", "autonomy"),  # H34.2 owner desk-presence → away-notify control
     ("/api/actions", "autonomy"),
     ("/api/missions", "autonomy"),  # Mission Workspaces (0.32) — long-horizon workspaces
@@ -165,7 +181,12 @@ RULES = [
     ("/api/workshop", "build"),
     ("/api/creative/", "build"),  # P4 Creative pack — the Build surface (asset pipeline, modes2)
     ("/api/workflows", "build"),
+    ("/api/tools/toolsets", "build"),  # H147: the toolsets grid of the Skills page
+    ("/api/capabilities/hub", "build"),        # H204: what a skill or a tool group reaches (Skills page)
+    ("/api/capabilities/toolsets/", "build"),  # H204: the switch of a tool group, for all or for one agent
     ("/api/skills", "build"),
+    ("/api/skill-projects", "build"),  # H343: under the installed skills
+    ("/api/skill-documents", "build"),  # H619: a skill from a document, on the Skills page
     ("/skills", "build"),
     ("/sandbox", "build"),
     ("/api/llm/grammar", "build"),
@@ -176,6 +197,8 @@ RULES = [
     ("/api/browser", "build"),
     ("/api/toolrpc", "build"),  # governed Tool-RPC for sandboxed pipelines (H20.1)
     ("/api/codeintel/", "build"),  # 0.31 Code Intelligence — AST symbol index over the source
+    ("/api/git/", "build"),  # H186 Stage to pull request, with undo; worktrees (ShipBar, WorktreeList in CodeReviewPanel)
+    ("/api/projects", "cockpit"),  # H196 projects, repo lanes and their chats (ProjectLanes, in the chat page's side column)
     ("/api/code-review/", "build"),  # F56 (E04) Local Git Diff & Inline Code Review (CodeReviewPanel)
     ("/api/research/", "build"),  # F57 (A04) Quote-Verified Deep Research Report Builder (WorkshopPage)
     ("/api/vlm", "build"),  # vision-language model adapter (H13.1)
@@ -211,13 +234,16 @@ RULES = [
     ("/api/system-map", "observe"),  # H34.7 subsystem-health feed driving the map
     ("/api/health/components", "observe"),
     ("/api/admin/tool-events", "observe"),  # Observe → Logs lazy ToolEventsDisclosure
+    ("/api/admin/traces", "observe"),       # Usage and cost → Insights → Monitoring (H282)
     ("/api/admin/logs", "observe"),         # Observe → Logs (LogsPanel)
     # interop (a2a / mcp client mgmt / webhooks / external write-back + social)
     ("/api/a2a/", "interop"),
+    ("/api/outside-agents", "build"),  # H421: Console → Build → Outside Agents
     ("/api/admin/mcp", "interop"),
     ("/api/admin/widgets", "interop"),
     ("/api/mcp", "interop"),
     ("/api/webhooks", "interop"),
+    ("/api/outbound-webhooks", "interop"),   # H409: the outbound section of the WEBHOOKS card
     ("/api/integrations/", "interop"),
     ("/api/sync/peer/mailbox", "NOT_IN_HUD"),  # H040: hub-to-hub ciphertext-only E2E manifest mailbox
     ("/api/sync", "interop"),  # E2E device sync (H12.13 + H040 DeviceSyncPanel)
@@ -235,13 +261,20 @@ RULES = [
     ("/api/subagents", "agents"),  # H20.6
     # admin (settings / env / models / llm lifecycle / oauth / oracle / plugins / voice / prompts / stats)
     ("/api/admin/", "admin"),
+    ("/api/backup/download", "admin"),      # H162: the same page, for a browser that saves the file itself
     ("/api/files/", "admin"),  # G21 (H142): the owner's file browser (Files panel)
     ("/api/room-peers/peer/", "NOT_IN_HUD"),  # H658: hub-to-hub transport (signed, pinned keys)
     ("/api/room-peers", "admin"),  # H658: remote room members (Remote Members panel)
     ("/api/hooks", "admin"),  # G17 (H163/H021/H514/H408): owner event hooks (Hooks panel)
     ("/plugins", "admin"),
+    ("/api/ui-plugins", "build"),  # H211: Build -> UI plugins
+    ("/ui-plugins/frame", "build"),  # H211: the frame of an open plugin; `open` answers its address
+    ("/api/plugins/permissions", "build"),  # H610: what every plugin may do, on Build -> Extensions
+    ("/api/plugins/extension-packages", "build"),  # H028: the installed extensions, and how one goes away
+    ("/api/plugins/extension-sources", "build"),  # H356: the owner's sources of extensions
     ("/api/plugins/extensions", "build"),  # read-only Extensions panel; mutations remain host CLI
     ("/api/models", "admin"),
+    ("/api/model/auxiliary", "admin"),  # H379: who does each background task (ModelPanel)
     ("/api/llm/", "admin"),
     ("/api/oauth", "admin"),
     ("/api/oracle", "admin"),
@@ -352,6 +385,26 @@ def test_jarvis_os_is_an_explicit_native_hud_and_mobile_gap():
         assert "ANDREI OS" in doc and "H18.38" in doc
         for route in ("/api/os/status", "/api/os/brain/note", "/api/os/brain/retrieve", "/api/os/brain/capture"):
             assert route in doc
+
+
+# Desktop changes that had no line in the ledger of the phone app, found on 2026-12-25 (H18.10). Each put
+# a new control or a new reading on a page: the eight that the row names, then those of its second list.
+LEDGER_WAS_MISSING = (
+    "H118", "H162", "H261", "H363", "H451", "H467", "H496", "H502",
+    "D41", "H206", "H248", "H253", "H272", "H300", "H369", "H390", "H395", "H415", "H452", "H550", "H583", "H673",
+    "H464",  # found by the review of the lines above
+)
+
+
+def test_each_desktop_change_found_without_one_has_its_line_in_the_phone_apps_ledger():
+    """The owner froze the phone app on 2026-11-25: a change of the desktop is not ported, it gets a dated line."""
+    ledger = (REPO / "mobile/PARITY.md").read_text(encoding="utf-8").splitlines()
+    # an entry of its own: the ids stand in its heading, and the same line says that the app is frozen
+    named = [re.match(r"\*\*\d{4}-\d\d-\d\d \(([^()]+)\):\*\* \S.*\bmobile: frozen, 2026-11-25\.?$", line) for line in ledger]
+    have = {one for entry in named if entry for one in re.split(r"[\s,·/]+", entry[1])}
+    assert "H663" in have, "the entries of the ledger are no longer read"
+    missing = [one for one in LEDGER_WAS_MISSING if one not in have]
+    assert not missing, f"no line with 'mobile: frozen, 2026-11-25' in mobile/PARITY.md for: {missing}"
 
 
 def _assert_console_registration(source: str, group: str, component: str):
@@ -525,7 +578,11 @@ def _is_test_client_file(path) -> bool:
 _CLIENT_GLOBS = (
     "frontend/src/**/*.ts", "frontend/src/**/*.tsx",
     "mobile/**/*.ts", "mobile/**/*.tsx",
-    "agents/web/static/**/*.js", "agents/web/templates/**/*.html",
+    # The scripts of HUD v1 (agents/web/templates/index.html, served at /v1) are NOT here: the
+    # owner may delete that page (AUD-15), so a route that only it calls has no place in the
+    # product people keep. These four are what /admin loads from the same folder.
+    "agents/web/static/admin.js", "agents/web/static/components.js",
+    "agents/web/static/data.js", "agents/web/static/i18n.js",
     # agents/web/*.html — the four hand-written pages the backend serves directly
     # (brain.html, index.html, mission_control.html, system_map.html). They were missing
     # from this tuple, so their real fetches did not count as callers: brain.html:578
@@ -543,38 +600,53 @@ _CLIENT_GLOBS = (
 # inheriting a bare list. The audit's own count came down from 86 to 68 precisely because
 # entries like these had been miscounted as missing UI.
 MACHINE_FACING: dict[str, str] = {
+    "/api/help/index.json": "H653: the machine-readable list of documentation pages, for programs",
+    "/api/help/llms.txt": "H653: the documentation as plain text, for programs and models",
     "/api/workshop/boards/{board_id}/tasks/{task_id}": (
         "Programmatic board-task clients poll one task by ID. The Workshop uses the batch board feed."),
+    "/api/kg/map": "H206: the knowledge graph alone, for scripts; the memory map reads it inside /api/learning/graph (H445)",
+    "/autonomy/tasks/{task_id}/sudo-password": (
+        "H226: `nerva chat` and `nerva approvals accept` hand over the `sudo` password typed with the yes to one "
+        "command; no page asks for that password"),
     "/chat/interrupt": "H224: Ctrl+C in `nerva chat -i` stops the caller's own running /chat turn",
     "/api/acp/sessions":"G11/H542: `nerva acp` opens, loads, forks (POST) and lists (GET) editor conversations (ACP session/new, load, resume, fork, list)",
     "/api/acp/sessions/{session_id}": "G11: `nerva acp` closes an editor session and its MCP servers",
     "/api/acp/sessions/{session_id}/lease": "G11 review: `nerva acp` renews its sessions' lease while the editor is connected",
+    "/api/acp/sessions/{session_id}/mode": "H543: `nerva acp` sets the mode (default, read only) the owner chose in the editor",
     "/api/acp/sessions/{session_id}/mcp": (
         "G11 (H545): `nerva acp` registers an editor-supplied MCP server for one session, after "
         "the owner accepted it in the editor"),
-    "/api/curator/status": "H027: owner `nerva curator status`; dedicated curator browsing is CLI administration",
-    "/api/curator/usage": "H027: owner `nerva curator usage`; authenticated host CLI telemetry",
-    "/api/curator/list-unmanaged": "H027: owner `nerva curator list-unmanaged`; explicit adoption preview input",
-    "/api/curator/list-archived": "H027: owner `nerva curator list-archived`; recoverable archive identities",
-    "/api/curator/ledger": "H027: owner `nerva curator ledger`; bounded private mutation history",
-    "/api/curator/backups": "H027: owner `nerva curator rollback --list`; verified recovery snapshot choices",
-    "/api/curator/preview": "H027: host CLI prepares exact review targets; dry-run creates no owner card or effects",
-    "/api/curator/request": "H027: host CLI submits the exact preview; existing HUD/action CLI decides the bound card",
+    "/api/admin/llm/builtin-models":
+        "H031: `nerva model` (agents/cli/model_picker.py) lists and picks a built-in cloud provider's "
+        "model; the desktop does the same in the settings rows and the Model Panel",
+    "/api/analytics/monitoring": "H047: `nerva monitoring status`; the Usage page reads the same answer inside /api/analytics/insights",
+    "/api/admin/traces/kept": "H282: `nerva traces list` (agents/cli/traces_cmd.py); the Usage page downloads the same turns as a file",
+    "/api/curator/list-unmanaged": "H027: owner `nerva curator list-unmanaged`; the panel reads the same from usage",
     "/api/security/dependencies/audit": (
         "H022: admin-guarded OSV lookup for `nerva security [audit]`; the host CLI "
         "enumerates its interpreter, extension declarations and pinned MCP commands. "
         "A mobile/browser inventory would describe a different install."
     ),
+    "/sessions/find":
+        "H438: `nerva sessions list` with a filter (agents/cli/session_list.py); the History page "
+        "filters the list it has loaded",
     "/sessions/{session_id}/trajectories":
         "H652: training-data export read by `nerva sessions export ID --sharegpt` and by "
         "trainers/scripts; JSONL for a fine-tune, not a HUD view",
     # /api/status/slots left this list with HUD Phase B: the Work overview's "Running now" reads the
     # slot holders (frontend/src/signals/hooks.ts useSlots), as `nerva status` does.
+    "/api/skills/imported/update":
+        "H024: `nerva skills update NAME` (agents/cli/skill_sources.py) moves an installed skill to "
+        "a newer commit of its source, after the terminal showed what changes",
+    "/api/skills/updates":
+        "H024: `nerva skills opt-out|opt-in NAME` (agents/cli/skill_sources.py) keeps one skill as it "
+        "is, or lets it be updated again",
     "/api/skills/bundles/reload":
         "H026: `nerva skills bundles reload` (agents/cli/nerva.py) re-reads hand-edited bundle "
         "files and reports the changes; the HUD's GET /api/skills/bundles already re-scans a "
         "changed file on every read",
     "/api/kanban/command": "owner host CLI bridge, used by nerva kanban; board UI uses dedicated REST routes",
+    "/api/kanban/events": "read page by page by nerva kanban watch and tail; the board page follows the socket of the same address",
     "/api/kanban/projects/command": "owner host CLI bridge, used by nerva project; project inventory uses the dedicated REST route",
     "/api/admin/backup/restore":
         "H010: queued by `nerva backup restore` (agents/cli/nerva.py) as an irreversible-tier "
@@ -593,13 +665,20 @@ MACHINE_FACING: dict[str, str] = {
         "H354: the owner CLI runs one skill's reality-harness case now (`nerva skills verify`, "
         "agents/cli/nerva.py); the HUD reads the verdict off the capability record "
         "(detail.evidence via /api/capabilities) and does not trigger runs",
+    "/sessions/worktree":
+        "H474: `nerva chat -w NAME` (agents/cli/nerva.py) starts or goes on in a conversation in a git "
+        "worktree; a chat in the app uses /worktree, which does the same for itself",
     "/sessions/continue":
         "explicit owner CLI creation via `nerva sessions continue`; the returned child is "
         "addressed by `nerva chat --session` without changing the HUD default session",
     "/.well-known/agent-card": "agent discovery, fetched by other agents",
+    "/.well-known/agent-card.json": "agent discovery in the shape of A2A v1.0, fetched by other agents",
     "/.well-known/oauth-protected-resource": "OAuth resource metadata, fetched by clients",
     "/api/a2a/card": "agent-to-agent discovery",
     "/api/a2a/task": "agent-to-agent task submission",
+    "/api/a2a/task/state": "H246: a peer asks what became of its tasks (signed)",
+    "/api/a2a/task/cancel": "H121: a peer takes its tasks back (signed)",
+    "/api/a2a/task/answer": "H121: another hub tells what became of a task of this one (signed)",
     "/api/room-peers/peer/accept": "H658: a member hub redeems an invitation (signed, pinned key)",
     "/api/room-peers/peer/call": "H658: a member hub's signed call under its NervaRoom grant",
     "/api/room-peers/peer/renew": "H658: a member hub renews its NervaRoom grant",
@@ -609,6 +688,20 @@ MACHINE_FACING: dict[str, str] = {
     # on the box (python -m agents.core.openai_api keys issue). POST /v1/chat/completions is not
     # listed only because a client file already spells that path for an outbound provider.
     "/v1/models": "OpenAI-compatible API: model list for external chat apps (bearer API key)",
+    "/v1/toolsets": "H477: a client program asks which tools a turn of its own gets (docs/OPENAI_COMPATIBLE_API.md)",
+    "/v1/skills": "H477: a client program asks which skills a turn of its own is told of",
+    # H476: a run is started and followed by the owner's own program. The HUD talks through
+    # /chat/stream; the run's conversation is in History and its approvals are in the inbox.
+    "/v1/runs": "H476: the owner's programs start and list long agent runs (docs/RUNS_API.md)",
+    "/v1/runs/{run_id}": "H476: the owner's programs poll a run",
+    "/v1/runs/{run_id}/events": "H476: the owner's programs follow a run as SSE",
+    "/v1/runs/{run_id}/stop": "H476: the owner's programs stop a run",
+    "/v1/runs/{run_id}/steer": "H476: the owner's programs guide a run",
+    "/v1/runs/{run_id}/answer": "H476: the owner's programs answer a question of a run",
+    "/v1/runs/{run_id}/approval": "H476: the owner's programs answer an approval of a run; the inbox shows it too",
+    "/v1/nous/chat/completions": "H041: replies from the owner's Nous Portal model, for programs on this computer "
+                                 "(owner API key)",
+    "/v1/nous/models": "H041: the model of the owner's Nous Portal account, for his own programs (bearer API key)",
     "/v1/responses": "OpenAI-compatible API: Responses calls from external chat apps (bearer API key)",
     "/v1/responses/{response_id}": "OpenAI-compatible API: stored-response read/delete by the key that made it",
     "/manifest.webmanifest": "PWA install prompt, fetched by the browser",
@@ -621,8 +714,12 @@ MACHINE_FACING: dict[str, str] = {
     "/api/plugins/extensions/consent": "owner consent to a local descriptor, via `nerva extensions consent`",
     "/api/plugins/extensions/activate": "owner activation of a local descriptor, via `nerva extensions activate`",
     "/api/plugins/extensions/install": "owner submission of a local author folder or pack, via `nerva extensions install|pack install`",
-    "/api/oauth/auth-url": "OAuth dance, driven by the provider/browser",
+    "/api/plugins/extension-packages/{extension_id}/files": "the files of an installed extension for a pack, via `nerva extensions pack export --files` (H571)",
+    "/api/oauth/auth-url": "the address of a new sign-in for a script; the page uses /api/oauth/{service}/connect",
+    "/api/oauth/start": "the owner's browser opens it to be marked, then goes on to the provider (H188)",
+    "/api/oauth/spotify/check": "H601: `nerva accounts test-spotify` (agents/cli/accounts_cmd.py), run beside the device",
     "/api/oauth/callback": "OAuth redirect target",
+    "/api/auth/oidc/callback": "the identity provider sends the owner's browser back here (H159)",
     "/api/oauth/chatgpt/callback": "ChatGPT redirects the owner's browser here after account sign-in",
     "/api/oauth/mcp/callback": "MCP sign-in redirect target: the browser returns here from the server's "
                                "authorization page (G9 / H692)",
@@ -643,6 +740,7 @@ MACHINE_FACING: dict[str, str] = {
     "/api/sync/peer/mailbox": "H040: hub-to-hub ciphertext-only E2E manifest mailbox",
     "/api/browser/broker/controller/{session_id}/heartbeat": "H086: remote browser controller lease heartbeat (X-Controller-Token)",
     "/api/browser/broker/controller/{session_id}/poll": "H086: remote browser controller command pickup (X-Controller-Token)",
+    "/api/browser/broker/controller/{session_id}/commands/{command_id}/start": "H246: an attached browser asks before it carries a step out (X-Controller-Token)",
     "/api/browser/broker/controller/{session_id}/commands/{command_id}/result": "H086: remote browser controller step completion report (X-Controller-Token)",
     "/api/browser/broker/controller/{session_id}/detach": "H086: remote browser controller clean detach (X-Controller-Token)",
     "/api/browser/broker/artifacts/{artifact_id}/upload": "H086: remote browser one-shot HTTPS artifact upload (X-Artifact-Ticket)",
@@ -651,13 +749,20 @@ MACHINE_FACING: dict[str, str] = {
     "/api/capture/surfaces": "passive-capture agent",
     "/api/channels/pairing/request": "inbound pairing request from a sender",
     "/api/widget/{token}/message": "embed snippet, running on a third-party page",
+    # H535: agents/web/screen.html calls these by addresses relative to itself, so that it works under a base path.
+    "/screen": "the page of a TV or a tablet, opened there by its address",
+    "/api/media/screen/pair": "the page /screen, on the device: exchanges a pairing code for its key",
+    "/api/media/screen/next": "the page /screen, on the device: what it should show",
+    "/api/media/screen/status": "the page /screen, on the device: what its player does",
+    "/api/media/screen/clip/{ticket}": "the player of the page /screen loads its file here",
     "/api/toolrpc/call": "ToolRPC transport",
     "/api/toolrpc/tools": "ToolRPC transport",
     "/api/memory/tool-spec": "tool schema, consumed by models not humans",
     "/api/memory/search-tool": "agentic-RAG tool path",
     "/readyz": "liveness probe",
     "/favicon.ico": "browser-issued",
-    "/v1": "API version root",
+    "/v1": "HUD v1 itself, opened by its address; it goes when the owner deletes that page (AUD-15)",
+    "/sw.js": "the service worker of HUD v1, registered by that page alone; the current one is /sw-v2.js (AUD-15)",
     "/docs/oauth2-redirect": "FastAPI docs UI",
     "/redoc": "FastAPI docs UI",
     "/v2/{path:path}": "SPA catch-all \u2014 serves the client, is not called by it",
@@ -672,6 +777,27 @@ MACHINE_FACING: dict[str, str] = {
     "/mission-control": "server-rendered page, navigated to rather than fetched",
     "/map": "server-rendered page, navigated to rather than fetched",
     "/api/status": "alias probe"
+}
+
+# Routes that no current page calls because another route already shows the same on one. Each
+# names the page as a person finds it, the client file that draws it, and the route that file
+# reads instead. test_what_is_shown_elsewhere_is_shown_there re-derives the claim: the file must
+# call that route, and an entry goes as soon as a current page calls the route itself.
+SHOWN_ELSEWHERE: dict[str, tuple[str, str, str]] = {
+    # The old COST card added up the traces still in memory. The ledger behind these two keeps
+    # every day: dollars, calls and unpriced calls by agent (USAGE) and by day and model (INSIGHTS).
+    "/api/cost": ("Home, Usage and cost: USAGE and INSIGHTS", "frontend/src/panels/usage.tsx", "/api/admin/apm"),
+    # The old form previewed a kind and a title typed by hand, with no arguments. The same
+    # preview_task() is shown for each real request, with what it will really do.
+    "/api/autonomy/preview": ("Home, a request that waits: If you sign, and Preview", "frontend/src/api/decisions.ts",
+                              "/api/autonomy/tasks/{task_id}/preview"),
+    "/api/mcp/server": ("Connect, MCP servers: Let other programs ask Nerva", "frontend/src/panels/mcp-inbound.tsx",
+                        "/api/admin/mcp/inbound"),
+    "/learning/stats": ("Work, Learning", "frontend/src/gap.tsx", "/learning"),
+    # The keyword scores the old page drew were taken off the current one on purpose
+    # (docs/design/hud-next/PHASE_B_PLAN.md §2.4, D11 and D15). What was decided for a turn, its
+    # intent, agents and times, is in the list of recent turns.
+    "/api/cognition": ("Home, Usage and cost: Recent turns", "frontend/src/panels/recent-turns.tsx", "/api/traces"),
 }
 
 # Today's uncalled user-facing routes. A punch-list, not an allowance: seeded from a real
@@ -700,7 +826,7 @@ UNCALLED_BACKLOG: frozenset[str] = frozenset([
     # than our own client calls them", but the producers here are IN-PROCESS python
     # (browser_agent.py:134 and learning/background_review.py:324 call approvals.request(...)
     # directly) — the opposite of an external HTTP caller. Nothing calls this route. The human
-    # half IS wired (/api/actions/pending + /decide, tools.js:79,81), but those are different
+    # half IS wired (/api/actions/pending + /decide, panels/tool-cards.tsx), but those are different
     # routes and do not make this one called. Uncalled work, so it belongs on the ratchet.
     "/api/actions/request",
     "/api/context/compress",
@@ -711,6 +837,11 @@ UNCALLED_BACKLOG: frozenset[str] = frozenset([
     # its own retained prose says must not move. Deliberately-open UI work: a HUD form over a
     # plan the agent produces is the degenerate-surface trap (BACKLOG DRA-15).
     "/api/desktop/plan",
+    # OPEN (2026-12-28): only HUD v1 had a form for it. It turns a JSON schema into a GBNF
+    # grammar and hands the text back; no setting, command or page of Nerva takes a grammar, so
+    # the text could only be copied into another program. Whether the route goes with HUD v1 or
+    # stays for programs is an API decision for the owner (AUD-15).
+    "/api/llm/grammar",
     "/api/llm/openrouter",
     # STAYS UNWIRED ON PURPOSE (verified 2026-09-01). It is a legacy ALIAS, not a gap:
     # analytics.py:208-221 and analytics.py:224-235 return the identical `snapshot(orch)`,
@@ -798,9 +929,15 @@ def test_mounted_kanban_composed_callers_are_accounted_for():
     drawer = files["frontend/src/panels/kanban/drawer.tsx"]
     assert re.search(r"<KanbanView\b", host) and "createKanbanSocket(" in view
     assert "const root = '/api/kanban'" in transport
-    assert "root + '/events'" in transport and "new WebSocket(kanbanEventsUrl" in transport
+    assert "openOwnerSocket(root + '/events', '/api/kanban/events/ticket'," in transport
     assert "unlinkPath(" in transport and re.search(r"\bremoveLink\(", drawer)
     assert re.search(r"\bunsubscribeTaskChannel\(", drawer)
+    # The review URL is written out in the transport, so the literal matcher sees it.
+    assert _has_caller("/api/kanban/tasks/{task_id}/review", transport)
+    assert re.search(r"\breviewTask\(", drawer)
+    # H471: the buttons of a warning, on the card and in the board's list.
+    assert _has_caller("/api/kanban/tasks/{task_id}/diagnostic-action", transport)
+    assert re.search(r"\bpressDiagnosticAction\(", drawer) and re.search(r"\bpressDiagnosticAction\(", view)
     routes = set(_snapshot_routes())
     blob = _client_blob()
     for path, (expression, function, consumer) in KANBAN_HTTP_CONSUMERS.items():
@@ -808,9 +945,16 @@ def test_mounted_kanban_composed_callers_are_accounted_for():
         assert path in routes, f"{path} is no longer a server route"
         assert expression in transport, f"{path} transport expression changed"
         assert re.search(rf"\b{re.escape(function)}\(", client), f"{path} lost its mounted UI call"
-        # A static URL ends at its delimiter. /board-note/preview cannot call /board.
-        literal = (_has_caller(path, blob) if "{" in path else
-                   re.search(re.escape(path) + r"""(?=/?['"`?#])""", blob))
+        # A URL ends at its delimiter. /board-note/preview cannot call /board, and
+        # /tasks/${id}/review cannot call /tasks/{task_id}.
+        if path.endswith("}"):
+            stem = path[:path.rindex("{")]
+            literal = (_has_caller(path, blob) if "{" in stem else
+                       re.search(re.escape(stem) + r"""(?:\$\{[^\n}]*\}(?=['"`?#$])|(?=['"`]))""", blob))
+        elif "{" in path:
+            literal = _has_caller(path, blob)
+        else:
+            literal = re.search(re.escape(path) + r"""(?=/?['"`?#])""", blob)
         assert not literal, f"{path} became literal; remove computed classification"
         assert path in COMPUTED_URL_CALLERS, f"{path} is absent from computed callers"
         assert path not in UNCALLED_BACKLOG, f"{path} still claims no client caller"
@@ -864,6 +1008,8 @@ def test_provider_packages_routes_have_a_live_admin_surface():
     provider_routes = {
         "/api/admin/llm/provider-credentials",
         "/api/admin/llm/provider-selection",
+        "/api/llm/provider-packages",
+        "/api/llm/provider-packages/signing-key",
         "/api/llm/provider-packages/status",
         "/api/llm/provider-packages/stage",
         "/api/llm/provider-packages/{artifact_id}",
@@ -872,7 +1018,7 @@ def test_provider_packages_routes_have_a_live_admin_surface():
         "/api/llm/provider-packages/proposals/{proposal_id}/promote",
         "/api/llm/provider-packages/{provider_id}/revoke",
     }
-    routes = set(_snapshot_routes())
+    routes = set(_routes())
     blob = _client_blob()
     assert provider_routes.issubset(routes)
     assert {_classify(path) for path in provider_routes} == {"admin"}
@@ -886,6 +1032,9 @@ def test_provider_packages_routes_have_a_live_admin_surface():
     panel = files["frontend/src/panels/provider-packages.tsx"]
     expected_expressions = (
         "apiGet<PackageStatus>('/api/llm/provider-packages/status', { admin: true })",
+        "apiGet<Inventory>('/api/llm/provider-packages', { admin: true })",
+        "apiPost('/api/llm/provider-packages/signing-key', {}, { admin: true })",
+        "apiDelete(`/api/llm/provider-packages/${encodeURIComponent(targetArtifact)}`, { admin: true })",
         "apiPost<PackagePreview>('/api/llm/provider-packages/stage', stageBody, { admin: true })",
         "apiGet<PackagePreview>(`/api/llm/provider-packages/${encodeURIComponent(targetArtifact)}`, { admin: true })",
         "apiPost<ProposeResult>(`/api/llm/provider-packages/${encodeURIComponent(targetArtifact)}/propose`, {}, { admin: true })",
@@ -914,7 +1063,17 @@ def test_provider_packages_routes_have_a_live_admin_surface():
 # the URL literally and the entry must be deleted, exactly like the punch list. These are
 # NOT unfinished work: putting them on the punch list would record a false statement and
 # send a future reader to build controls that already exist.
+_THEMES = "/api/preferences/appearance/themes"
+THEME_HTTP_CONSUMERS: dict[str, tuple[str, str]] = {
+    **{f"{_THEMES}/{action}": ("frontend/src/panels/theme-install.tsx", f"`${{THEMES}}/{action}`")
+       for action in ("fetch", "file", "search")},
+    f"{_THEMES}/use": ("frontend/src/appearance.ts", "`${THEMES_ENDPOINT}/use`"),
+}
+
+
 COMPUTED_URL_CALLERS: dict[str, str] = {
+    # The theme installer composes `${THEMES}/search|fetch|file`, and the appearance store `.../use`.
+    **{path: client for path, (client, _built) in THEME_HTTP_CONSUMERS.items()},
     **dict.fromkeys((
         "/api/workspace/workshop-publications/{publication_id}/activate",
         "/api/workspace/workshop-publications/{publication_id}/recipients/{recipient_id}/revoke",
@@ -927,11 +1086,25 @@ COMPUTED_URL_CALLERS: dict[str, str] = {
     # Kanban transport composes the shared root and scoped task paths in api.ts.
     # The test above verifies each expression and its mounted UI consumer.
     **dict.fromkeys(KANBAN_HTTP_CONSUMERS, "frontend/src/panels/kanban/api.ts"),
+    # H033/H372: the Auth Profiles panel builds `${AUTH_PROFILES_PATH}/${id}` and adds the suffix.
+    "/api/llm/auth-profiles/{provider}/keys": "frontend/src/panels/auth-profiles.tsx",
+    "/api/llm/auth-profiles/{provider}/keys/{key_id}": "frontend/src/panels/auth-profiles.tsx",
+    "/api/llm/auth-profiles/{provider}/reset": "frontend/src/panels/auth-profiles.tsx",
+    "/api/llm/auth-profiles/{provider}/strategy": "frontend/src/panels/auth-profiles.tsx",
+    # H348: the applied consolidations post to `${SKILL_CONSOLIDATIONS_PATH}/${id}/${what}`.
+    "/api/skills/consolidation/{batch_id}/retire": "frontend/src/panels/skill-batches.tsx",
+    "/api/skills/consolidation/{batch_id}/undo": "frontend/src/panels/skill-batches.tsx",
+    # H346: the skill history panel posts to `${LEDGER_PATH}/${id}/restore`.
+    "/api/skills/ledger/{entry_id}/restore": "frontend/src/panels/skill-ledger.tsx",
     # JobsPanel builds the accepted receipt polling URL from JOBS_PATH and both IDs.
     "/api/jobs/{job_id}/requests/{request_id}": "frontend/src/panels/jobs.tsx",
     # AcquisitionPanel: apiPost(`/api/acquisition/${…}/${action}`), action from the buttons
     "/api/acquisition/{name}/revoke": "frontend/src/gap.tsx",
     "/api/acquisition/{name}/rollback": "frontend/src/gap.tsx",
+    # HeartbeatPanel: act('/heartbeat/' + encodeURIComponent(id) + '/' + op), op from the buttons
+    "/heartbeat/{agent_id}/run": "frontend/src/gap.tsx",
+    "/heartbeat/{agent_id}/start": "frontend/src/gap.tsx",
+    "/heartbeat/{agent_id}/stop": "frontend/src/gap.tsx",
     # PromptsPanel: `const base = '/api/admin/prompts/' + agent`, then base + suffix
     "/api/admin/prompts/{agent_id}/ab": "frontend/src/gap.tsx",
     "/api/admin/prompts/{agent_id}/commit": "frontend/src/gap.tsx",
@@ -1025,14 +1198,94 @@ def test_every_user_facing_route_has_a_caller_or_is_on_the_punch_list():
     uncalled = [p for p in _snapshot_routes() if not _has_caller(p, blob)]
     unexplained = [p for p in uncalled
                    if p not in MACHINE_FACING and p not in UNCALLED_BACKLOG
-                   and p not in COMPUTED_URL_CALLERS]
+                   and p not in COMPUTED_URL_CALLERS and p not in SHOWN_ELSEWHERE]
     assert not unexplained, (
         "these routes have no caller in any client and are not declared:\n  "
         + "\n  ".join(unexplained)
         + "\n\nWire one up, or add it to MACHINE_FACING with a reason (something other "
           "than our UI calls it), or to UNCALLED_BACKLOG if it is genuinely unfinished, "
-          "or to COMPUTED_URL_CALLERS naming the client file that builds the URL."
+          "or to COMPUTED_URL_CALLERS naming the client file that builds the URL, or to "
+          "SHOWN_ELSEWHERE naming the page that shows the same from another route."
     )
+
+
+def _scripts_of(html: str) -> set[str]:
+    return set(re.findall(r'<script src="/static/([\w.-]+\.js)', html))
+
+
+#: Libraries, not callers of the hub.
+_VENDORED = {"react.production.min.js", "react-dom.production.min.js"}
+_OLD_PAGE = _AGENTS / "web" / "templates" / "index.html"
+
+
+def _old_page() -> str:
+    """Everything HUD v1 is made of and /admin is not, without its comments; "" once deleted."""
+    if not _OLD_PAGE.is_file():
+        return ""
+    html = _OLD_PAGE.read_text(encoding="utf-8")
+    static = _AGENTS / "web" / "static"
+    names = _scripts_of(html) - _scripts_of(WEB.read_text(encoding="utf-8")) - _VENDORED
+    assert len(names) > 5, "the scripts of the old page were not found; this gate would pass vacuously"
+    return _uncommented("\n".join([html, *((static / name).read_text(encoding="utf-8") for name in sorted(names))]))
+
+
+def _uncommented(source: str) -> str:
+    return re.sub(r"(^|\s)//[^\n]*", r"\1", re.sub(r"/\*.*?\*/", "", source, flags=re.S))
+
+
+def _calls_exactly(path: str, blob: str) -> bool:
+    """Stricter than :func:`_has_caller`: a longer address is not this one, and a last path
+    parameter has to be filled in. That is how `/api/cognition` hid behind
+    `/api/cognition/status`, and withdrawing a widget behind reading the list of them."""
+    chunks = _PATH_PARAM.split(path)
+    pattern = re.escape(chunks[0])
+    for chunk in chunks[1:]:
+        pattern += r"(?:['\"`]\s*\+[^\n]{1,60}?|\$\{[^\n]{1,60}?\})" + (r"['\"`]?" + re.escape(chunk) if chunk else "")
+    return re.search(pattern if path.endswith("}") else pattern + r"(?=/?['\"`?#])", blob) is not None
+
+
+def test_only_the_scripts_that_admin_loads_count_as_callers_from_the_old_folder():
+    counted = {name.rsplit("/", 1)[1] for name in _client_files() if name.startswith("agents/web/static/")}
+    assert counted == _scripts_of(WEB.read_text(encoding="utf-8")) - _VENDORED
+    assert not [name for name in _client_files() if name.startswith("agents/web/templates/")]
+
+
+def test_every_route_that_only_the_old_page_calls_has_its_place_or_its_reason():
+    """What deleting HUD v1 (AUD-15) would take from the owner. Nothing may be on this list
+    without a page that shows the same, or a reason."""
+    old = _old_page()
+    current = _uncommented(_client_blob())
+    only_old = [p for p in _snapshot_routes() if _calls_exactly(p, old) and not _calls_exactly(p, current)]
+    assert not old or "/api/cost" in only_old, "the old page was not read; this gate would pass vacuously"
+    lost = [p for p in only_old if p not in SHOWN_ELSEWHERE and p not in UNCALLED_BACKLOG
+            and p not in COMPUTED_URL_CALLERS and p not in MACHINE_FACING]
+    assert not lost, "only HUD v1 calls these, and no list says where they are now:\n  " + "\n  ".join(lost)
+
+
+def test_what_is_shown_elsewhere_is_shown_there():
+    files, routes = _client_files(), set(_snapshot_routes())
+    current = _uncommented(_client_blob())
+    problems = []
+    for path, (page, client, shown_by) in SHOWN_ELSEWHERE.items():
+        if path not in routes or shown_by not in routes:
+            problems.append(f"{path}: it or {shown_by} is no longer a route")
+        elif not _calls_exactly(shown_by, _uncommented(files.get(client, ""))):
+            problems.append(f"{path}: {client} no longer reads {shown_by}")
+        elif _calls_exactly(path, current):
+            problems.append(f"{path}: a current page calls it now, delete the entry")
+        if len(page) < 12:
+            problems.append(f"{path}: name the page as a person finds it")
+        if path in UNCALLED_BACKLOG or path in MACHINE_FACING:
+            problems.append(f"{path}: it is on two lists")
+    # The owner decides about HUD v1 from this table (AUD-15), so it names what these lists name.
+    remaining = (REPO / "docs/design/HUD_V2_REMAINING.md").read_text(encoding="utf-8")
+    table = remaining.split("## 8. Cutover", 1)[1].split("\n## ", 1)[0]
+    problems += [f"{path}: not in the table of HUD_V2_REMAINING.md, §8" for path in (*SHOWN_ELSEWHERE, "/api/llm/grammar", "/sw.js")
+                 if f"{path}`" not in table]
+    # What the page itself draws and calls no route of its own for is lost with it as well.
+    if "WorkflowCanvas" in _old_page() and "WorkflowCanvas" not in table:
+        problems.append("WorkflowCanvas: only HUD v1 draws a workflow, and the table does not say so")
+    assert not problems, "SHOWN_ELSEWHERE has rotted:\n  " + "\n  ".join(problems)
 
 
 def test_the_uncalled_backlog_only_shrinks():
@@ -1079,6 +1332,11 @@ def test_computed_url_callers_stay_real():
                     or "action: 'start' | 'stop'" not in source
                     or _has_caller(path, blob)):
                 problems.append(f"{path}: Hermes panel no longer builds and uses this control URL")
+            continue
+        elif path in THEME_HTTP_CONSUMERS:
+            if (f"'{_THEMES}';" not in source or THEME_HTTP_CONSUMERS[path][1] not in source
+                    or _has_caller(path, blob)):
+                problems.append(f"{path}: {client} no longer builds and uses this theme URL")
             continue
         elif stem not in source:
             problems.append(f"{path}: {client} never mentions {stem}")

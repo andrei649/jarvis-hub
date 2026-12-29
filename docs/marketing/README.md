@@ -7,6 +7,7 @@ facts (re-checked 2026-06-10); all visual direction inherits from [`../BRAND_BOO
 |------|---------------|-----------|
 | [`ANNOUNCEMENT.md`](ANNOUNCEMENT.md) | Launch blog post / Product Hunt / Show HN / press note — TL;DR → long form, with boilerplate | A writer, or paste directly |
 | [`TEASER_PACK.md`](TEASER_PACK.md) | Taglines, ready-to-schedule social posts, a 60s video script, email + landing snippets, asset shot list | Social scheduler, video tool, email tool |
+| [`FOOTAGE_RUNBOOK.md`](FOOTAGE_RUNBOOK.md) | How to record the seven shots off the real product: the commands, the pages, which clip needs real data and which the demo sample, and how to film the approval on a phone by hand | Whoever records the video |
 | [`DESIGN_BRIEF.md`](DESIGN_BRIEF.md) | Self-contained creative brief: exact palette/type specs, per-asset dimensions + layout, do/don't, approved proof points | **Claude Design**, Figma/Canva, a designer |
 
 **Golden rules for anyone using these:**

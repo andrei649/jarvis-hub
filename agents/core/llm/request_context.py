@@ -72,7 +72,12 @@ def ensure_reasoning_active():
 def selected_reasoning(default):
     ensure_reasoning_active()
     frame = _reasoning.get()
-    return frame.effort if frame is not None and frame.effort is not None else default
+    if frame is not None and frame.effort is not None:
+        return frame.effort
+    # H076: the conversation's own effort (/reasoning), under the one sent with a message.
+    from ..session_runtime import current as turn_choices
+    choices = turn_choices()
+    return choices.reasoning if choices is not None and choices.reasoning is not None else default
 
 
 @contextmanager
@@ -146,6 +151,23 @@ def reasoning_scope(effort: str | None):
         if frame is not None:
             frame.lifetime.active = False
         _reasoning.reset(token)
+
+
+@contextmanager
+def reasoning_of_its_own():
+    """The effort in force now, held for work that goes on after the request that chose it (a
+    background sub-agent): the end of that request no longer revokes it."""
+    ensure_reasoning_active()
+    required_job_reasoning()
+    lifetime = _ReasoningLifetime()
+    held = [(var, var.set(_ReasoningFrame(frame.effort, lifetime)))
+            for var in (_reasoning, _job_reasoning) if (frame := var.get()) is not None]
+    try:
+        yield
+    finally:
+        lifetime.active = False
+        for var, token in held:
+            var.reset(token)
 
 
 def required_job_reasoning() -> str | None:

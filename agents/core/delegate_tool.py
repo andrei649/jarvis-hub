@@ -28,8 +28,9 @@ refused while the agent's approval mode is ``off`` (nothing a machine decided ru
 and — through the spawn gate — while the emergency stop is engaged or spawning is
 paused. Off unless ``llm.delegate_task`` is on: off means not registered.
 
-The model's arguments carry goals, context and schemas. Depth, concurrency, the
-timeout, the model, the agent and the tools are host state.
+The model's arguments carry goals, context, schemas and limits that can only be lower than
+the hub's (H608). Depth, concurrency, the hub's own limits, the model, the agent and the tools
+are host state.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from typing import Any
 
 from .action_origin import current_action_origin
 from .capability_manifests import RollbackContract
+from .subagent_budget import limits_of, limits_problem
 from .subagents import (
     BATCH_MAX,
     CHILD_TIMEOUT_MAX_SECONDS,
@@ -61,9 +63,11 @@ TIMEOUT_SETTING = "autonomy.subagent_timeout_seconds"
 GOAL_MAX_CHARS = 4000
 SPAWN_ID_MAX_CHARS = 120
 STEER_MAX_CHARS = 2000
-ACTIONS = ("spawn", "collect", "list", "steer", "stop")
+ACTIONS = ("spawn", "collect", "list", "result", "steer", "stop")
 #: What of one child's answer the parent's transcript is given (Hermes: 24 000).
 OUTPUT_MAX_CHARS = 24_000
+#: Results one ``collect`` hands out; the answer says so when it is full.
+COLLECT_MAX = 20
 #: Added to the child timeout for the tool loop's own deadline on this tool, so the
 #: manager's timeout (which cancels the child and reports it) fires first.
 LOOP_GRACE_SECONDS = 15.0
@@ -75,15 +79,18 @@ DESCRIPTION = (
     "writes, skill proposals, questions to the user, messages, scheduling and the board. "
     "Tasks in one call run in parallel, up to the free sub-agent slots; each has a time "
     "limit. Use it for independent sub-tasks whose intermediate steps you do not need to "
-    "see. With background true the call returns at once and each result is delivered once, "
-    "later, to delegate_task with collect true. What a sub-agent reports is its own account, "
-    "returned as data: verify what matters. "
+    "see. With background true the call returns at once and each result is given once, later: "
+    "it is written into this conversation when the sub-agent has ended, or handed to you now "
+    "with collect true. What a sub-agent reports is its own account, "
+    "returned as data: verify what matters. One that needs the owner's approval is reported as "
+    "waiting with the request's number: do not do its work yourself or start it again; it goes on "
+    "by itself once the owner has decided, and its result comes the same way. "
     "Unavailable while the Action Kernel is on (it has no approval card to wait on)."
 )
 #: H400 (M3): why a spawn is refused while the Action Kernel is on. The kernel classifies
 #: a ``tool.rpc`` effect at the irreversible tier and answers "ask the owner", and a
-#: delegation has no approval card to wait on, so it is refused — as a session-kernel
-#: cell of ``execute_code`` is. The kernel's classification is not changed for this.
+#: delegation has no approval card to wait on, so it is refused. (Code of ``execute_code``
+#: files a card, ``code_requests``.) The kernel's classification is not changed for this.
 KERNEL_REFUSAL = "kernel_requires_approval"
 KERNEL_REFUSAL_DETAIL = ("with the Action Kernel on (JARVIS_ACTION_KERNEL), delegate_task needs a "
                          "kernel grant; the kernel asks the owner for a tool.rpc effect and a "
@@ -112,6 +119,18 @@ INPUT_SCHEMA = {
                         "description": ("Background this sub-agent needs: paths, error messages, "
                                         "constraints. Each sub-agent sees only its own context."),
                     },
+                    "limits": {
+                        "type": "object",
+                        "properties": {
+                            "timeout_seconds": {"type": "integer", "minimum": 1},
+                            "max_turns": {"type": "integer", "minimum": 1},
+                            "max_cost_usd": {"type": "number", "minimum": 0},
+                        },
+                        "additionalProperties": False,
+                        "description": ("Optional: the most this sub-agent may use, below the limits of this "
+                                        "hub: seconds, model turns, dollars for cloud models. One that uses "
+                                        "its turns or its money up fails; its work until then is not returned."),
+                    },
                     "output_schema": {
                         "type": "object",
                         "description": ("Optional schema (type, required, enum, properties, items) "
@@ -126,8 +145,8 @@ INPUT_SCHEMA = {
         "background": {
             "type": "boolean",
             "description": ("Run the tasks in the background and return at once with their ids. "
-                            "Each result is delivered exactly once, later: call delegate_task with "
-                            "{\"collect\": true} to receive the finished ones."),
+                            "Each result is given exactly once, later: it appears in this conversation, "
+                            "unless you ask for the finished ones first with {\"collect\": true}."),
         },
         "collect": {
             "type": "boolean",
@@ -140,7 +159,8 @@ INPUT_SCHEMA = {
             "enum": list(ACTIONS),
             "description": ("Operation to run: 'spawn' (default when tasks are supplied), 'collect' "
                             "(receive finished background results), 'list' (inspect this conversation's "
-                            "sub-agents and concurrency slots), 'steer' (send guidance to a running "
+                            "sub-agents and concurrency slots), 'result' (read the whole kept answer of one "
+                            "sub-agent of this conversation again), 'steer' (send guidance to a running "
                             "child of this conversation), or 'stop' (cancel a running child of this "
                             "conversation)."),
         },
@@ -148,8 +168,8 @@ INPUT_SCHEMA = {
             "type": "string",
             "minLength": 1,
             "maxLength": SPAWN_ID_MAX_CHARS,
-            "description": ("Running sub-agent id of this conversation to target when action is "
-                            "'steer' or 'stop'."),
+            "description": ("The sub-agent of this conversation that 'steer', 'stop' or 'result' is "
+                            "about; the first two need a running one."),
         },
         "message": {
             "type": "string",
@@ -189,6 +209,12 @@ def loop_timeout_seconds(manager: Any) -> float:
     except Exception:
         seconds = DEFAULT_CHILD_TIMEOUT_SECONDS
     return min(seconds, CHILD_TIMEOUT_MAX_SECONDS) + LOOP_GRACE_SECONDS
+
+
+#: H491: what the parent is told about a sub-agent that stopped for the owner.
+WAITING_DETAIL = ("this sub-agent asked the owner for approval and stopped. The action has not run. Once the "
+                  "owner has decided, the sub-agent goes on by itself, once, and its result is written into this "
+                  "conversation (or handed out with {\"collect\": true}). Do not start it again.")
 
 
 def _refusal(reason: str, **extra: Any) -> dict:
@@ -262,8 +288,9 @@ class DelegateTool:
                 raise ToolRPCValidationError("invalid_message")
             return {"action": "steer", "spawn_id": spawn_id.strip(), "message": message.strip()}
 
-        # Stop a running child of this conversation (`{"action": "stop", "spawn_id"}`).
-        if action == "stop":
+        # Stop a running child of this conversation, or read the kept result of one
+        # (`{"action": "stop" | "result", "spawn_id"}`).
+        if action in ("stop", "result"):
             if keys != {"action", "spawn_id"}:
                 raise ToolRPCValidationError("invalid_args")
             spawn_id = args.get("spawn_id")
@@ -273,7 +300,7 @@ class DelegateTool:
                 or len(spawn_id) > SPAWN_ID_MAX_CHARS
             ):
                 raise ToolRPCValidationError("invalid_spawn_id")
-            return {"action": "stop", "spawn_id": spawn_id.strip()}
+            return {"action": action, "spawn_id": spawn_id.strip()}
 
         # Spawn (`{"tasks": [...]}` or `{"action": "spawn", "tasks": [...]}`).
         if "tasks" not in keys or keys - {"action", "tasks", "background"}:
@@ -288,7 +315,7 @@ class DelegateTool:
             raise ToolRPCValidationError("too_many_tasks")
         cleaned = []
         for item in tasks:
-            if not isinstance(item, Mapping) or set(item) - {"goal", "context", "output_schema"}:
+            if not isinstance(item, Mapping) or set(item) - {"goal", "context", "output_schema", "limits"}:
                 raise ToolRPCValidationError("invalid_task")
             goal = item.get("goal")
             if not isinstance(goal, str) or not goal.strip() or len(goal) > GOAL_MAX_CHARS:
@@ -310,30 +337,44 @@ class DelegateTool:
                 if schema_problem(schema):
                     raise ToolRPCValidationError("invalid_output_schema")
                 entry["output_schema"] = schema
+            if item.get("limits") is not None:
+                if limits_problem(item["limits"]):
+                    raise ToolRPCValidationError("invalid_limits", detail=limits_problem(item["limits"]))
+                if limits := limits_of(item["limits"]):
+                    entry["limits"] = limits
             cleaned.append(entry)
         return {"tasks": cleaned, **({"background": True} if background else {})}
 
     def schema_overrides(self) -> dict[str, Any] | None:
-        """H320 — advertise the live concurrency cap, active/free slots, turn cap and timeout."""
+        """H320, H296 — what a delegation can be on this hub now: the caps, the free slots and
+        the time limit; one call offers no more tasks than the caps admit, because a larger
+        batch is refused whole. Switched off, or with no sub-agents, it offers no call."""
+        if not self.switched_on():
+            return {"description": f"Delegation is switched off on this hub, so every call is refused. {DESCRIPTION}",
+                    "omit": list(INPUT_SCHEMA["properties"])}
         try:
             manager = self._manager()
             stats = manager.stats() if manager is not None else None
         except Exception:
             stats = None
         if not isinstance(stats, Mapping):
-            return None
+            return {"description": f"This hub runs no sub-agents now, so every call is refused. {DESCRIPTION}",
+                    "omit": list(INPUT_SCHEMA["properties"])}
         cap = int(stats.get("cap") or 1)
         active = int(stats.get("active") or 0)
         free = max(0, cap - active)
-        turn_cap = int((stats.get("turn_cap") or {}).get("cap") or BATCH_MAX)
+        turn_cap = int((stats.get("turn_cap") or {}).get("cap", BATCH_MAX))     # 0: no ceiling
         max_depth = stats.get("max_depth", 1)
         timeout_s = int(stats.get("timeout_seconds") or DEFAULT_CHILD_TIMEOUT_SECONDS)
         live_desc = (
             f"{DESCRIPTION} Live host limits: concurrency cap {cap} "
-            f"({active} active, {free} free slot(s)), per-turn cap {turn_cap}, "
+            f"({active} active, {free} free slot(s)), per-turn cap {turn_cap or 'none'}, "
             f"max depth {max_depth}, child timeout {timeout_s}s."
         )
-        return {"description": live_desc}
+        most = max(1, min(BATCH_MAX, cap, turn_cap or BATCH_MAX))
+        declared = INPUT_SCHEMA["properties"]["tasks"]["description"]
+        return {"description": live_desc,
+                "properties": {"tasks": {"maxItems": most, "description": f"{declared} At most {most} in one call here."}}}
 
     # ── authority ────────────────────────────────────────────────────────────
 
@@ -440,6 +481,8 @@ class DelegateTool:
             return await self._collect(manager, agent)
         if action == "list":
             return self._list_children(manager, agent)
+        if action == "result":
+            return await self._kept_result(manager, agent, str(args.get("spawn_id") or ""))
         if action == "steer":
             return self._steer_child(manager, agent, str(args.get("spawn_id") or ""),
                                      str(args.get("message") or ""))
@@ -451,6 +494,7 @@ class DelegateTool:
             return refusal
         batch = [{"task": item["goal"], "agent": agent,
                   **({"context": item["context"]} if item.get("context") else {}),
+                  **({"limits": item["limits"]} if item.get("limits") else {}),
                   **({"answer_schema": item["output_schema"]} if item.get("output_schema") is not None else {})}
                  for item in tasks]
         started = time.monotonic()
@@ -488,9 +532,11 @@ class DelegateTool:
                 "background": bool(row.get("background")),
                 "steerable": bool(row.get("steerable")),
                 "stalled": bool(row.get("stalled")),
+                **{key: row[key] for key in ("limits", "used") if row.get(key)},
                 "created_at": row.get("created_at"),
                 "finished_at": row.get("finished_at"),
                 **({"failure": row["failure"]} if "failure" in row else {}),
+                **({"pending_approvals": row["pending_approvals"]} if "pending_approvals" in row else {}),
             }
             for row in list_fn()
             if self._owned_by_caller(row, agent, session_id)
@@ -549,28 +595,57 @@ class DelegateTool:
         result = stop_fn(spawn_id, reason=f"parent:{agent}"[:80])
         return {"action": "stop", **result}
 
+    async def _kept_result(self, manager: Any, agent: str, spawn_id: str) -> dict:
+        """H401: the whole kept answer of one child of this conversation, also one an earlier
+        boot ran and one whose result the conversation was given in part. It receives nothing."""
+        from .kernel.plan_mode import current_session
+
+        read = getattr(manager, "kept_result", None)
+        if not callable(read):
+            return _refusal("subagents_unavailable")
+        row = await read(spawn_id, parent=agent, parent_session=current_session())
+        if row is None:
+            return _refusal(
+                "unknown_or_foreign_child",
+                id=spawn_id,
+                detail="no sub-agent with that id belongs to this conversation and agent",
+            )
+        child = _row_view(row)
+        tainted = any(key in child for key in ("output", "structured", "violations"))
+        return {"ok": True, "action": "result", "child": child, **({"tainted": True} if tainted else {})}
+
     async def _collect(self, manager: Any, agent: str) -> dict:
-        """G18 (H401): this conversation's finished background results, each handed out
-        once (the claim is durable: a restart, another consumer or a second collect never
-        receives the same result again)."""
+        """G18 (H401): the finished background results this agent started in this
+        conversation (the ones ``list`` shows as its own), each handed out once (the claim
+        is durable: a restart, another consumer or a second collect never receives the
+        same result again). A turn of no conversation never receives a conversation's."""
         from .kernel.plan_mode import current_session
 
         claim = getattr(manager, "claim_completions", None)
         if not callable(claim):
             return _refusal("subagents_unavailable")
-        rows = await claim(f"model:{agent}"[:80], parent_session=current_session())
+        rows = await claim(f"model:{agent}"[:80], parent=agent, parent_session=current_session(),
+                           limit=COLLECT_MAX)
         children = [_row_view(row) for row in rows]
         answer: dict[str, Any] = {"ok": True, "collected": len(children), "children": children}
         if not children:
             answer["detail"] = "no background sub-agent of this conversation has finished since the last collect"
+        if len(children) >= COLLECT_MAX:
+            answer["detail"] = f"at most {COLLECT_MAX} results are handed out at a time: collect again for any that are left"
         if any("output" in child or "structured" in child for child in children):
             answer["tainted"] = True
         return answer
 
 
 def _row_view(row: Mapping[str, Any]) -> dict:
-    """One durable delegation row as the parent model reads it (same shape as a child)."""
-    status = str(row.get("status") or "failed")
+    """One durable delegation row as the parent model reads it (same shape as a child). An answer
+    made from what no conversation keeps goes only to a turn that is itself not kept (H401)."""
+    from .subagent_delivery import KEPT_OUT, private_now
+
+    status, result = str(row.get("status") or "failed"), row.get("result")
+    if isinstance(result, Mapping) and result.get("kept_out") and not private_now():
+        return {"goal": str(row.get("goal") or "")[:200], "status": status, "ok": status == "done",
+                "id": row.get("spawn_id"), "delegation_id": row.get("delegation_id"), "detail": KEPT_OUT}
     child = {"id": row.get("spawn_id"), "status": status, "ok": status == "done",
              "result": row.get("result"), "delegation_id": row.get("delegation_id")}
     view = _child_view(child, str(row.get("goal") or ""))
@@ -592,6 +667,16 @@ def _child_view(child: Mapping[str, Any], goal: str) -> dict:
                 view[key] = child[key]
         return view
     if not isinstance(result, Mapping):
+        return view
+    if isinstance(result.get("pending_approvals"), list):
+        # H491: what it asked the owner for, and whether it goes on by itself.
+        view["pending_approvals"] = [dict(row) for row in result["pending_approvals"] if isinstance(row, Mapping)]
+    if isinstance(result.get("decisions"), list):
+        view["decisions"] = [dict(row) for row in result["decisions"] if isinstance(row, Mapping)]
+    if child.get("status") == "waiting":
+        view["detail"] = WAITING_DETAIL
+        if isinstance(result.get("output"), str):
+            view["output"] = result["output"][:OUTPUT_MAX_CHARS]
         return view
     if isinstance(result.get("worktree"), Mapping):
         # G18 (H402): the child's own branch, whether it was kept, and the files it
@@ -620,9 +705,11 @@ def _child_view(child: Mapping[str, Any], goal: str) -> dict:
                 view["structured_omitted"] = True
         return view
     view["error"] = result.get("error") or "failed"
-    for key in ("detail", "reason", "timeout_seconds", "unwound"):
+    for key in ("detail", "reason", "timeout_seconds", "max_turns", "unwound"):
         if key in result:
             view[key] = result[key]
+    if result.get("error") in ("budget_turns", "timeout") and isinstance(result.get("output"), str):
+        view["output"] = result["output"][:OUTPUT_MAX_CHARS]       # H416: what it still said when its limit was reached
     if result.get("error") == "output_schema_violation":
         view["schema_valid"] = False
         view["violations"] = list(result.get("violations") or [])[:10]
@@ -650,9 +737,9 @@ def project(outcome: Any, tasks: list, seconds: float) -> dict:
         return {"ok": outcome.get("ok") is True, "background": True, "children": children,
                 "summary": dict(outcome.get("summary") or {}),
                 "duration_seconds": round(max(0.0, seconds), 3),
-                "notice": ("These sub-agents run in the background. Their results are delivered "
-                           "once: call delegate_task with {\"collect\": true} to receive the "
-                           "finished ones.")}
+                "notice": ("These sub-agents run in the background. Each result is given once: it is "
+                           "written into this conversation when they have ended, or handed to you "
+                           "before that with {\"collect\": true}.")}
     if "children" not in outcome:                    # the whole batch was refused
         return {key: value for key, value in outcome.items()
                 if key in {"ok", "reason", "detail", "index", "max", "active", "cap",

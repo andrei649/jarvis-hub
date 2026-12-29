@@ -1,10 +1,10 @@
-/* H165 — in-app documentation.
+/* H165, H575 — in-app documentation.
 
-   The owner's user guide, flag table and privacy notes, read-only from the hub's
-   allowlist (GET /api/help/docs). Rendered by the shared React-only Markdown
-   renderer, so a document can never inject markup into the HUD. ?doc=<slug> picks
-   the document, which makes every doc a standalone deep link
-   (/v2/console/docs?doc=flags). */
+   The manual and the guides, read-only from the hub's list of pages (GET /api/help/docs),
+   with a search over all of them. Rendered by the shared React-only Markdown renderer, so
+   a document can never inject markup into the HUD. ?doc=<slug> picks the document, which
+   makes every doc a standalone deep link (/v2/console/docs?doc=flags). A link from one
+   document to another opens in place. */
 import React, { useEffect, useState } from 'react';
 import { internalLink } from '../base-path';
 import { Markdown } from '../markdown';
@@ -34,40 +34,110 @@ function initialDoc(): string {
   }
 }
 
+/** The document and the section that an address of this page names, or null for any other address. */
+export function docOf(href: string): { slug: string; anchor: string } | null {
+  try {
+    const url = new URL(href, window.location.origin);
+    if (url.origin !== window.location.origin || !url.pathname.endsWith('/console/docs')) return null;
+    const slug = url.searchParams.get('doc');
+    return slug ? { slug, anchor: decodeURIComponent(url.hash.slice(1)) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What a search found, each with the page, the section and the words around it. */
+function Found({ query, open }: { query: string; open: (slug: string, anchor: string) => void }) {
+  const hits = useApi(`/api/help/search?q=${encodeURIComponent(query)}`);
+  const rows = hits.d && hits.d.query === query ? arr(hits.d, 'results') : null;
+  return (
+    <div data-docs-found="">
+      <State e={hits.e} loading={!rows} n={rows ? 1 : 0} />
+      {rows && rows.length === 0 && <p role="status">{`Nothing in the documentation has all of these words: ${query}`}</p>}
+      <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+        {(rows || []).map((row: any) => (
+          <li key={`${row.slug}#${row.anchor}`} style={{ padding: '6px 0' }}>
+            <a href={docHref(row.slug, row.anchor)}
+              onClick={(event) => { if (inPlace(event)) { event.preventDefault(); open(row.slug, row.anchor); } }}>
+              {row.title === row.page ? row.page : `${row.page} › ${row.title}`}
+            </a>
+            <div style={note}>{row.snippet}</div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+const inPlace = (event: React.MouseEvent): boolean =>
+  event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+
 export function DocsPanel() {
   const list = useApi('/api/help/docs');
   const docs = arr(list.d, 'docs');
   const [slug, setSlug] = useState(initialDoc);
+  const [typed, setTyped] = useState('');
+  const [query, setQuery] = useState('');
   const doc = useApi(`/api/help/docs/${encodeURIComponent(slug)}`);
   const current = doc.d && doc.d.slug === slug ? doc.d : null;
-  // A deep link may name a section (#anchor): bring it into view once the document is in.
+  const groups: string[] = list.d && Array.isArray(list.d.groups) ? list.d.groups : [];
+  // An address may name a section (#anchor): bring it into view once the document is in.
+  const [place, setPlace] = useState(() => { try { return decodeURIComponent(window.location.hash.slice(1)); } catch { return ''; } });
   useEffect(() => {
-    if (!current) return;
-    let anchor = '';
-    try { anchor = decodeURIComponent(window.location.hash.slice(1)); } catch { anchor = ''; }
-    const target = anchor ? document.getElementById(anchor) : null;
+    if (!current || !place) return;
+    const target = document.getElementById(place);
     if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'start' });
-  }, [current]);
+  }, [current, place]);
+  useEffect(() => {
+    const later = window.setTimeout(() => setQuery(typed.trim()), 250);
+    return () => window.clearTimeout(later);
+  }, [typed]);
+  const open = (next: string, anchor = '') => {
+    setTyped('');
+    setQuery('');
+    setSlug(next);
+    setPlace(anchor);
+    window.history.replaceState(window.history.state, '', docHref(next, anchor));
+  };
+  const follow = (event: React.MouseEvent) => {
+    const link = (event.target as HTMLElement).closest('a[href]');
+    const to = link && inPlace(event) ? docOf(link.getAttribute('href') || '') : null;
+    if (to) { event.preventDefault(); open(to.slug, to.anchor); }
+  };
   return (
     <Card title="DOCUMENTATION" live={asLive(list.d)} sub={current ? current.title : null}
       onReload={() => { list.reload(); doc.reload(); }}>
-      <div role="tablist" aria-label="documents" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-        {docs.map((d: any) => (
-          <button key={d.slug} role="tab" className="tool-btn" aria-selected={d.slug === slug}
-            disabled={!d.available} title={d.available ? d.title : 'not shipped with this install'}
-            onClick={() => setSlug(d.slug)}>
-            {d.title}
-          </button>
-        ))}
-      </div>
-      <State e={list.e || doc.e} loading={doc.loading} n={current ? 1 : 0} />
-      {current && (
-        <>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 6 }}>
-            <a href={docHref(slug)} target="_blank" rel="noopener noreferrer" style={note}>open in a new tab ↗</a>
-            {current.truncated && <span style={{ ...note, color: 'var(--amber)' }}>shown in part — the file is longer</span>}
+      <form role="search" onSubmit={(event) => { event.preventDefault(); setQuery(typed.trim()); }} style={{ marginBottom: 10 }}>
+        <input type="search" aria-label="Search the documentation" placeholder="Search the documentation" value={typed}
+          onChange={(event) => setTyped(event.target.value)} style={{ width: '100%', maxWidth: 420 }} />
+      </form>
+      {(groups.length ? groups : ['']).map((group) => (
+        <div key={group} style={{ marginBottom: 8 }}>
+          {group && <h3 style={{ ...note, margin: '0 0 4px' }}>{group}</h3>}
+          <div role="tablist" aria-label={group || 'documents'} style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {docs.filter((d: any) => !group || d.group === group).map((d: any) => (
+              <button key={d.slug} role="tab" className="tool-btn" aria-selected={d.slug === slug && !query}
+                disabled={!d.available} title={d.available ? d.summary || d.title : 'not shipped with this install'}
+                onClick={() => open(d.slug)}>
+                {d.title}
+              </button>
+            ))}
           </div>
-          <Markdown text={current.markdown} className="md docs-md" />
+        </div>
+      ))}
+      {query ? <Found query={query} open={open} /> : (
+        <>
+          <State e={list.e || doc.e} loading={doc.loading} n={current ? 1 : 0} />
+          {current && (
+            <div onClick={follow}>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 6 }}>
+                <a href={docHref(slug)} target="_blank" rel="noopener noreferrer" style={note}
+                  onClick={(event) => event.stopPropagation()}>open in a new tab ↗</a>
+                {current.truncated && <span style={{ ...note, color: 'var(--amber)' }}>shown in part — the file is longer</span>}
+              </div>
+              <Markdown text={current.markdown} className="md docs-md" />
+            </div>
+          )}
         </>
       )}
     </Card>

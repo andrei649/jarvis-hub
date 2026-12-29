@@ -29,7 +29,7 @@ This produces the exact files those steps consume — see ``docs/OWNER_TASKS.md`
 
 Usage:
     python scripts/gen_package_manifests.py --dist dist --version 1.1.0 \\
-        --repo andrei649/jarvis-hub --out dist/packaging
+        --out dist/packaging
 """
 
 from __future__ import annotations
@@ -40,6 +40,12 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from agents.core.repository_address import REPOSITORY, REPOSITORY_URL  # noqa: E402
 
 # The tags this project cuts: MAJOR.MINOR.PATCH, optionally with a prerelease
 # suffix. Deliberately strict — a version that is not one of these is refused
@@ -58,7 +64,7 @@ CASK_NAME = "nerva"
 WINGET_ID = "Nerva.Nerva"
 PUBLISHER = "Nerva"
 DESCRIPTION = "A local-first personal AI that asks before it acts."
-HOMEPAGE = "https://github.com/andrei649/jarvis-hub"
+HOMEPAGE = REPOSITORY_URL
 LICENSE = "Apache-2.0"
 
 # Schema versions the managers actually validate against. Pinned rather than
@@ -302,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", default="dist", help="directory holding SHA256SUMS")
     parser.add_argument("--version", required=True, help="release version (with or without v)")
-    parser.add_argument("--repo", default="andrei649/jarvis-hub")
+    parser.add_argument("--repo", default=REPOSITORY)
     parser.add_argument("--out", default="dist/packaging")
     args = parser.parse_args(argv)
     try:

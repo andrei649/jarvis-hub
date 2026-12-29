@@ -58,6 +58,9 @@ POSTURES: dict[str, dict[str, Any]] = {
     },
 }
 
+#: Every setting some posture can force (``category.key``).
+FORCED_NAMES = frozenset(name for posture in POSTURES.values() for name in posture["applies"])
+
 _SNAPSHOT_FLAGS = tuple(WAVE1_FLAGS) + ("kg.ingest",)
 
 

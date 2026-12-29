@@ -14,6 +14,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from agents.core.security.store_seal import open_text, seal_text
+
 _MAX_ROWS = 512
 _MAX_ROW_BYTES = 64_000
 
@@ -30,7 +32,7 @@ class SessionMetaStore:
             raw = self.path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}
-        data = json.loads(raw)
+        data = json.loads(open_text(raw))
         if not isinstance(data, dict):
             raise ValueError("session meta store is not an object")
         return {str(k): v for k, v in data.items() if isinstance(v, str)}
@@ -40,7 +42,7 @@ class SessionMetaStore:
         fd, tmp = tempfile.mkstemp(prefix=".session_meta.", dir=str(self.path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(rows, fh, ensure_ascii=False, sort_keys=True)
+                fh.write(seal_text(json.dumps(rows, ensure_ascii=False, sort_keys=True)))      # H495
             os.replace(tmp, self.path)
         except BaseException:
             with contextlib.suppress(OSError):

@@ -1,0 +1,184 @@
+{
+ "task": "transcribe",
+ "language": "english",
+ "duration": "8.0",
+ "text": "Good morning, is the boiler fixed? Yes, the plumber came at nine. And the kitchen tap? He will be back on Friday.",
+ "words": [
+  {
+   "word": "Good",
+   "start": 0.4,
+   "end": 0.663
+  },
+  {
+   "word": "morning,",
+   "start": 0.683,
+   "end": 0.947
+  },
+  {
+   "word": "is",
+   "start": 0.967,
+   "end": 1.23
+  },
+  {
+   "word": "the",
+   "start": 1.25,
+   "end": 1.513
+  },
+  {
+   "word": "boiler",
+   "start": 1.533,
+   "end": 1.797
+  },
+  {
+   "word": "fixed?",
+   "start": 1.817,
+   "end": 2.08
+  },
+  {
+   "word": "Yes,",
+   "start": 2.5,
+   "end": 2.78
+  },
+  {
+   "word": "the",
+   "start": 2.8,
+   "end": 3.08
+  },
+  {
+   "word": "plumber",
+   "start": 3.1,
+   "end": 3.38
+  },
+  {
+   "word": "came",
+   "start": 3.4,
+   "end": 3.68
+  },
+  {
+   "word": "at",
+   "start": 3.7,
+   "end": 3.98
+  },
+  {
+   "word": "nine.",
+   "start": 4.0,
+   "end": 4.28
+  },
+  {
+   "word": "And",
+   "start": 4.6,
+   "end": 4.855
+  },
+  {
+   "word": "the",
+   "start": 4.875,
+   "end": 5.13
+  },
+  {
+   "word": "kitchen",
+   "start": 5.15,
+   "end": 5.405
+  },
+  {
+   "word": "tap?",
+   "start": 5.425,
+   "end": 5.68
+  },
+  {
+   "word": "He",
+   "start": 6.0,
+   "end": 6.247
+  },
+  {
+   "word": "will",
+   "start": 6.267,
+   "end": 6.513
+  },
+  {
+   "word": "be",
+   "start": 6.533,
+   "end": 6.78
+  },
+  {
+   "word": "back",
+   "start": 6.8,
+   "end": 7.047
+  },
+  {
+   "word": "on",
+   "start": 7.067,
+   "end": 7.313
+  },
+  {
+   "word": "Friday.",
+   "start": 7.333,
+   "end": 7.58
+  }
+ ],
+ "segments": [
+  {
+   "id": 0,
+   "seek": 0,
+   "start": 0.4,
+   "end": 2.1,
+   "text": " Good morning, is the boiler fixed?",
+   "tokens": [
+    50364,
+    1
+   ],
+   "temperature": 0.0,
+   "avg_logprob": -0.2,
+   "compression_ratio": 1.1,
+   "no_speech_prob": 0.01,
+   "speaker": "A"
+  },
+  {
+   "id": 1,
+   "seek": 0,
+   "start": 2.5,
+   "end": 4.3,
+   "text": " Yes, the plumber came at nine.",
+   "tokens": [
+    50364,
+    1
+   ],
+   "temperature": 0.0,
+   "avg_logprob": -0.2,
+   "compression_ratio": 1.1,
+   "no_speech_prob": 0.01,
+   "speaker": "B"
+  },
+  {
+   "id": 2,
+   "seek": 0,
+   "start": 4.6,
+   "end": 5.7,
+   "text": " And the kitchen tap?",
+   "tokens": [
+    50364,
+    1
+   ],
+   "temperature": 0.0,
+   "avg_logprob": -0.2,
+   "compression_ratio": 1.1,
+   "no_speech_prob": 0.01,
+   "speaker": "A"
+  },
+  {
+   "id": 3,
+   "seek": 0,
+   "start": 6.0,
+   "end": 7.6,
+   "text": " He will be back on Friday.",
+   "tokens": [
+    50364,
+    1
+   ],
+   "temperature": 0.0,
+   "avg_logprob": -0.2,
+   "compression_ratio": 1.1,
+   "no_speech_prob": 0.01,
+   "speaker": "B"
+  }
+ ]
+}

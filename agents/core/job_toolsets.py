@@ -1,22 +1,28 @@
 """Explicit installed job tool groups; restrictions never confer authority."""
+import logging
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
 
+logger = logging.getLogger('jarvis.job_toolsets')
+
 CATALOG = MappingProxyType({
     'basic': ('echo', 'time'),
     'files': ('file_read', 'file_list', 'file_search', 'file_write', 'file_patch', 'file_delete'),
-    'terminal': ('terminal_run',),
+    'terminal': ('terminal_run', 'process'),
     'video': ('video_analyze',),
+    'vision': ('vision_analyze', 'vision_analyze_cloud'),
     'web': ('web_search', 'web_extract'),
     'recall': ('session_search', 'search_memory'),
     'code': ('execute_code',),
     'skills': ('skills_list', 'skill_view', 'skill_propose'),
+    'skill_scripts': ('skill_run',),
     'planning': ('desktop_plan', 'operator_plan'),
     'desktop': ('desktop_run',),
     'image': ('image_generate',),
-    'voice': ('speak',),
+    'voice': ('speak', 'text_to_speech'),
     'notes': ('memory',),
     'checklist': ('todo',),
     'canvas': ('canvas_point',),
@@ -101,6 +107,16 @@ def resolve_job_policy(options, server, settings=None):
     return JobToolPolicy(source, frozenset(offered - removed), frozenset(offered & removed))
 
 
+def job_withholds(job, name):
+    """H672 — whether the scheduled job whose terms (:func:`job_terms`) are *job* may not use *name*
+    by the settings of now. Raises when they cannot be read. Whether a tool is installed is not asked."""
+    from types import SimpleNamespace
+
+    known = {tool for group in CATALOG.values() for tool in group} | {name}
+    every = SimpleNamespace(tools=lambda: [{'name': tool} for tool in known])
+    return name not in resolve_job_policy(job, every).allowed_names
+
+
 @dataclass
 class _Lifetime:
     active: bool = True
@@ -114,18 +130,52 @@ class _Lifetime:
 class _Frame:
     names: frozenset[str]
     lifetime: _Lifetime
+    still: Callable[[str], bool] | None = None
+    outer: '_Frame | None' = None
+    job: dict | None = None
 
 
 _current: ContextVar[_Frame | None] = ContextVar('job_toolset_scope', default=None)
 
 
+#: A card that the hub itself files for a tool: whoever may use the tool may ask with it.
+_CARD_FOR = MappingProxyType({'execute_code_run': 'execute_code'})
+
+
 def allows(name: str) -> bool:
+    name = _CARD_FOR.get(name, name)
     frame = _current.get()
     return frame is None or (frame.lifetime.live() and name in frame.names)
 
 
+def still_allows(name: str) -> bool:
+    """H672 — asked before a call runs: the scope still holds *name* by the settings of this
+    moment, and so does every scope around it. The offer above is what it began with."""
+    name = _CARD_FOR.get(name, name)
+    frame = _current.get()
+    while frame is not None:
+        if frame.still is not None:
+            try:
+                if frame.still(name) is not True:
+                    return False
+            except Exception:
+                logger.warning('the tools of a running scope could not be checked again; refused', exc_info=True)
+                return False
+        frame = frame.outer
+    return True
+
+
+def job_terms() -> dict | None:
+    """H672 — what the scheduled job this runs in (or was started from) chose, or None outside one."""
+    frame = _current.get()
+    while frame is not None and frame.job is None:
+        frame = frame.outer
+    return frame.job if frame is not None else None
+
+
 @contextmanager
-def toolset_scope(names: frozenset[str] | None):
+def toolset_scope(names: frozenset[str] | None, *, still: Callable[[str], bool] | None = None,
+                  job: dict | None = None):
     parent = _current.get()
     if parent is not None and not parent.lifetime.live():
         raise ValueError('job toolset scope expired')
@@ -135,7 +185,7 @@ def toolset_scope(names: frozenset[str] | None):
     allowed = frozenset(names) if parent is None else (
         parent.names if names is None else parent.names.intersection(names))
     life = _Lifetime(parent=parent.lifetime if parent else None)
-    token = _current.set(_Frame(allowed, life))
+    token = _current.set(_Frame(allowed, life, still, parent, job))
     try:
         yield
     finally:

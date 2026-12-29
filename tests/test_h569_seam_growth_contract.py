@@ -22,6 +22,7 @@ from agents.core.llm.base import LLMBackend
 from agents.core.llm.providers import hook_runtime
 from agents.core.media_providers import ProviderBase
 from agents.core.memory.store import VectorStore
+from agents.core.plugins.web_providers import SearchProvider
 
 REPO = Path(__file__).resolve().parent.parent
 DOC = REPO / "docs" / "EXTENDING.md"
@@ -32,6 +33,7 @@ REQUIRED = {
     ChannelAdapter: frozenset({"start", "stop", "send"}),
     VectorStore: frozenset({"add", "get", "remove", "remove_where", "search", "search_by_sender",
                             "search_by_text_subset", "clear", "__len__"}),
+    SearchProvider: frozenset({"configured", "search"}),
 }
 
 
@@ -79,5 +81,31 @@ def test_the_published_table_matches_the_frozen_contract_and_names_real_paths():
     for path in set(re.findall(r"`((?:agents|docs)/[A-Za-z0-9_./-]+\.(?:py|md))`", text)):
         assert (REPO / path).exists(), path
     for needle in ("I want to add", "extensions install", "hooks.define", "provider package",
-                   "secret source"):
+                   "source of keys"):
         assert needle in text
+
+
+def test_the_contract_of_each_replaceable_part_names_what_the_code_takes():
+    """The second table of the guide, against the code each row speaks of."""
+    from agents.core.browser_transport import PINNED_BROWSERS
+    from agents.core.plugins import web_providers
+    from agents.core.security.secret_sources import command
+    from agents.core.voice.local_providers import SIDE_PLACEHOLDERS
+
+    text = DOC.read_text(encoding="utf-8")
+    table = text[text.index("## What each replaceable part promises"):]
+    rows = {line.split("|")[1].split(":")[0].strip(): line for line in table.splitlines()
+            if line.startswith("| ") and line.count("|") == 7}
+    assert {"models", "memory", "web search", "browser", "speech", "secrets"} <= set(rows)
+    allowed = frozenset().union(*(names for names, _once in SIDE_PLACEHOLDERS.values()))
+    assert set(re.findall(r"`(\{\w+\})`", rows["speech"])) == allowed
+    for _names, once in SIDE_PLACEHOLDERS.values():
+        assert f"`{once}` (one time)" in rows["speech"]
+    for name in ("register_search_provider", "unregister_search_provider", "ProviderFailure", "PolicyBlock"):
+        assert hasattr(web_providers, name) and f"`{name}`" in rows["web search"]
+    assert web_providers.BACKEND_ENV in rows["web search"] and f"{web_providers.RESCUE_ENV}=1" in rows["web search"]
+    described = command.parse_extension({
+        "version": 1, "id": "acme-keys", "label": "Acme", "program": "acme-keys", "argv": ["read", "{entry}"],
+        "params": {"entry": []}, "missing_exits": [4]})
+    assert described.missing_exits and "`missing_exits`" in rows["secrets"] and "`{parameter}`" in rows["secrets"]
+    assert {"chromium"} == PINNED_BROWSERS and "Chromium only" in text

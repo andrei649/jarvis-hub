@@ -23,12 +23,12 @@ def run(argv, hub=None):
     return main(argv, context=ctx), out.getvalue(), err.getvalue()
 
 
-@pytest.mark.parametrize("choice", ["memory", "sqlite", "off", "environment"])
+@pytest.mark.parametrize("choice", ["memory", "sqlite", "qdrant", "off", "environment"])
 def test_offline_vector_backend_config_selection(isolated_settings, choice):
     row = next(row for row in settings_db.get_category("memory") if row["key"] == "vector_backend")
     assert row["value"] == "environment"
     assert row["kind"] == "select"
-    assert row["opts"] == ["environment", "memory", "sqlite", "off"]
+    assert row["opts"] == ["environment", "memory", "sqlite", "qdrant", "off"]
     assert "restart" in row["label"].lower()
     assert "indexed text" in row["label"].lower()
     assert "migration" in row["label"].lower()
@@ -42,7 +42,7 @@ def test_offline_vector_backend_config_selection(isolated_settings, choice):
 
 
 def test_invalid_backend_is_not_stored(isolated_settings):
-    code, _, err = run(["config", "set", "memory.vector_backend", "qdrant"])
+    code, _, err = run(["config", "set", "memory.vector_backend", "redis"])
     assert code == EXIT_FAILED and "rejected" in err
     assert settings_db.get_value("memory", "vector_backend") == "environment"
 

@@ -162,6 +162,35 @@ it('waits out a temporary gateway failure and resumes each break from the last d
   expect(fetcher.mock.calls.filter(([path]) => path === '/chat/stream')).toHaveLength(1);
 });
 
+it('gives a second drop its own time although the reply said nothing since the first', async () => {
+  vi.useFakeTimers();
+  const events: any[] = [];
+  const paths: string[] = [];
+  let resumed = 0;
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => {
+    paths.push(path);
+    if (path === '/chat/stream') return accepted(frame(1, { type: 'token', text: 'one' }));
+    if (path === '/chat/stream/discard') return new Response(null, { status: 204 });
+    resumed += 1;
+    // A long tool: only the hub's sign of life for 20 seconds, twice the time a drop gets here.
+    if (resumed === 1) return accepted(new ReadableStream({
+      start(controller) {
+        for (let at = 2000; at <= 20_000; at += 2000)
+          setTimeout(() => controller.enqueue(new TextEncoder().encode(': ping\n\n')), at);
+        setTimeout(() => controller.close(), 20_500);
+      },
+    }));
+    if (resumed < 5) throw new TypeError('network down');
+    return accepted(frame(2, { type: 'end', text: 'one' }));
+  }));
+  const run = expect(postReconnectStream('/chat/stream', {}, event => events.push(event),
+    { turnId: '6'.repeat(32), isCurrent: () => true })).resolves.toBeUndefined();
+  await vi.advanceTimersByTimeAsync(40_000);
+  await run;
+  expect(events.map(event => event.type)).toEqual(['token', 'end']);
+  expect(paths.filter(path => path === '/chat/stream')).toHaveLength(1);
+});
+
 it.each([502, 504])('bounds resume retries on HTTP %i even if no frame arrives', async status => {
   vi.useFakeTimers();
   const paths: string[] = [];

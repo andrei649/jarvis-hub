@@ -18,9 +18,10 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .. import outbound
 from ..env_config import env_str
 from .egress import llm_async_client
-from .vision_openrouter import _validated_base
+from .vision_openrouter import _validated_base, pool_key
 
 DEEPINFRA_VISION_BASE = "https://api.deepinfra.com/v1/openai"
 _CATALOG_QUERY = "filter=true&sort_by=hermes"
@@ -58,7 +59,11 @@ def clear_cache() -> None:
 
 
 def _read(env: Mapping[str, str] | None, name: str) -> str:
-    return str(env.get(name, "") or "") if env is not None else env_str(name, "")
+    if env is not None:
+        return str(env.get(name, "") or "")
+    from .auxiliary_routes import vision_env
+
+    return vision_env(name, env_str)
 
 
 def _valid_model(raw: str) -> str | None:
@@ -82,8 +87,8 @@ def _validated_settings(env: Mapping[str, str] | None) -> _Settings:
         raise VLMNotConfigured("vlm_url_invalid") from None
     base = base.rstrip("/")
     dedicated = _read(env, "JARVIS_ROLE_VISION_KEY").strip()
-    ambient = _read(env, "DEEPINFRA_API_KEY").strip()
-    key = dedicated or (ambient if origin == ("https", "api.deepinfra.com", 443) else "")
+    key = dedicated or (pool_key(env, "deepinfra", "DEEPINFRA_API_KEY")
+                        if origin == ("https", "api.deepinfra.com", 443) else "")
     if not key:
         raise VLMNotConfigured("vlm_key_unset")
     if len(key) > 4096 or any(ord(char) < 33 or ord(char) > 126 for char in key):
@@ -94,8 +99,12 @@ def _validated_settings(env: Mapping[str, str] | None) -> _Settings:
         raise VLMNotConfigured("vlm_model_invalid")
     parts = urlsplit(base)
     port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    # A choice made with one account of the pool serves its other accounts too (H372).
+    from .key_pools import every_account
+
+    (accounts,) = every_account("deepinfra", (key,))
     endpoint = f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}:{port}{parts.path.rstrip('/')}"
-    scope = (endpoint, hashlib.sha256(key.encode("ascii")).hexdigest())
+    scope = (endpoint, hashlib.sha256(accounts.encode("ascii")).hexdigest())
     return _Settings(base, local, key, model or "", scope)
 
 
@@ -161,9 +170,9 @@ def _select_model(data: object) -> str:
 
 
 def _metadata_transport_factory() -> httpx.AsyncBaseTransport:
-    # Explicit native transport prevents environment proxy, cookie, and redirect
-    # settings from changing where the credential-bearing request goes.
-    return httpx.AsyncHTTPTransport(trust_env=False, retries=0)
+    # Explicit native transport prevents cookie and redirect settings from changing where
+    # the credential-bearing request goes; the way out is the owner's (H281).
+    return outbound.transport()
 
 
 class _CatalogRefused(Exception):
@@ -179,8 +188,11 @@ class _GuardedTransport(httpx.AsyncBaseTransport):
         self.url = url
 
     def check_live(self) -> None:
+        from .key_pools import keep_key
+
         try:
-            now = _validated_settings(self.env)
+            with keep_key(self.expected.key):
+                now = _validated_settings(self.env)
         except Exception:
             raise _CatalogRefused from None
         if now != self.expected:
@@ -231,10 +243,18 @@ async def _fetch_catalog(settings: _Settings, env: Mapping[str, str] | None) -> 
 
 
 async def prepare_config(env: Mapping[str, str] | None = None, *, force_refresh: bool = False):
-    """Prepare a catalog selection for the selected role, then resolve it purely."""
-    from .vlm import VLMNotConfigured
+    """Prepare a catalog selection for the selected role, then resolve it purely, with the one
+    key the catalog was asked with."""
+    from .key_pools import keep_key
 
     settings = _validated_settings(env)
+    with keep_key(settings.key):
+        return await _prepared(settings, env, force_refresh)
+
+
+async def _prepared(settings: _Settings, env: Mapping[str, str] | None, force_refresh: bool):
+    from .vlm import VLMNotConfigured
+
     if settings.model:
         return resolve_config(env)
     if force_refresh:

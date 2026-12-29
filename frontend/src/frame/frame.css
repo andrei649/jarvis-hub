@@ -79,6 +79,7 @@
                 __box __box-title), and its fit: [data-fit~=<step>], from 1100px (RunningHead.tsx
                 RUNHEAD_FIT_STEPS)   the running head
      n-signals (__item __label __value __button __ident __text __detail-title __said __detail)
+     n-mic (--over, __one __dot)                  which microphone is open, with its stop
      n-notices, n-notice (--alarm, __text __lead __list __why __addr __pieces __acts)
      n-runfoot (__group __item __key __figure __words __detail __meter __ver)
      n-areapage (--wide, __contents __main __head __title __meta __tools __body __empty
@@ -279,6 +280,17 @@
 .n-profile-picker__row code { display: block; overflow-wrap: anywhere; user-select: text; }
 .n-profile-picker__row details { margin-top: var(--n-s-2); }
 @media (max-width: 759px) { .n-profile-picker__panel { position: fixed; top: 64px; right: 12px; } }
+
+/* "Applies to" (H203): the profile this page's edits change */
+.n-scope { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: var(--n-s-2); margin: 0; padding: var(--n-s-1) var(--n-page-x); border-bottom: var(--n-hair) solid var(--n-rule); }
+.n-scope__chip { display: inline-flex; align-items: center; min-height: 28px; padding: 0 var(--n-s-2); border: var(--n-hair) solid var(--n-rule-field); border-radius: var(--n-r-1); overflow-wrap: anywhere; }
+.n-scope__chip--current { border-width: 2px; font-weight: var(--n-w-semi); }
+.n-scope__others { margin-left: var(--n-s-3); }
+/* H602: which microphone is open, with its stop; it does not scroll away. */
+.n-mic { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: var(--n-s-1) var(--n-s-4); padding: var(--n-s-1) var(--n-page-x); border-bottom: var(--n-hair) solid var(--n-rule); color: var(--n-text); }
+.n-mic--over { position: fixed; z-index: 400; inset-block-start: var(--n-s-3); inset-inline-start: 50%; transform: translateX(-50%); max-width: calc(100vw - 2 * var(--n-s-3)); padding: var(--n-s-1) var(--n-s-3); border: var(--n-hair) solid var(--n-rule-field); border-radius: var(--n-r-1); background: var(--n-bg); }
+.n-mic__one { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-2); margin: 0; overflow-wrap: anywhere; }
+.n-mic__dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
 .n-masthead__stop { margin-left: calc(var(--n-s-2) + 2px); }
 .n-masthead__stop-icon { flex: none; width: 10px; height: 10px; }
 .n-masthead__halted {
@@ -813,9 +825,20 @@
 .n-notice__list { margin: 2px 0 0; padding: 0; list-style: none; color: var(--n-text-2); font-weight: var(--n-w-reg); font-size: var(--n-fs-meta); line-height: var(--n-lh-meta); }
 .n-notice__list code { font-family: var(--n-font-mono); }
 .n-notice__why { margin-left: calc(var(--n-s-1) * 1.5); color: var(--n-text-3); }
+.n-notice__more { font-weight: var(--n-w-reg); font-size: var(--n-fs-meta); }
+.n-notice__more pre { margin: 2px 0; max-height: 12em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--n-font-mono); }
 .n-notice__addr { font-family: var(--n-font-mono); }
 .n-notice__pieces { display: flex; flex-wrap: wrap; column-gap: var(--n-s-3); }
 .n-notice__acts { flex: none; align-self: center; display: inline-flex; gap: calc(var(--n-s-1) * 1.5); }
+/* file edits without asking (ChatEdits.tsx): the path may be long, so it breaks rather than spills */
+[data-frame="chat-edits"] .n-notice { flex-wrap: wrap; overflow-wrap: anywhere; }
+[data-frame="chat-edits"] .n-notice__text { flex-basis: 16rem; }
+/* the floating window is small: several permissions scroll instead of pushing the conversation out */
+.n-chatpage--floating [data-frame="chat-edits"] { flex: none; max-height: 40vh; overflow-y: auto; }
+.n-chatedits__form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-2); }
+.n-chatedits__form p { flex: 1 0 100%; }
+.n-chatedits__form label { min-width: 0; max-width: 100%; }
+.n-chatedits__folder { width: min(28rem, 100%); }
 
 /* ---- running foot: agents, the machine, channels, the key hint, the version ------------- */
 .n-runfoot {
@@ -843,11 +866,20 @@
 .n-runfoot__meter > i { position: absolute; inset: 0 auto 0 0; min-width: 1px; background: var(--n-text-2); }
 .n-runfoot__ver { margin-left: auto; color: var(--n-text-3); }
 .n-runfoot__profile { display: inline-block; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; color: var(--n-text); }
-.n-runfoot__runtime-panel { width: min(360px, 90vw); max-height: min(70vh, 480px); overflow-y: auto; }
+.n-runfoot__runtime-panel, .n-runfoot__readouts-panel { width: min(360px, 90vw); max-height: min(70vh, 480px); overflow-y: auto; }
 .n-runfoot__runtime-panel dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--n-s-1) var(--n-s-3); margin: var(--n-s-2) 0; }
 .n-runfoot__runtime-panel dt { color: var(--n-text-3); }
 .n-runfoot__runtime-panel dd { margin: 0; overflow-wrap: anywhere; }
 .n-runfoot__runtime-panel p { margin: var(--n-s-2) 0 0; }
+.n-runfoot__end { display: inline-flex; align-items: center; gap: var(--n-s-3); margin-left: auto; }
+.n-runfoot__end > .n-runfoot__ver { margin-left: 0; }
+.n-runfoot__extra { flex-wrap: wrap; row-gap: 0; }
+.n-runfoot > .n-runfoot__group.n-runfoot__extra { padding-left: 0; border-left: 0; }
+.n-runfoot__cut { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
+.n-runfoot__choices { margin: var(--n-s-2) 0; padding: 0; list-style: none; }
+.n-runfoot__choices > li { display: flex; align-items: center; justify-content: space-between; gap: var(--n-s-3); min-height: 28px; }
+.n-runfoot__choices label { flex: 1 1 auto; min-width: 0; white-space: normal; }
+.n-runfoot__readouts .n-runfoot__detail { margin: var(--n-s-2) 0 0; white-space: normal; }
 .n-runfoot__runtime-alert, .n-runfoot__runtime-alert-text { color: var(--n-warning, var(--n-text)); }
 
 /* ---- the area page: contents column, the page head, the body ----------------------------- */

@@ -86,7 +86,7 @@ import agents.core.routers.a2a as _a2a_mod  # noqa: E402
 def _client(monkeypatch, tmp_path):
     monkeypatch.setattr(_a2a_mod, "_a2a_registry", A2ARegistry(path=str(tmp_path / "a2a.json"), identity_secret="idk"))
     monkeypatch.setattr(web, "ADMIN_TOKEN", "adm")
-    return TestClient(web.app), {"X-Admin-Token": "adm"}
+    return TestClient(web.app, client=("127.0.0.1", 50000)), {"X-Admin-Token": "adm"}
 
 
 def test_card_endpoint_gated_on_enabled(monkeypatch, tmp_path):

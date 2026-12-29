@@ -56,6 +56,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agents.core.security.store_seal import open_text, seal_text
+
 from . import switches
 
 logger = logging.getLogger("jarvis.skills.bundles")
@@ -231,7 +233,7 @@ def _parse(path: Path, info: os.stat_result | OSError) -> Bundle:
     if len(raw) > MAX_FILE_BYTES:
         raise BundleError("too_large", f"more than {MAX_FILE_BYTES:,} bytes")
     try:
-        data = yaml.safe_load(raw.decode("utf-8"))
+        data = yaml.safe_load(open_text(raw.decode("utf-8")))
     except (UnicodeDecodeError, yaml.YAMLError):
         raise BundleError("invalid_yaml", "not UTF-8 YAML") from None
     if not isinstance(data, Mapping):
@@ -378,7 +380,7 @@ def save(name: Any, members: Any, *, description: Any = "", instruction: Any = N
         if instruction is None:
             instruction = existing.instruction if existing is not None else ""
         instruction = clean_instruction(instruction)
-        data = _dump(name, members, description, instruction)
+        data = seal_text(_dump(name, members, description, instruction).decode("utf-8")).encode("utf-8")      # H495
         if len(data) > MAX_FILE_BYTES:
             raise BundleError("too_large", f"the bundle file would be more than {MAX_FILE_BYTES:,} bytes")
         if existing is not None and (not os.path.lexists(existing.path)
@@ -706,11 +708,12 @@ LOAD_BYTES_PER_WINDOW_TOKEN = 1.0
 _SLASH_RE = re.compile(r"/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(?:@\w+)?(?:\s+(.*))?", re.DOTALL)
 _MAX_INSTRUCTION_TYPED = 2000
 
+OTHER_AGENTS = "declared for other agents"
 _WHY = {
     "disabled": "switched off",
     "sandboxed": "sandboxed (not loaded in-process)",
     "untrusted": "its signature does not verify here",
-    "agent": "declared for other agents",
+    "agent": OTHER_AGENTS,
     "unsupported": "not supported on this host",
 }
 
@@ -805,6 +808,10 @@ def _why(loader: Any, skill: Any, reply: dict, agent: str = "") -> str:
         gate = loader.catalog_gate(skill, agent or None)
     except Exception:
         gate = ""
+    if getattr(skill, "hold", ""):         # H343: its files changed, or were not scored
+        from .load_check import HOLD_TEXT
+
+        return HOLD_TEXT[skill.hold]
     if gate == "sandboxed" and "pending review" in str(getattr(skill, "signature_reason", "") or ""):
         return "quarantined, waiting for the owner's review"
     if gate in _WHY:
@@ -919,28 +926,34 @@ def load_budget(window_tokens: Any) -> int:
     return min(LOAD_MAX_BYTES, int(window_tokens * LOAD_BYTES_PER_WINDOW_TOKEN))
 
 
-def turn_block(loader: Any, agent: str, *, session: str, template_vars: Any = None,
-               max_bytes: int = LOAD_MAX_BYTES, environment_registry: Any = None,
-               principal_tag: Any = "", current_loader: Any = None) -> str:
-    """The turn's bundle load as ``agent`` reads it ("" when the turn loads none): a header
-    naming the bundle, what was loaded and skipped, the bundle's instruction and the
-    owner's, then each member as skill_view answers ``agent`` now, in a fence its text
-    cannot close. A member this agent may not read, or one past ``max_bytes``, is left
-    out and named. Every prompt the turn builds renders the same block. Each member read
-    declares its ``required_env`` for the owner exactly as skill_view's read of it does
-    (``tools.declare_skill_environment``), so a skill loaded by a bundle can run its code
-    with the variables it would have after an individual view."""
-    from ..security.recall_taint import mark_turn_recall_tainted
-    from ..turn_notices import record_turn_notice
+_NO_ROOM = "past this turn's room for loaded skills"
+
+
+def _piece(skill: Any, reply: dict, bundle: Any = None) -> str:
+    """One read skill as the prompt holds it, in a fence its text cannot close."""
     from . import tools
 
-    load = current_load()
-    if load is None or loader is None:
-        return ""
+    attrs = f"name={json.dumps(skill.name)}"
+    if bundle is not None:
+        attrs += f" bundle={json.dumps(bundle.slug)}"
+    text = tools._fence(tools._carry_text(reply))
+    if reply.get("tainted"):
+        attrs += ' tainted="true"'
+        text = f"warning: {reply.get('warning', '')}\n{text}"
+    return f"<loaded-skill {attrs}>\n{text}\n</loaded-skill>"
+
+
+def _read_members(load: _Load, loader: Any, agent: str, *, session: str, template_vars: Any, max_bytes: int,
+                  environment_registry: Any, principal_tag: Any,
+                  current_loader: Any) -> tuple[list[str], list[str], list[tuple[str, str]]]:
+    """``(prompt pieces, names read, [(name, why it was left out)])`` for the load's members as
+    ``agent`` may read them now."""
+    from ..security.recall_taint import mark_turn_recall_tainted
+    from . import tools
+
     budget = max(0, min(LOAD_MAX_BYTES, int(max_bytes)))
     pieces: list[str] = []
     loaded: list[str] = []
-    skipped = list(load.skipped)
     late: list[tuple[str, str]] = []
     used = 0
     for name in load.members:
@@ -949,17 +962,10 @@ def turn_block(loader: Any, agent: str, *, session: str, template_vars: Any = No
         if skill is None:
             late.append((name, _why(loader, (getattr(loader, "skills", None) or {}).get(name), reply, agent)))
             continue
-        attrs = f"name={json.dumps(skill.name)}"
-        if load.bundle is not None:
-            attrs += f" bundle={json.dumps(load.bundle.slug)}"
-        text = tools._fence(tools._carry_text(reply))
-        if reply.get("tainted"):
-            attrs += ' tainted="true"'
-            text = f"warning: {reply.get('warning', '')}\n{text}"
-        piece = f"<loaded-skill {attrs}>\n{text}\n</loaded-skill>"
+        piece = _piece(skill, reply, load.bundle)
         size = len(piece.encode("utf-8"))
         if used + size > budget:
-            late.append((name, "past this turn's room for loaded skills"))
+            late.append((name, _NO_ROOM))
             continue
         if reply.get("tainted"):
             mark_turn_recall_tainted()
@@ -980,6 +986,31 @@ def turn_block(loader: Any, agent: str, *, session: str, template_vars: Any = No
         if (not reply.get("tainted") and agent and session
                 and not any(r[1] == agent and r[2] is skill for r in load.reads)):
             load.reads.append((session, agent, skill, tools._reply_digest(reply), reply, rendered))
+    return pieces, loaded, late
+
+
+def turn_block(loader: Any, agent: str, *, session: str, template_vars: Any = None,
+               max_bytes: int = LOAD_MAX_BYTES, environment_registry: Any = None,
+               principal_tag: Any = "", current_loader: Any = None) -> str:
+    """The turn's bundle load as ``agent`` reads it ("" when the turn loads none): a header
+    naming the bundle, what was loaded and skipped, the bundle's instruction and the
+    owner's, then each member as skill_view answers ``agent`` now, in a fence its text
+    cannot close. A member this agent may not read, or one past ``max_bytes``, is left
+    out and named. Every prompt the turn builds renders the same block. Each member read
+    declares its ``required_env`` for the owner exactly as skill_view's read of it does
+    (``tools.declare_skill_environment``), so a skill loaded by a bundle can run its code
+    with the variables it would have after an individual view."""
+    from ..security.recall_taint import mark_turn_recall_tainted
+    from ..turn_notices import record_turn_notice
+    from . import tools
+
+    load = current_load()
+    if load is None or loader is None:
+        return ""
+    skipped = list(load.skipped)
+    pieces, loaded, late = _read_members(
+        load, loader, agent, session=session, template_vars=template_vars, max_bytes=max_bytes,
+        environment_registry=environment_registry, principal_tag=principal_tag, current_loader=current_loader)
     if late:
         if load.bundle is not None:
             label = f"Bundle {load.bundle.name}"
@@ -1028,6 +1059,56 @@ def turn_block(loader: Any, agent: str, *, session: str, template_vars: Any = No
     if load.instruction:
         lines.append(f"User instruction: {load.instruction}")
     return "\n".join([*lines, *pieces])
+
+
+def place_state(names: Iterable[str], loader: Any, room: Any = None,
+                template_vars: Any = None) -> list[tuple[str, str, list[str]]]:
+    """``(name, why it is not read or "", the only agents that read it)`` for the skills set for a
+    channel or a chat (H114), as the read of its next turn answers. *room* says how many bytes of
+    skills an agent's turn holds: one past it, after those before it, is not read either. Judged for
+    the first of the agents a skill is meant for, else for jarvis."""
+    from . import tools
+
+    rows: list[tuple[str, str, list[str]]] = []
+    pool = list((getattr(loader, "skills", None) or {}).values())
+    used: list[tuple[list[str], int]] = []
+    for name in names:
+        skill, why = find_member(pool, name)
+        if skill is None:
+            rows.append((name, why, []))
+            continue
+        reply, read, _rendered = tools.read_skill(loader, skill.name, template_vars=template_vars)
+        only = [str(agent) for agent in getattr(skill, "agents", None) or [] if str(agent).strip()]
+        only = [] if "all" in only else only
+        why = "" if read is not None else _why(loader, skill, reply)
+        if not why and room is not None:
+            reader, size = (only or ["jarvis"])[0], len(_piece(skill, reply).encode("utf-8"))
+            if size + sum(taken for others, taken in used if not others or reader in others) > room(reader):
+                why = _NO_ROOM
+            else:
+                used.append((only, size))
+        rows.append((skill.name, why, only))
+    return rows
+
+
+def place_block(names: tuple[str, ...], place: str, loader: Any, agent: str, *, session: str,
+                **options: Any) -> tuple[str, tuple[str, ...], list[tuple[str, str]]]:
+    """The skills the owner set for the place this turn is in (H114), as ``agent`` may read them:
+    ``(block, names read, [(name, why it was left out)])``. One the message itself loaded is not
+    repeated. The gates, the fence, the taint and the size are those of :func:`turn_block`."""
+    explicit = current_load()
+    pool = list((getattr(loader, "skills", None) or {}).values())
+    installed, missing = resolve_reasons(names, pool)
+    members = tuple(s.name for s in installed if explicit is None or s.name not in explicit.members)
+    if not members:
+        return "", (), missing
+    load = _Load(bundle=None, instruction="", members=members, skipped=())
+    pieces, loaded, late = _read_members(load, loader, agent, session=session, **options)
+    if not loaded:
+        return "", (), missing + late
+    head = (f"[SKILLS SET FOR THIS PLACE: the owner chose them for {place}. Follow each one where it fits the "
+            "message. The identity, the rules and the contract in the system prompt still apply.]")
+    return "\n".join([head, *pieces, "[END SKILLS SET FOR THIS PLACE]"]), tuple(loaded), missing + late
 
 
 def commit_turn() -> int:

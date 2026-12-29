@@ -14,10 +14,11 @@ from agents.core.acquisition.research import (
     ResearchError,
 )
 from agents.core.routers._deps import user_guard
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import MaskedRoute, nocache_json
 from agents.core.workshop_studio import WorkshopStudioError, get_workshop_store
 
-router = APIRouter(tags=["research-reports"], dependencies=[Depends(user_guard)])
+router = APIRouter(tags=["research-reports"], dependencies=[Depends(user_guard)],
+                   route_class=MaskedRoute)      # H495
 
 _REPORT_STORE: DeepResearchReportStore | None = None
 

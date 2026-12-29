@@ -293,3 +293,44 @@ class TestQdrantVectorStore:
     def test_add_dimension_mismatch(self, store):
         with pytest.raises(ValueError, match="Expected dim=768"):
             store.add("rec_1", [0.1, 0.2], {})
+
+    @staticmethod
+    def _there(client, size, points):
+        client.get.return_value.json.return_value = {"result": {
+            "points_count": points, "config": {"params": {"vectors": {"size": size, "distance": "Cosine"}}}}}
+
+    def test_a_collection_of_another_size_is_named_and_left_alone(self, store, mock_client, caplog):
+        client = mock_client.return_value
+        self._there(client, 1024, 7)
+        store.add("rec_1", [0.1] * 768, {})
+        store.search([0.1] * 768)
+        assert "VECTOR_DIMENSION=1024" in store.problem and "768" in store.problem
+        assert [r.getMessage() for r in caplog.records].count(store.problem) == 1
+        assert not client.delete.called, "it holds the owner's records"
+        self._there(client, 768, 7)
+        store.search([0.1] * 768)
+        assert store.problem is None
+
+    def test_an_empty_collection_of_another_size_is_made_anew(self, store, mock_client):
+        client = mock_client.return_value
+        self._there(client, 1024, 0)
+        store.add("rec_1", [0.1] * 768, {})
+        client.delete.assert_called_once_with("http://localhost:6333/collections/jarvis_memory")
+        client.put.assert_any_call("http://localhost:6333/collections/jarvis_memory",
+                                   json={"vectors": {"size": 768, "distance": "Cosine"}})
+        assert store.problem is None
+
+    @pytest.mark.asyncio
+    async def test_the_stop_of_the_hub_closes_the_client(self, mock_client, monkeypatch):
+        from agents.core.memory.manager import MemoryManager
+        from agents.core.orchestrator import Orchestrator
+
+        orch = Orchestrator.__new__(Orchestrator)
+        orch.memory = MemoryManager(graph_backend="memory", vector_backend="qdrant")
+        monkeypatch.setattr(orch, "_flush_checkpoint", _nothing, raising=False)
+        await orch.aclose()
+        mock_client.return_value.close.assert_called_once_with()
+
+
+async def _nothing():
+    return None

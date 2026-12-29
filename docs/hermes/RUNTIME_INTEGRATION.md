@@ -32,7 +32,11 @@ require global autonomy **AUTO** and the persistent signed IntentLog/TaskQueue.
 Start the Hub and open **Admin → Hermes Runtime**. The panel starts/stops the
 runtime, creates/lists sessions, submits JSON arguments to pinned RPC methods,
 streams events, and answers interactive server requests. HTTP and WebSocket
-access require the Hub's admin identity. Safe mode disables this runtime.
+access require the Hub's admin identity. A page opens `/api/hermes/ws` with a
+ticket from `POST /api/hermes/ws/ticket`, which works once within 30 seconds, as
+the subprotocol `nerva-ticket.<ticket>` beside `hermes-runtime-v1`; a program can
+send `X-Admin-Token` instead. The admin token itself is refused as a subprotocol.
+Safe mode disables this runtime.
 
 The same authenticated controls are available to subsequent coding-agent sessions
 through `scripts/hermes_control.py`: `status`, `start`, `stop`, `catalog`, `rpc`,

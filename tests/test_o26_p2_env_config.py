@@ -197,13 +197,14 @@ def test_one_truthy_convention_in_the_tree():
 
 
 def test_env_config_is_a_stdlib_leaf():
-    """The module must stay import-cycle-free: stdlib imports only."""
+    """The module must stay import-cycle-free: stdlib imports only. H272 added ``re`` (the form
+    of a secret's name) and ``collections`` (``Mapping``), both of the standard library."""
     src = (repo_root / "agents/core/env_config.py").read_text(encoding="utf-8")
     for line in src.splitlines():
         stripped = line.strip()
         if stripped.startswith(("import ", "from ")) and "__future__" not in stripped:
             root_mod = stripped.split()[1].split(".")[0]
-            assert root_mod in {"json", "os"}, f"env_config imports non-stdlib-leaf module: {stripped}"
+            assert root_mod in {"collections", "json", "os", "re"}, f"env_config imports non-stdlib-leaf module: {stripped}"
     assert "load_dotenv" not in src, "env_config must never load .env (posture change)"
 
 
@@ -289,7 +290,8 @@ _RAW_ENV_READ = re.compile(r"os\.getenv\(|os\.environ\.get\(|os\.environ\[")
 
 # Lower this when you migrate reads. Raising it should be a deliberate,
 # explained choice in the PR — not a reflex to get CI green.
-MAX_RAW_ENV_READS = 92  # RB-2: the bind guard reads its tokens and host under either spelling;
+MAX_RAW_ENV_READS = 79  # H272: a credential is read through env_config, where a secret's name is resolved;
+# RB-2: the bind guard reads its tokens and host under either spelling;
 # G21: channel_config places and withdraws channel values in the process environment itself
 # (two `os.environ[name] = value` writes) and reads each spelling raw in one helper to know
 # which values it placed — env_config's merged, pin-aware read cannot answer that.

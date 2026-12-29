@@ -120,7 +120,7 @@ def test_serve_py_reads_its_names_after_the_env_files_are_loaded():
     assert names.isdisjoint(ep.READ_BEFORE_LOAD) and ep.note_for("JARVIS_PORT", ep.REPO_ENV) == ""
 
 
-@pytest.mark.parametrize("key", ["JARVIS_RATE_LIMIT", "JARVIS_CORS_ORIGINS", "JARVIS_AUTO_DEEP", "NEO4J_URL",
+@pytest.mark.parametrize("key", ["JARVIS_RATE_LIMIT", "JARVIS_CORS_ORIGINS", "NEO4J_URL",
                                  "JARVIS_ROOT_PATH"])
 def test_the_note_says_the_hub_reads_it_before_the_load(key):
     note = ep.note_for(key, ep.REPO_ENV)

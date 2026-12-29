@@ -18,6 +18,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import stat
 import subprocess  # nosec B404 — fixed argv, no shell
 import sys
@@ -210,6 +211,41 @@ def test_table_show_names_exact_ids_and_reports_unknown(tmp_path: Path):
     assert "not found: H18.9" in proc.stderr
 
 
+def test_competitive_gap_themes_are_counted_even_when_a_row_runs_over_several_lines(tmp_path: Path):
+    """A theme is one work item. Its row starts with ``| 0.23 Name | status |`` and its text may go on for
+    many lines, which ends a Markdown table; every theme after the first long one used to be invisible."""
+    sample = tmp_path / "T.md"
+    sample.write_text(
+        "## Gap roadmap\n\n"
+        "| Theme | Status | What exists |\n"
+        "|-------|--------|-------------|\n"
+        "| 0.19 First run | ✅ done | shipped |\n"
+        "| 0.20 Vault | ✅ **done** (core) | the store writes ciphertext and\n"
+        "the export opens it again | 🟡 is only prose here |\n"
+        "| 0.23 Hardware profiles | 🟡 partial → **scoring ✅** | cards still to measure\n"
+        "| 0.48 Video | 🌱 seed | a plan |\n"
+        "\n| 0.90–1.0 gates (Freeze · RC) | ⬜ open | after a blank line |\n"
+        "\n## Afterwards\n"
+        "| 0.99 Not a theme row | 🟡 | no theme table above it in this section |\n",
+        encoding="utf-8",
+    )
+    data = json.loads(run("backlog.py", "--file", str(sample), "tables", "list", "--json"))
+    assert [(row["id"], row["status"], row["line"]) for row in data["rows"]] == [
+        ("T-0.19", "done", 5), ("T-0.20", "done", 6), ("T-0.23", "open", 8), ("T-0.48", "open", 9), ("T-0.90", "open", 11),
+    ]
+    assert data["rows"][2]["summary"] == "Hardware profiles"
+    shown = json.loads(run("backlog.py", "--file", str(sample), "tables", "show", "T-0.20", "--json"))
+    assert "the export opens it again" in shown["rows"][0]["text"]
+
+
+def test_the_real_gap_roadmap_is_part_of_the_table_totals():
+    listed = json.loads(run("backlog.py", "tables", "list", "--section", "Competitive-Gap Roadmap", "--limit", "200", "--json"))
+    ids = [row["id"] for row in listed["rows"]]
+    source = BACKLOG.read_text(encoding="utf-8").split("Competitive-Gap Roadmap (product depth)", 1)[1].split("\n## ", 1)[0]
+    themes = [f"T-{number}" for number in re.findall(r"^\| (0\.\d+)", source, re.MULTILINE)]
+    assert ids == themes and len(themes) >= 45
+
+
 def test_table_extension_leaves_checkbox_query_output_unchanged(tmp_path: Path):
     sample = table_fixture(tmp_path)
     with_checkboxes = tmp_path / "C.md"
@@ -309,6 +345,23 @@ def test_table_queries_reject_unbounded_lists_and_ambiguous_ids(tmp_path: Path):
         assert message in proc.stderr
 
 
+def test_who_a_table_row_waits_for_is_read_from_the_whole_row_and_not_from_what_was_said_before(tmp_path: Path):
+    long, sample = "x" * 900, tmp_path / "B.md"
+    sample.write_text(
+        "## Tasks\n| ID | Task | Status |\n| --- | --- | --- |\n"
+        f"| AB-1 | {long} | ⬜ open (owner) 2026-12-25. The owner runs it. *Earlier:* **2026-10-09:** an agent did a part |\n"
+        f"| AB-2 | {long} | ⬜ open 2026-12-25. An agent owes a test. *Earlier:* 🟡 partial (owner) |\n"
+        f"| AB-3 | {long} | ⬜ blocked by decision 2026-12-25 |\n"
+        "## Competitive-Gap Roadmap\n| Theme | Status |\n| --- | --- |\n"
+        f"| 0.29 Launcher | 🟡 partial {long}\n{long} partial (owner) 2026-12-25. *Earlier:* **2026-08-28:** half |\n",
+        encoding="utf-8",
+    )
+    items = json.loads(run("backlog.py", "--file", str(sample), "tables", "list", "--json"))["rows"]
+    assert {item["id"]: item["waits_for"] for item in items} == {
+        "AB-1": "owner", "AB-2": "agent", "AB-3": "decision", "T-0.29": "owner"}
+    assert "T-0.29" in run("backlog.py", "--file", str(sample), "tables", "list", "--for", "owner")
+
+
 def test_nested_history_and_metrics_are_excluded_but_active_metrics_work_is_visible(tmp_path: Path):
     sample = tmp_path / "B.md"
     sample.write_text(
@@ -356,7 +409,53 @@ def test_unknown_ids_in_ranked_work_table_emit_a_bounded_diagnostic(tmp_path: Pa
     }]
 
 
+def test_an_open_row_says_who_it_waits_for_and_its_newest_note_decides(tmp_path: Path):
+    sample = tmp_path / "BACKLOG.md"
+    sample.write_text("""## Work
+- [ ] **A-1** — take it
+  **2026-12-01:** Waits for the owner: [A-1](docs/OWNER_TASKS.md#a).
+  **2026-12-02:** The owner answered. An agent owes the page.
+- [ ] **A-2** — sign it
+  **2026-12-02:** Built. Waits
+  for the owner: [A-2](docs/OWNER_TASKS.md#b).
+- [ ] **A-3** — frozen
+  **2026-12-02:** Blocked by decision: [frozen](docs/decisions/x.md).
+- [x] **A-4** — done. Waits for the owner: [A-4](docs/OWNER_TASKS.md#c).
+
+| ID | Work | Status |
+|---|---|---|
+| B1 | **mine** | open |
+| B2 | **theirs** | 🟡 partial (owner) 2026-12-02. Try it on a phone. |
+| B3 | **not now** | ⛔ blocked by decision 2026-11-25. |
+""", encoding="utf-8")
+
+    def query(*args: str) -> str:
+        return run("backlog.py", "--file", str(sample), *args)
+
+    assert "of the open ones: 1 for an agent  1 wait for the owner (docs/OWNER_TASKS.md)  1 blocked by a decision" in query("counts")
+    for who, row in (("agent", "A-1"), ("owner", "A-2"), ("decision", "A-3")):
+        assert [line.split()[0] for line in query("open", "--for", who).splitlines()] == [row]
+    for who, row in (("agent", "B1"), ("owner", "B2"), ("decision", "B3")):
+        assert [found["id"] for found in json.loads(query("tables", "list", "--for", who, "--json"))["rows"]] == [row]
+    assert json.loads(query("tables", "counts", "--json"))["waits_for"] == {"agent": 1, "owner": 1, "decision": 1}
+
+
+def test_a_row_that_waits_for_the_owner_leads_to_a_step_that_exists():
+    """Without the step it would wait for ever: nobody else takes such a row."""
+    steps = (REPO / "docs/OWNER_TASKS.md").read_text(encoding="utf-8")
+    text = " ".join(BACKLOG.read_text(encoding="utf-8").split())
+    linked = re.findall(r"Waits for the owner:\s*\[[^\]]+\]\(docs/OWNER_TASKS\.md#([^)]+)\)", text)
+    assert len(linked) == len(re.findall(r"Waits for the owner:", text))
+    assert [anchor for anchor in linked if f'<a id="{anchor}"></a>' not in steps] == []
+
+
 # ── the ledger tool ──────────────────────────────────────────────────────────
+
+def test_a_dated_note_stands_inside_its_row():
+    """Without its two spaces the tool does not read it, and gives the row to an agent (13 rows on 2026-12-25)."""
+    lines = (REPO / "BACKLOG.md").read_text(encoding="utf-8").splitlines()
+    assert [number for number, line in enumerate(lines, 1) if re.match(r"\*\*20\d\d-\d\d-\d\d:\*\*", line)] == []
+
 
 def test_ledger_stats_reports_the_numbers_the_file_records():
     data = json.loads(LEDGER.read_text(encoding="utf-8"))

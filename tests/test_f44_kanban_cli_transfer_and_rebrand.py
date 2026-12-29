@@ -89,7 +89,7 @@ async def test_cli_boards_export_and_import_roundtrip_park_running_and_rename_co
         listed = await execute_command(orch, ["list", "--json"], OWNER)
         assert listed["ok"], listed
         by_id = {row["id"]: row for row in json.loads(listed["output"])}
-        assert by_id[t1]["status"] == "ready"
+        assert by_id[t1]["status"] == "blocked"          # H685: a board from elsewhere starts nothing by itself
         assert by_id[t2]["status"] == "blocked"
         with kb.connect_closing() as conn:
             parked_task = kb.get_task(conn, t2)
@@ -147,7 +147,7 @@ async def test_cli_dispatch_dry_run_previews_without_mutating_or_requiring_live_
         assert "dry-run" in dry_text["output"].lower()
         assert t1 in dry_text["output"]
 
-        # Non-default --failure-limit remains explicitly unbound.
+        # A --failure-limit outside 1-20 is refused (H467 binds the others).
         unbound_fl = await execute_command(orch, ["dispatch", "--dry-run", "--failure-limit", "99"], OWNER)
         assert not unbound_fl["ok"] and unbound_fl["reason"] == "adapter_unbound"
 
@@ -187,5 +187,5 @@ async def test_kanban_cli_help_and_diagnostics_emit_nerva_commands(tmp_path):
         for a in d.actions
         if a.kind == "cli_hint"
     ]
-    assert "nerva kanban diagnostics" in commands
+    assert "nerva kanban dispatch" in commands
     assert all("hermes kanban" not in cmd for cmd in commands)

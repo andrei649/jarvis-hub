@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ from threading import RLock
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from agents.core.learning.held_writes import situation_hold
 from agents.core.memory.bitemporal import BiTemporalKG
 from agents.core.memory.decay import DecayMemory
 from agents.core.orchestrator_bindings import bind_external_orchestrator_attribute
@@ -119,6 +121,7 @@ def build_ambient_runtime(
         runtime_root / "situations.db",
         decay=decay,
         kg=kg,
+        hold=situation_hold(orch) if orch is not None else None,
     )
     timezone_name = str(_setting(orch, "general.timezone", "Europe/Bucharest"))
     night_start = _setting(orch, "ambient.quiet_hours_start", 22)
@@ -217,6 +220,23 @@ def get_ambient_runtime(
         return runtime
 
 
+@contextlib.contextmanager
+def situation_memory(orch: object) -> Iterator[AmbientSituationMemory | None]:
+    """H425 — the kept situations, those of a profile where ambient sensing is off now too. None
+    when it never kept any."""
+    running = getattr(getattr(orch, "ambient_runtime", None), "memory", None)
+    path = data_path("ambient", "situations.db")
+    if running is not None or not path.is_file():
+        yield running
+        return
+    memory = AmbientSituationMemory(
+        path, decay=orch.decay, kg=getattr(orch, "bitemporal", None) or BiTemporalKG(path.with_name("situation_kg.json")))
+    try:
+        yield memory
+    finally:
+        memory.close()
+
+
 def close_ambient_runtimes() -> None:
     with _RUNTIME_LOCK:
         runtimes = list({id(runtime): runtime for runtime in _RUNTIMES.values()}.values())
@@ -230,4 +250,5 @@ __all__ = [
     "build_ambient_runtime",
     "close_ambient_runtimes",
     "get_ambient_runtime",
+    "situation_memory",
 ]

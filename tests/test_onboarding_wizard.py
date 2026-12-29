@@ -50,7 +50,13 @@ def test_funnel_event_marks_step_complete(client):
     assert body["complete"] is False      # other steps still pending
 
 
-def test_all_steps_complete(client):
+def test_all_steps_complete(client, monkeypatch):
+    from agents.core.routers import onboarding
+
+    async def answered(session_id, request):      # H630: the saved reply (tests/test_h630_first_run_journey.py)
+        return True
+
+    monkeypatch.setattr(onboarding, "_model_replied", answered)
     for step in ("intro", "model", "test_chat", "autonomy", "product_posture"):
         client.post("/api/onboarding/funnel", json={"step": step})
     body = client.get("/api/onboarding/wizard").json()
@@ -64,3 +70,10 @@ def test_unknown_step_rejected(client):
     assert "steps" in resp.json()
     # NB: the funnel/wizard routes carry user_guard; that they're guarded is pinned by the
     # route-auth matrix snapshot (env-independent), not asserted at runtime here.
+
+
+def test_an_opened_step_is_recorded_and_is_not_a_finished_one(client):
+    said = client.post("/api/onboarding/funnel", json={"step": "model", "event": "start"})
+    assert said.json()["recorded"] == "funnel.model.start"
+    assert client.get("/api/onboarding/wizard").json()["completed"] == []
+    assert analytics_store.event_counts(days=1) == {"funnel.model.start": 1}

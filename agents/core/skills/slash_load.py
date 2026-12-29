@@ -16,7 +16,7 @@ from . import bundles
 _SLASH = re.compile(r"/([A-Za-z][A-Za-z0-9_-]{0,63})(?:@\w+)?(?:\s+(.*))?", re.DOTALL)
 _NEXT = re.compile(r"/([A-Za-z][A-Za-z0-9_-]{0,63})(?:@\w+)?(?=\s|$)")
 MAX_STACK = 5
-_REFUSAL = "The skill could not be loaded; nothing was sent to the model."
+REFUSAL = "The skill could not be loaded; nothing was sent to the model."
 
 
 @dataclass(frozen=True)
@@ -35,15 +35,26 @@ class Invocation:
         return self.problem == "ambiguous"
 
 
+def _slugs(skill: Any) -> set[str]:
+    """What names *skill* after a slash: its own name and its folder's, as one spelling."""
+    path = getattr(skill, "path", None)
+    folder = getattr(path, "name", "") if path is not None else ""
+    return {bundles.slugify(getattr(skill, "name", "")), bundles.slugify(folder)}
+
+
 def _matches(word: str, pool: list[Any]) -> list[Any]:
     wanted = bundles.slugify(word)
-    hits = {}
+    return list({id(skill): skill for skill in pool if wanted in _slugs(skill)}.values())
+
+
+def named_by(pool: list[Any]) -> dict[str, list[Any]]:
+    """Every slug with the skills it names, for a list of the whole *pool*: :func:`resolve` looks
+    through the pool for one word. A slug with two skills is one it refuses as ambiguous."""
+    found: dict[str, list[Any]] = {}
     for skill in pool:
-        path = getattr(skill, "path", None)
-        folder = getattr(path, "name", "") if path is not None else ""
-        if wanted in (bundles.slugify(getattr(skill, "name", "")), bundles.slugify(folder)):
-            hits[id(skill)] = skill
-    return list(hits.values())
+        for slug in _slugs(skill) - {""}:
+            found.setdefault(slug, []).append(skill)
+    return found
 
 
 def resolve(text: Any, loader: Any, *, taken: Callable[[str], bool] | None = None) -> Invocation | None:
@@ -105,7 +116,7 @@ def begin_load(inv: Invocation, loader: Any, *, owner: bool, session: str,
                template_vars: Any = None, agent: str = "") -> str | None:
     """Bind one owner-requested skill, or return a no-model refusal."""
     if owner is not True or inv.problem or not inv.skill_names:
-        return _REFUSAL
+        return REFUSAL
     if len(inv.skill_names) == 1:
         return bundles.begin_skill_load(inv.skill_name, inv.instruction, loader,
                                         session=session, template_vars=template_vars, agent=agent)

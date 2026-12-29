@@ -6,7 +6,8 @@ unreachable, and a search slowed down as history grew. Hermes answers the same q
 an FTS5 index over all of its history (``state.db`` messages FTS, with a ``unicode61`` +
 CJK-bigram tokenizer). This module is Nerva's equivalent:
 
-* ``<data root>/session_index.db`` holds one row per turn — the session file's stem, the
+* ``<data root>/session_index.db`` holds one row per turn, those that left a full chat's
+  window included (``earlier_turns``, H640) — the session file's stem, the
   session id from the payload, the turn index, role, timestamp, agent, an image-derived
   flag and the turn's content (the first :data:`MAX_TURN_CHARS`, as the scan reads) —
   with an FTS5 table over the turn's :func:`cjk_fts.index_text` segmentation (CJK runs as
@@ -61,7 +62,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from agents.core.memory import cjk_fts
+from agents.core.memory import cjk_fts, earlier_turns, local_hold
 from agents.core.memory.private_db import PRIVATE_MODE, ensure_private
 from agents.core.session_files import is_session_snapshot_payload, is_session_stem
 from agents.core.validation import is_valid_session_id
@@ -75,12 +76,15 @@ PENDING_NAME = "session_index.forget"
 #: no-FTS5 fallback.
 FTS5_MODULE = "fts5"
 #: Bumped when tables or snapshot classification change; an older index is rebuilt.
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "5"
 #: The turn prefix the index stores and matches — the scan reads the same prefix.
-MAX_TURN_CHARS = 20_000
+MAX_TURN_CHARS = 1_000_000
 #: A snapshot larger than this is recorded as skipped, never parsed.
 MAX_INDEX_SNAPSHOT_BYTES = 64_000_000
 NON_SESSION_DIGEST = "non-session"
+#: A longer record of older messages is left to the next search: the save hook would read
+#: all of it again for each new message.
+MAX_HOOK_BYTES = 2_000_000
 #: Busy timeout (seconds) for a search or a removal opening the index.
 OPEN_TIMEOUT = 5.0
 #: Busy timeout (seconds) for the save hook: a busy index is skipped, never waited on.
@@ -111,6 +115,8 @@ class _IndexConnection(sqlite3.Connection):
 
     secure_fts: bool = False
     purge_pending: bool = False
+    #: H693: this open met a file SQLite could not read and started an empty index in its place.
+    replaced: bool = False
 
 
 def index_path(root: Path) -> Path:
@@ -141,22 +147,62 @@ def is_corrupt_error(exc: BaseException) -> bool:
     return any(marker in text for marker in _CORRUPT_TEXT)
 
 
+def is_damage(exc: BaseException) -> bool:
+    """H693 — an error no index in good order gives to this module's fixed statements: a corrupt
+    file, a table that is gone (SQLITE_ERROR) or rows that contradict each other
+    (SQLITE_CONSTRAINT). A full disk, a lock and an SQLite without FTS5 are not damage."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    broken = isinstance(code, int) and (code & 0xFF) in (1, 19) and "no such module" not in str(exc)
+    return is_corrupt_error(exc) or broken
+
+
 _TABLES = (
     "CREATE VIRTUAL TABLE turn_fts USING {module}(seg, tokenize='{tokenize}')",
     "CREATE TABLE sessions (stem TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL,"
     " size INTEGER NOT NULL, indexed INTEGER NOT NULL, session_id TEXT NOT NULL DEFAULT '',"
-    " nturns INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '')",
+    " nturns INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '',"
+    " partial INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE turns (id INTEGER PRIMARY KEY, stem TEXT NOT NULL,"
     " session_id TEXT NOT NULL, turn_idx INTEGER NOT NULL, role TEXT NOT NULL,"
-    " content TEXT NOT NULL, ts TEXT, agent_id TEXT, media INTEGER NOT NULL)",
-    "CREATE INDEX idx_turns_stem ON turns(stem)",
+    " content TEXT NOT NULL, ts TEXT, agent_id TEXT, media INTEGER NOT NULL,"
+    " disclosure INTEGER NOT NULL, exchange TEXT)",
+    "CREATE INDEX idx_turns_stem ON turns(stem, exchange)",
 )
+_REPLY = "SELECT 1 FROM turns a WHERE a.stem = t.stem AND a.exchange = t.exchange AND a.role = 'assistant'"
+#: ``local_hold.held_turns`` as a condition on a row ``t`` of ``turns``.
+OPEN_TURN = (
+    f"(t.disclosure = {local_hold.OPEN} OR (t.disclosure = {local_hold.ASKED}"
+    f" AND EXISTS ({_REPLY} AND a.disclosure = {local_hold.OPEN})"
+    f" AND NOT EXISTS ({_REPLY} AND a.disclosure != {local_hold.OPEN})))")
+#: The schema of an index a search found damaged: no version's own, so it is made again.
+_CONDEMNED = "damaged"
 _DROPS = ("DROP TABLE IF EXISTS turn_fts", "DROP TABLE IF EXISTS turns",
           "DROP TABLE IF EXISTS sessions")
 
 
 def _versions(conn: sqlite3.Connection) -> dict[str, str]:
     return {row[0]: row[1] for row in conn.execute("SELECT name, value FROM meta")}
+
+
+def is_current(conn: sqlite3.Connection) -> bool:
+    """Whether this version of Nerva made the index as it is."""
+    return _current(_versions(conn))
+
+
+def lost_rows(conn: sqlite3.Connection) -> bool:
+    """H693 — whether the word table no longer holds one row for each indexed message, or does not
+    find them. Then a search over it would miss some messages without saying so."""
+    return not cjk_fts.in_step(conn, "turns", "turn_fts")
+
+
+def condemn(conn: sqlite3.Connection) -> None:
+    """H693 — have the next open drop every table and fill the index again from the saved chats.
+    Best effort: an index that cannot even be marked is found out again by the next search."""
+    _rollback(conn)                              # the mark must not go down with a half-made sync
+    try:
+        conn.execute("UPDATE meta SET value = ? WHERE name = 'schema'", (_CONDEMNED,))
+    except sqlite3.Error as exc:
+        logger.info("the damaged session index could not be marked (%s)", type(exc).__name__)
 
 
 def _current(rows: dict[str, str]) -> bool:
@@ -232,8 +278,8 @@ def open_index(root: Path, *, create: bool = True,
 
     Raises :class:`IndexUnavailable` when this SQLite cannot host it, when another
     connection holds the lock past *timeout* (``busy``; default :data:`OPEN_TIMEOUT`), or
-    on any other error. Only a *corrupt* index (SQLITE_CORRUPT / NOTADB, a wiped FTS5
-    shadow table) is deleted and recreated empty: it is derived, :func:`sync` refills it.
+    on any other error. Only a damaged index (:func:`is_damage`: SQLITE_CORRUPT / NOTADB, a
+    wiped FTS5 shadow table, a table that is gone) is deleted and recreated empty: it is derived, :func:`sync` refills it.
     """
     root = Path(root)
     path = index_path(root)
@@ -250,15 +296,17 @@ def open_index(root: Path, *, create: bool = True,
             raise IndexUnavailable(str(exc)) from exc
         if is_busy_error(exc):
             raise IndexUnavailable(str(exc), busy=True) from exc
-        if not is_corrupt_error(exc):
+        if not is_damage(exc):
             raise IndexUnavailable(str(exc)) from exc
         failure: sqlite3.Error = exc
     logger.warning("session index corrupt (%s); rebuilding it", type(failure).__name__)
     _remove_files(path)
     try:
-        return _drain_pending(_connect_once(path, wait), root)
+        conn = _drain_pending(_connect_once(path, wait), root)
     except sqlite3.Error as exc:
         raise IndexUnavailable(str(exc), busy=is_busy_error(exc)) from exc
+    conn.replaced = True
+    return conn
 
 
 def _record_pending(root: Path, stems: list[str]) -> None:
@@ -358,8 +406,29 @@ def read_snapshot(path: Path, limit: int, *, size: int | None = None) -> tuple[d
     return None, "non-session"
 
 
-def _fields(turn: object) -> tuple[str, str, str | None, str | None, int] | None:
-    """What the index stores of one turn, or None for a turn it skips."""
+def read_history(path: Path, limit: int, *, size: int | None = None) -> tuple[dict | None, str]:
+    """:func:`read_snapshot` with every message of the chat in ``turns``, numbered as every
+    reader numbers them, and ``partial`` true when some of its text is known to be missing."""
+    payload, classification = read_snapshot(path, limit, size=size)
+    if payload is None:
+        return payload, classification
+    turns, _first, complete = earlier_turns.joined(path.parent, payload)
+    long = any(isinstance(turn, dict) and isinstance(turn.get("content"), str)
+               and len(turn["content"]) > MAX_TURN_CHARS for turn in turns)
+    return {**payload, "turns": turns, "partial": long or not complete}, classification
+
+
+def _stamp(path: Path) -> tuple[int, int]:
+    """What says that a chat changed: its snapshot's time, and the size of both its files."""
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size + earlier_turns.size_of(path.parent, path.stem)
+
+
+def _fields(turn: object) -> tuple[str, str, str | None, str | None, int, int, str | None] | None:
+    """What the index stores of one turn, or None for a turn it skips. The last two fields are
+    what the turn says by itself about who may see it, and the mark it shares with its answer:
+    whether a question is held depends on that answer, which is appended after the question was
+    indexed (:data:`OPEN_TURN`)."""
     if not isinstance(turn, dict):
         return None
     content = turn.get("content")
@@ -369,7 +438,7 @@ def _fields(turn: object) -> tuple[str, str, str | None, str | None, int] | None
     agent = turn.get("agent_id")
     return (str(turn.get("role") or ""), content[:MAX_TURN_CHARS],
             ts if isinstance(ts, str) else None, agent if isinstance(agent, str) else None,
-            1 if turn.get("media") else 0)
+            1 if turn.get("media") else 0, local_hold.disclosure(turn), local_hold.exchange_of(turn))
 
 
 def _digest_update(digest: Any, turn: object) -> None:
@@ -383,11 +452,11 @@ def _index_file(conn: _IndexConnection, stem: str, path: Path) -> str:
     re-read, ``"skipped"`` when no session is indexed (including unrelated JSON),
     and ``"gone"`` when it vanished."""
     try:
-        st = path.stat()
+        mtime_ns, size = _stamp(path)
+        payload, classification = read_history(path, MAX_INDEX_SNAPSHOT_BYTES, size=path.stat().st_size)
     except OSError:
         _drop(conn, stem)
         return "gone"
-    payload, classification = read_snapshot(path, MAX_INDEX_SNAPSHOT_BYTES, size=st.st_size)
     known = conn.execute(
         "SELECT indexed, session_id, nturns, digest FROM sessions WHERE stem=?", (stem,)
     ).fetchone()
@@ -395,7 +464,7 @@ def _index_file(conn: _IndexConnection, stem: str, path: Path) -> str:
         _drop(conn, stem)
         conn.execute(
             "INSERT INTO sessions (stem, mtime_ns, size, indexed, digest) VALUES (?, ?, ?, 0, ?)",
-            (stem, st.st_mtime_ns, st.st_size,
+            (stem, mtime_ns, size,
              NON_SESSION_DIGEST if classification == "non-session" else ""),
         )
         return "skipped"
@@ -418,20 +487,21 @@ def _index_file(conn: _IndexConnection, stem: str, path: Path) -> str:
         fields = _fields(turn)
         if fields is None:
             continue
-        role, content, ts, agent, media = fields
+        role, content, ts, agent, media, disclosure, exchange = fields
         cur = conn.execute(
-            "INSERT INTO turns (stem, session_id, turn_idx, role, content, ts, agent_id, media)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (stem, sid, index, role, content, ts, agent, media),
+            "INSERT INTO turns (stem, session_id, turn_idx, role, content, ts, agent_id, media, disclosure,"
+            " exchange) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (stem, sid, index, role, content, ts, agent, media, disclosure, exchange),
         )
         conn.execute("INSERT INTO turn_fts (rowid, seg) VALUES (?, ?)",
                      (cur.lastrowid, cjk_fts.index_text(content)))
     conn.execute(
-        "INSERT INTO sessions (stem, mtime_ns, size, indexed, session_id, nturns, digest)"
-        " VALUES (?, ?, ?, 1, ?, ?, ?) ON CONFLICT(stem) DO UPDATE SET"
+        "INSERT INTO sessions (stem, mtime_ns, size, indexed, session_id, nturns, digest, partial)"
+        " VALUES (?, ?, ?, 1, ?, ?, ?, ?) ON CONFLICT(stem) DO UPDATE SET"
         " mtime_ns=excluded.mtime_ns, size=excluded.size, indexed=1,"
-        " session_id=excluded.session_id, nturns=excluded.nturns, digest=excluded.digest",
-        (stem, st.st_mtime_ns, st.st_size, sid, len(turns), digest.hexdigest()),
+        " session_id=excluded.session_id, nturns=excluded.nturns, digest=excluded.digest,"
+        " partial=excluded.partial",
+        (stem, mtime_ns, size, sid, len(turns), digest.hexdigest(), int(payload["partial"])),
     )
     return "append" if start else "full"
 
@@ -443,10 +513,9 @@ def _on_disk(root: Path) -> dict[str, tuple[int, int]]:
             if not is_session_stem(path.stem):
                 continue
             try:
-                st = path.stat()
+                found[path.stem] = _stamp(path)
             except OSError:
                 continue
-            found[path.stem] = (st.st_mtime_ns, st.st_size)
     return found
 
 
@@ -512,6 +581,8 @@ def index_session(root: Path, session_id: str, *, timeout: float | None = None) 
     if not (path.is_file() and is_session_stem(session_id)):
         forget_sessions(root, [session_id])
         return True
+    if earlier_turns.size_of(Path(root), session_id) > MAX_HOOK_BYTES:
+        return False
     try:
         conn = open_index(root, timeout=HOOK_TIMEOUT if timeout is None else timeout)
     except IndexUnavailable as exc:
@@ -525,10 +596,14 @@ def index_session(root: Path, session_id: str, *, timeout: float | None = None) 
         _index_file(conn, session_id, path)
         _commit(conn)
         return True
-    except sqlite3.OperationalError as exc:
+    except sqlite3.Error as exc:
         _rollback(conn)
         if is_busy_error(exc):
             logger.debug("session index busy; this save is left to the next sync")
+            return False
+        if is_damage(exc):
+            logger.warning("the session index is damaged (%s); it is made again", type(exc).__name__)
+            condemn(conn)
             return False
         raise
     finally:
@@ -560,12 +635,22 @@ def forget_sessions(root: Path, session_ids: Iterable[str]) -> int:
             _drop(conn, stem)
         _commit(conn)
         return removed
-    except sqlite3.OperationalError as exc:
+    except sqlite3.Error as exc:
         _rollback(conn)
         if is_busy_error(exc):
             _record_pending(root, stems)
             return 0
-        raise
+        if not is_damage(exc):
+            raise
+        # H693: what is forgotten must not stay in an index that cannot delete it.
+        logger.warning("the session index is damaged (%s); removing it", type(exc).__name__)
+        conn.close()
+        try:
+            _remove_files(index_path(Path(root)))
+        except IndexUnavailable:                 # Windows: another program has it open
+            _record_pending(root, stems)
+            return 0
+        return len(stems)
     finally:
         conn.close()
 
@@ -587,5 +672,5 @@ __all__ = [
     "BATCH_SECONDS", "FTS5_MODULE", "HOOK_TIMEOUT", "INDEX_NAME", "IndexUnavailable",
     "MAX_INDEX_SNAPSHOT_BYTES", "MAX_TURN_CHARS", "OPEN_TIMEOUT", "PENDING_NAME",
     "SCHEMA_VERSION", "TRACE", "clear", "forget_sessions", "index_path", "index_session",
-    "is_busy_error", "is_corrupt_error", "open_index", "pending_path", "sync",
+    "is_busy_error", "is_corrupt_error", "is_damage", "open_index", "pending_path", "sync",
 ]

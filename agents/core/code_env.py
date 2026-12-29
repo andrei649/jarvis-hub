@@ -15,13 +15,21 @@ H499: this module also holds the one denylist for PERSISTENT environment writes
 (:func:`persistent_write_refusal`). A settings surface that stores a value and later puts it
 in the hub's own process environment asks it before it stores anything and before a start
 places a stored value: ``integration_keys`` (the Integrations panel's keys and choices, the
-Channels panel's secrets) and ``channel_config`` (the Channels panel's plain settings). Like
+Channels panel's secrets) and ``channel_config`` (the Channels panel's plain settings). The
+owner's ``.env`` line editor (``owner_config``, H268) asks it at the write
+(:func:`check_env_file_write`), whatever its own table of names declares. Like
 Hermes' ``.env`` writer, the rule applies to a write only: a value the operator sets outside
 the hub keeps working.
+
+H270: the same list decides which names a setting or a skill may have handed to a child
+(:func:`grantable`): the passthrough setting, a skill's declared variables and the question
+that asks the owner to type one. One of those names an older build stored is no longer
+handed over, and the log names it once.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import time
@@ -31,6 +39,8 @@ from itertools import islice
 from threading import RLock
 
 from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDER_KEYS
+
+logger = logging.getLogger("jarvis.code_env")
 
 _NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,127}\Z")
 _MAX_ID_LENGTH = 256
@@ -54,6 +64,7 @@ _MANAGED_NAMES = frozenset({
     "VERTEX_CREDENTIALS_PATH", "GOOGLE_APPLICATION_CREDENTIALS", "DEEPSEEK_API_KEY",
     "MISTRAL_API_KEY", "GROQ_API_KEY", "TOGETHER_API_KEY", "PERPLEXITY_API_KEY",
     "COHERE_API_KEY", "FIREWORKS_API_KEY", "XAI_API_KEY", "HELICONE_API_KEY",
+    "JARVIS_LM_STUDIO_API_KEY", "JARVIS_OLLAMA_API_KEY",
     "PARALLEL_API_KEY", "EXA_API_KEY", "BRAVE_SEARCH_API_KEY", "FIRECRAWL_API_KEY",
     "FIRECRAWL_API_URL",
     "TELEGRAM_HOME_CHANNEL", "TELEGRAM_HOME_CHANNEL_NAME", "DISCORD_HOME_CHANNEL",
@@ -72,16 +83,23 @@ _MANAGED_NAMES = frozenset({
     "VERCEL_PROJECT_ID", "VERCEL_TEAM_ID", "AWS_BEARER_TOKEN_BEDROCK",
     # Nerva's builtin provider registry and host controls.
     "GEMINI_API_KEY", "DEEPINFRA_API_KEY", "OPENROUTER_BASE_URL",
+    "RAMP_ROUTER_API_KEY", "ROUTER_API_KEY", "TOKENPLAN_API_KEY",      # H680
     "DEEPINFRA_BASE_URL", "JARVIS_NOUS_INFERENCE_BASE_URL",
     "JARVIS_LM_STUDIO_URL", "JARVIS_OLLAMA_URL", "GITHUB_TOKEN",
     # Nerva's native search key (the HUD's Integrations panel can set it).
     "TAVILY_API_KEY",
+    # H158: the image and voice services whose keys the panel sets.
+    "KREA_API_KEY", "ELEVENLABS_API_KEY", "FISH_AUDIO_API_KEY", "NERVA_CODEX_IMAGE_OAUTH_TOKEN",
+    # H158: the owner's own app at an account provider, set on the same page.
+    "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET",
+    "JARVIS_NOUS_CLIENT_ID",
     # G19: the FAL key (cloud images and the adopted FAL video provider; the panel sets it).
     "FAL_KEY",
     # G21: the channel secrets the HUD's Channels panel can set (channel_config.secret_names),
     # and the secrets of the messaging platforms removed on 2026-11-25: a host that still
     # exports one must not hand it to a sandboxed child.
     "JARVIS_SMS_AUTH_TOKEN", "NERVA_SMS_AUTH_TOKEN",
+    "TELEGRAM_PROXY",              # H101: the address can hold the proxy's password
     "TELEGRAM_BOT_TOKEN", "DISCORD_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SMTP_PASS",
     "IMAP_PASS", "NTFY_TOKEN", "NTFY_TOPIC", "NTFY_PUBLISH_TOPIC",
 }) | ADOPTED_MODEL_PROVIDER_KEYS  # the model providers adopted from Hermes (Adopt lane, slice 2)
@@ -156,33 +174,125 @@ def _refused_nerva_name(upper: str) -> bool:
 # come from, and the hub's own configuration. A provider key (``_MANAGED_NAMES``) is not on
 # it: storing those is what the Integrations panel is for, and its own list says which.
 
-#: Programs another tool launches or loads, beyond the control names above.
+#: Programs another tool launches or loads, beyond the control names above, and the files that
+#: say so (an interpreter's, a build tool's, a client's own configuration). A list cannot name
+#: every tool's variables: the prefixes and endings below catch the common shapes, and every
+#: surface that stores a name still shows it to the owner first.
 _LAUNCH_NAMES = frozenset({
     "EDITOR", "VISUAL", "PAGER", "MANPAGER", "BROWSER", "LESSOPEN", "LESSCLOSE", "SSH_ASKPASS",
     "SUDO_ASKPASS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "RUBYLIB", "PERL5LIB", "PERL5DB",
     "GCONV_PATH", "CLASSPATH", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "LUA_PATH", "LUA_CPATH",
     "TCLLIBPATH", "PSMODULEPATH", "ZDOTDIR", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "MALLOC_CONF",
+    # shells, pagers, editors and small tools
+    "CDPATH", "FPATH", "FCEDIT", "HISTFILE", "INPUTRC", "EXINIT", "VIMINIT", "VIMRUNTIME", "SCREENRC",
+    "LESS", "LESSKEY", "LESSKEYIN", "MANOPT", "MANROFFOPT", "TERMCAP", "TERMINFO", "TERMINFO_DIRS",
+    "GH_BROWSER", "HGEDITOR", "HGMERGE", "HGRCPATH", "SVN_SSH", "CVS_RSH", "RSYNC_RSH", "RSYNC_CONNECT_PROG",
+    "SSH_AUTH_SOCK", "SSH_SK_PROVIDER", "GNUPGHOME", "DBUS_SESSION_BUS_ADDRESS",
+    "DBUS_SYSTEM_BUS_ADDRESS", "XZ_OPT", "XZ_DEFAULTS", "ZIPOPT", "GZIP", "BZIP2",
+    # the C library and the desktop libraries
+    "GLIBC_TUNABLES", "LOCPATH", "NLSPATH", "LIBPATH", "SHLIB_PATH", "HOSTALIASES", "RESOLV_HOST_CONF",
+    "GI_TYPELIB_PATH", "GIO_EXTRA_MODULES", "GIO_MODULE_DIR", "VK_ICD_FILENAMES", "VK_DRIVER_FILES",
+    "VK_ADD_DRIVER_FILES", "VK_LAYER_PATH", "VK_INSTANCE_LAYERS", "OCL_ICD_VENDORS", "OCL_ICD_FILENAMES",
+    "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "FONTCONFIG_FILE", "WINEPREFIX",
+    # compilers and build tools
+    "CC", "CXX", "CPP", "LD", "AR", "AS", "FC", "CFLAGS", "CPPFLAGS", "CXXFLAGS", "LDFLAGS", "CPATH",
+    "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS",
+    "MAKEFILES", "ACLOCAL_PATH", "CCACHE_PREFIX", "CCACHE_COMPILER",
+    # language runtimes
+    "JAVA_HOME", "JRE_HOME", "JDK_HOME", "M2_HOME", "RUBYPATH", "RUBYSHELL", "GEMRC", "PHPRC",
+    "PHP_INI_SCAN_DIR", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_REPL_EXTERNAL_MODULE", "NVM_DIR",
+    "COMPOSER_HOME", "STACK_ROOT", "STACK_YAML", "GHCRTS", "GHC_PACKAGE_PATH", "OCAMLLIB", "OCAMLPATH",
+    "CAML_LD_LIBRARY_PATH", "EMACSLOADPATH", "GUILE_LOAD_PATH", "GUILE_LOAD_COMPILED_PATH", "TCL_LIBRARY",
+    "TK_LIBRARY", "MATLABPATH", "OCTAVE_PATH", "IPYTHONDIR", "JUPYTER_CONFIG_DIR", "JUPYTER_CONFIG_PATH",
+    "JUPYTER_PATH", "MPLBACKEND", "MPLCONFIGDIR", "DJANGO_SETTINGS_MODULE", "FLASK_APP",
+    "COVERAGE_PROCESS_START", "GOFLAGS", "GOROOT", "GOPATH", "GOBIN", "GOENV", "GOTOOLDIR", "GOMODCACHE",
+    # clients that load plugins, run a credential helper or read a program from their configuration
+    "KUBECONFIG", "HELM_PLUGINS", "HELM_CONFIG_HOME", "DOCKER_CONFIG", "CONTAINERS_CONF",
+    "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "BOTO_CONFIG", "CLOUDSDK_CONFIG", "CLOUDSDK_PYTHON",
+    "AZURE_CONFIG_DIR", "AZURE_EXTENSION_DIR", "TF_DATA_DIR", "TF_REATTACH_PROVIDERS", "PGSYSCONFDIR",
+    "PGSERVICEFILE", "PSQLRC", "ODBCINI", "ODBCSYSINI", "ODBCINSTINI", "LIBMYSQL_PLUGINS",
+    "LIBMYSQL_PLUGIN_DIR", "KRB5_CONFIG", "SASL_PATH", "CURL_HOME", "WGETRC", "NETRC", "APT_CONFIG",
+    "RIPGREP_CONFIG_PATH", "LLVM_CONFIG", "TERMINAL", "PROGRAMDATA", "PSEXECUTIONPOLICYPREFERENCE", "__PYVENV_LAUNCHER__",
+    "CHROME_PATH", "PLAYWRIGHT_BROWSERS_PATH", "CONDARC", "NMAPDIR", "GS_LIB", "TEXINPUTS",
+    "GOCACHEPROG", "LEIN_JAVA_CMD", "KSH_ENV", "BASH_LOADABLES_PATH", "LESS_SHELL_ESCAPE_HOOK",
+    "WINEDLLOVERRIDES", "WINEDLLPATH", "MIX_HOME", "DIRENV_CONFIG", "ASDF_DIR", "VOLTA_HOME", "FNM_DIR",
+    # libraries the hub itself uses: plugins they load, a file ffmpeg writes in every run
+    "LADSPA_PATH", "OTEL_PYTHON_CONFIGURATOR", "OTEL_PYTHON_DISTRO", "FFREPORT",
 })
 #: Where the hub's traffic goes and where its tools fetch packages from.
 _ROUTE_NAMES = frozenset({
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY", "WS_PROXY", "WSS_PROXY",
     "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "UV_INDEX_URL", "UV_EXTRA_INDEX_URL",
     "BUN_INSTALL", "DENO_DIR",
+    "DENO_CERT", "DENO_INSTALL_ROOT", "DENO_TLS_CA_STORE", "GOPROXY", "GOSUMDB", "GONOSUMDB",
+    "GONOSUMCHECK", "GOINSECURE", "GOPRIVATE", "GONOPROXY", "GOTOOLCHAIN",
+    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "CONTAINER_HOST",
+    "PLAYWRIGHT_DOWNLOAD_HOST", "PUPPETEER_DOWNLOAD_BASE_URL", "SOCKS_SERVER", "SOCKS5_SERVER", "HEX_MIRROR",
+    "RUBYGEMS_HOST", "HF_ENDPOINT",
+    # a file every TLS session's keys are written to
+    "SSLKEYLOGFILE",
 })
+#: H101 — the one proxy a settings surface may store: Nerva's own Telegram client reads it, no
+#: program the hub starts does (it is withheld from every child, :data:`_MANAGED_NAMES`), and
+#: it carries only an encrypted tunnel to ``api.telegram.org``.
+CHANNEL_PROXY_NAMES = frozenset({"TELEGRAM_PROXY"})
 #: git reads every ``GIT_*`` name (several launch a program), npm every ``npm_config_*``, and
 #: bash imports a function from a ``BASH_FUNC_*`` name.
 _LAUNCH_PREFIXES = ("GIT_", "NPM_CONFIG_", "BASH_FUNC_")
+#: Prefixes that belong as a whole to one runtime, package manager or build tool, whose
+#: variables change what it loads or fetches. Its access keys do not (``CARGO_REGISTRY_TOKEN``).
+_TOOL_PREFIXES = (
+    "PIP_", "PIPX_", "PIPENV_", "POETRY_", "UV_", "PYENV_", "PDM_", "HATCH_", "TOX_", "NOX_", "PYTEST_",
+    "VIRTUALENV", "VAGRANT_", "YARN_", "PNPM_", "COREPACK_", "BUN_CONFIG_",
+    "BUNDLE_", "GEM_", "RBENV_", "PERL5", "PERL_", "PERLLIB", "PERLDB", "LUA_PATH", "LUA_CPATH", "LUA_INIT",
+    "R_HOME", "R_LIBS", "R_PROFILE", "R_ENVIRON", "TEXMF", "TS_NODE_", "MAGICK_", "MAMBA_", "JULIA_", "ERL_",
+    "CARGO_", "RUSTC", "RUSTDOC", "RUSTUP_", "RUSTFLAGS", "MAVEN_", "GRADLE_",
+    "DOTNET_", "COR_", "CORECLR_", "COMPLUS_", "ELECTRON_", "OPENSSL_", "NIX_", "HOMEBREW_", "GCC_", "CGO_", "CMAKE_",
+    "PKG_CONFIG", "ANSIBLE_", "TF_CLI_", "TF_PLUGIN_", "QT_", "GTK_", "GST_PLUGIN", "MALLOC_", "AWS_ENDPOINT_URL",
+)
+_ACCESS_KEY_SUFFIXES = ("_TOKEN", "_API_KEY", "_PASSWORD")
+#: Endings that mean the same for any tool: extra options for a program it starts, the program
+#: itself, a library or plugin folder, a proxy, a package index or the certificates it trusts.
+_LAUNCH_SUFFIXES = (
+    "_COMMAND", "_BIN", "_EXE", "_BINARY", "_PYTHON", "_OPTS", "_OPTIONS", "_CMD_ARGS", "_EDITOR", "_PAGER", "_ASKPASS", "_SHELL", "_WRAPPER",
+    "_LAUNCHER", "_PRELOAD", "_EXECUTABLE", "_EXECUTABLE_PATH", "_LIBRARY_PATH", "_PLUGIN_PATH", "_LOAD_PATH",
+    "_MODULE_PATH", "_MODULE_FILE", "_DRIVERS_PATH", "_PROXY", "_INDEX_URL", "_CA_BUNDLE", "_CA_CERT", "_CA_CERTS", "_CA_FILE",
+)
 #: The hub's own configuration (its security policy, credentials and locations) under either
 #: spelling, and the Hermes names the adopted code reads. Refused as a whole (fail closed): a
 #: new hub variable is never writable from a settings surface by accident.
 _HUB_PREFIXES = ("JARVIS_", "NERVA_", "HERMES_", "AUXILIARY_")
-#: A hub policy switch without a hub prefix.
-_HUB_POLICY_NAMES = frozenset({"DEV_MODE"})
-#: The only hub variables a settings surface may persist: the Integrations panel's two
-#: non-secret choices (``integrations_catalog.WEB_BACKEND`` / ``VIDEO_CHOICE``), under the
-#: spelling it writes. A start applies each only with a value the panel offers
-#: (``integration_keys.apply_stored``).
-WRITABLE_HUB_NAMES = frozenset({"JARVIS_WEB_BACKEND", "JARVIS_VIDEO_PROVIDER"})
+#: Hub policy names without a hub prefix: the developer switch, whose word the web server takes
+#: for a caller's address, and who the Telegram bot hears and records in a room (H274). The
+#: owner's own id list is the Channels panel's to write.
+_HUB_POLICY_NAMES = frozenset({
+    "DEV_MODE", "FORWARDED_ALLOW_IPS", "TELEGRAM_GROUP_REQUIRE_MENTION", "TELEGRAM_GROUP_OBSERVE",
+    "TELEGRAM_ALLOWED_CHAT_IDS", "TELEGRAM_GROUP_ALLOWED_USER_IDS",
+})
+#: The only hub variables a settings surface may persist, under the spelling it writes: the
+#: Integrations panel's two non-secret choices (``integrations_catalog.WEB_BACKEND`` /
+#: ``VIDEO_CHOICE``; a start applies each only with a value the panel offers,
+#: ``integration_keys.apply_stored``), and the two sign-in values of providers that carry a hub
+#: prefix (H158: the Codex image sign-in, which goes to its one fixed address only, and the
+#: public Nous client id), and the keys of the hub's own two local model servers (H382, each
+#: sent to the one address it was given for). None of them widens what the hub may do.
+WRITABLE_HUB_NAMES = frozenset({"JARVIS_WEB_BACKEND", "JARVIS_VIDEO_PROVIDER",
+                                "NERVA_CODEX_IMAGE_OAUTH_TOKEN", "JARVIS_NOUS_CLIENT_ID",
+                                "JARVIS_LM_STUDIO_API_KEY", "JARVIS_OLLAMA_API_KEY"})
+
+#: The hub's own plain variables the owner's edit path may write to the ``.env`` file
+#: (``owner_config.ENV_KEYS``, H268), each reviewed: no credential, no location, nothing
+#: that widens what the hub may do (the Telegram group names only narrow who is heard: a
+#: sender still has to be paired or on the owner's list). One declared there and not named here is refused at the write.
+ENV_FILE_HUB_NAMES = frozenset({
+    "JARVIS_PORT", "JARVIS_SHUTDOWN_TIMEOUT", "JARVIS_LOG_LEVEL", "JARVIS_LOG_MAX_MB", "JARVIS_LOG_BACKUPS",
+    "JARVIS_DEVICE_LABEL", "JARVIS_ANALYTICS_MAX_EVENTS", "JARVIS_LLM_WARMUP", "JARVIS_VRAM_RESERVE_MB",
+    "JARVIS_VRAM_TOTAL_MB", "JARVIS_STT_COMPUTE_TYPE", "JARVIS_STT_BEAM_SIZE", "JARVIS_KEEP_AWAKE",
+    "JARVIS_LSP_IDLE_SECONDS", "JARVIS_LSP_TIMEOUT_SECONDS", "JARVIS_TERMINAL_TIMEOUT_S",
+    "JARVIS_VOICE_COMMAND_TIMEOUT_S", "JARVIS_MEDIA_PRESENCE_ROOM",
+    "TELEGRAM_GROUP_REQUIRE_MENTION", "TELEGRAM_GROUP_OBSERVE", "TELEGRAM_ALLOWED_CHAT_IDS",
+    "TELEGRAM_GROUP_ALLOWED_USER_IDS",
+})
 
 _WRITE_REFUSALS = {
     "invalid_name": "an environment variable name is capital letters, digits and underscores, "
@@ -199,18 +309,52 @@ def persistent_write_refusal(name: object) -> str | None:
 
     ``invalid_name`` (not a string, or not ``[A-Z_][A-Z0-9_]{0,127}``), ``process_control``
     (a loader, interpreter, shell, launched-program, certificate, proxy or package-source
-    variable) or ``hub_configuration`` (the hub's own variables, except
+    variable, except :data:`CHANNEL_PROXY_NAMES`) or ``hub_configuration`` (the hub's own variables, except
     :data:`WRITABLE_HUB_NAMES`). The answer depends on the name alone."""
     if not _valid_name(name):
         return "invalid_name"
+    if name in CHANNEL_PROXY_NAMES:
+        return None
     if (name in _CONTROL_NAMES or name in _LAUNCH_NAMES or name in _ROUTE_NAMES
-            or name.startswith(_CONTROL_PREFIXES) or name.startswith(_LAUNCH_PREFIXES)):
+            or name.startswith(_CONTROL_PREFIXES) or name.startswith(_LAUNCH_PREFIXES)
+            or (name.startswith(_TOOL_PREFIXES) and not name.endswith(_ACCESS_KEY_SUFFIXES))
+            or (name.endswith(_LAUNCH_SUFFIXES) and not name.startswith(_HUB_PREFIXES))):
         return "process_control"
     if name in WRITABLE_HUB_NAMES:
         return None
     if name in _HUB_POLICY_NAMES or name.startswith(_HUB_PREFIXES):
         return "hub_configuration"
     return None
+
+
+def env_file_write_refusal(name: object) -> str | None:
+    """:func:`persistent_write_refusal` for a line of the owner's ``.env`` file: the same
+    list, less the hub's own reviewed plain variables (:data:`ENV_FILE_HUB_NAMES`)."""
+    reason = persistent_write_refusal(name)
+    return None if reason == "hub_configuration" and name in ENV_FILE_HUB_NAMES else reason
+
+
+def grantable(name: object) -> bool:
+    """H270 — whether a setting or a skill may name *name* for the hub to hand to a child:
+    a name the child boundary passes (:func:`_passable_name`) that does not decide what
+    programs load, launch or trust. The hub's own non-secret ``NERVA_*`` names stay."""
+    return _passable_name(name) and persistent_write_refusal(name) != "process_control"
+
+
+#: Stored passthrough names already reported as withheld, so a script's every run is not a line.
+_REPORTED: set[str] = set()
+
+
+def _configured_grants(names: Iterable[object]) -> set[str]:
+    """The passthrough setting's names a child may have. One stored by an older build that
+    the rule now refuses is left out and named in the log once."""
+    granted = {name for name in names if grantable(name)}
+    for name in names:
+        if _passable_name(name) and name not in granted and name not in _REPORTED and len(_REPORTED) < 256:
+            _REPORTED.add(name)
+            logger.warning("%s is listed in llm.execute_code_env_passthrough but is not handed to scripts: "
+                           "%s. Remove it from the setting", name, _WRITE_REFUSALS["process_control"])
+    return granted
 
 
 class EnvWriteRefused(ValueError):
@@ -241,6 +385,13 @@ class EnvWriteRefused(ValueError):
 def check_persistent_write(name: object) -> None:
     """Raise :class:`EnvWriteRefused` when *name* may not be stored as an environment value."""
     reason = persistent_write_refusal(name)
+    if reason is not None:
+        raise EnvWriteRefused(name, reason)
+
+
+def check_env_file_write(name: object) -> None:
+    """Raise :class:`EnvWriteRefused` when the hub may not write *name* to the ``.env`` file."""
+    reason = env_file_write_refusal(name)
     if reason is not None:
         raise EnvWriteRefused(name, reason)
 
@@ -347,7 +498,7 @@ class CodeEnvRegistry:
             not _valid_name(name) for name in proposed
         ):
             raise ValueError("invalid environment names")
-        accepted = frozenset(name for name in proposed if _passable_name(name))
+        accepted = frozenset(name for name in proposed if grantable(name))
         with self._lock:
             now = self._now()
             self._sweep(now)
@@ -426,7 +577,7 @@ class CodeEnvRegistry:
             config_names = tuple(islice(configured, self._max_variables + 1))
             if len(config_names) > self._max_variables:
                 return frozenset(result)
-            configured_names = {name for name in config_names if _passable_name(name)}
+            configured_names = _configured_grants(config_names)
             if len(result | configured_names) <= self._max_variables:
                 result.update(configured_names)
         except Exception:
@@ -453,7 +604,7 @@ def prepare_code_env(
         names = set(proposed) if len(proposed) <= 256 else set()
     except (TypeError, ValueError):
         names = set()
-    names = _OPERATIONAL_NAMES | frozenset(name for name in names if _passable_name(name))
+    names = _OPERATIONAL_NAMES | frozenset(name for name in names if grantable(name))
     result: dict[str, str] = {}
     for name in sorted(names):
         try:
@@ -465,5 +616,5 @@ def prepare_code_env(
     return result
 
 
-__all__ = ["DECLARATION_TTL_SECONDS", "WRITABLE_HUB_NAMES", "CodeEnvRegistry", "EnvWriteRefused",
-           "check_persistent_write", "persistent_write_refusal", "prepare_code_env"]
+__all__ = ["DECLARATION_TTL_SECONDS", "ENV_FILE_HUB_NAMES", "WRITABLE_HUB_NAMES", "CodeEnvRegistry",
+           "EnvWriteRefused", "check_env_file_write", "check_persistent_write", "env_file_write_refusal", "grantable", "persistent_write_refusal", "prepare_code_env"]

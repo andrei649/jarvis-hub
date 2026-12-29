@@ -12,6 +12,7 @@ import logging
 import math
 import threading
 import time
+import uuid
 import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -59,8 +60,10 @@ class TurnOutcomeCollector:
         self._visible_bytes = 0
         self._file_attempts: list[tuple[str, str, str]] = []
         self._file_attribution_unknown = False
+        self._verification: dict | None = None
         self._recall: dict[str, dict] = {}
         self._progress_observers: list = []
+        self._failure: dict | None = None
         self._final: dict | None = None
 
     def claim(self) -> bool:
@@ -126,14 +129,21 @@ class TurnOutcomeCollector:
             if (self._closed or self._completion is not None
                     or type(agent_id) is not str or not agent_id or len(agent_id) > 128
                     or kind not in {'answered', 'timeout', 'unavailable', 'refused',
-                                    'failed', 'pending_approval'}):
+                                    'failed', 'pending_approval', 'partial'}):
                 return False
             if agent_id not in self._agent_results and len(self._agent_results) >= 32:
                 return False
             # A typed runtime observation takes precedence over the generic
             # process-return signal. A later failed synthesis is handled above it.
             self._agent_results.setdefault(agent_id, kind)
+            if kind == 'partial':          # H416: the last word took up what the tools had brought
+                self._pending_results.pop(agent_id, None)
             return True
+
+    def agents(self) -> frozenset[str]:
+        """Who has worked on this turn's answer so far."""
+        with self._lock:
+            return frozenset(self._agent_results)
 
     def settle_agents(self, synthesis: str = 'none') -> bool:
         with self._lock:
@@ -143,12 +153,12 @@ class TurnOutcomeCollector:
                 synthesis = self._synthesis
             results = tuple(self._agent_results.values())
             if synthesis == 'failed':
-                kind = 'partial' if 'answered' in results else 'failed'
+                kind = 'partial' if {'answered', 'partial'} & set(results) else 'failed'
             elif 'pending_approval' in results:
                 kind = 'pending_approval'
             elif all(item == 'answered' for item in results):
                 kind = 'answered'
-            elif 'answered' in results:
+            elif 'answered' in results or 'partial' in results:
                 kind = 'partial'
             elif all(item == 'timeout' for item in results):
                 kind = 'timeout'
@@ -223,6 +233,35 @@ class TurnOutcomeCollector:
             'basis': 'unknown' if unknown else 'observed',
         }
 
+    def failed_call(self, record: dict) -> bool:
+        """H394: the failed model call the turn has to report, if it ends without a whole
+        answer (:meth:`failure`). A later one replaces it."""
+        with self._lock:
+            if self._closed or self._completion is not None:
+                return False
+            self._failure = _copy(record)
+            return True
+
+    def failure(self) -> dict | None:
+        """Why the settled turn gave no whole answer (``failure_surface.error_surface``). None
+        for an answered turn, whatever failed on the way to its answer."""
+        with self._lock:
+            kind = self._completion.kind if self._completion is not None else ''
+            if kind not in ('failed', 'partial', 'timeout', 'unavailable'):
+                return None
+            if self._failure is not None and kind in ('failed', 'partial'):
+                return _copy(self._failure)
+            from .failure_surface import turn_end_surface
+
+            return turn_end_surface(kind)
+
+    def ended_as(self) -> str | None:
+        """How the settled turn ended (a key of ``_EXPLANATIONS``), for its sign on a channel (H105):
+        ``pending_approval`` also for an answer that leaves an action waiting. None: not settled."""
+        with self._lock:
+            kind = self._completion.kind if self._completion is not None else None
+            return 'pending_approval' if self._queued and kind in ('answered', 'command') else kind
+
     def visible_output(self, piece: str) -> bool:
         with self._lock:
             if self._closed or type(piece) is not str:
@@ -251,6 +290,14 @@ class TurnOutcomeCollector:
             if self._closed or self._completion is not None:
                 return False
             self._file_attribution_unknown = True
+            return True
+
+    def verification(self, state: dict | None) -> bool:
+        """H405: what the answer stands over (``verify.stop.standing``); a later one replaces it."""
+        with self._lock:
+            if self._closed or self._completion is not None:
+                return False
+            self._verification = _copy(state)
             return True
 
     def recall_observation(self, status: dict | None, *, provider: str) -> bool:
@@ -334,6 +381,8 @@ class TurnOutcomeCollector:
                     ]
                 if self._file_attribution_unknown:
                     result['file_mutation_attribution'] = 'unknown'
+                if self._verification is not None:
+                    result['verification'] = _copy(self._verification)
             if (type(usage) is dict and usage.get('usage_basis') == 'provider_complete'
                     and type(usage.get('output_tokens')) is int
                     and usage['output_tokens'] >= 0):
@@ -343,6 +392,8 @@ class TurnOutcomeCollector:
                                     'basis': 'visible_estimate'}
             elif self._completion is not None:
                 result['output'] = {'tokens': None, 'basis': 'unknown'}
+            if (failure := self.failure()) is not None:
+                result['failure'] = failure
             if self._recall:
                 from .memory.recall_admission import RECALL_PROVIDERS
 
@@ -405,6 +456,31 @@ def file_execution_scope(origin: FileExecutionOrigin | None):
         yield
     finally:
         _file_execution.reset(token)
+
+
+#: The sub-agent that asked for the approved file change in flight, or "".
+_file_child: ContextVar[str] = ContextVar('file_mutation_child', default='')
+
+
+@contextmanager
+def file_child_scope(child: str):
+    token = _file_child.set(child)
+    try:
+        yield
+    finally:
+        _file_child.reset(token)
+
+
+def file_execution_turn() -> str | None:
+    """Who asked for the approved file change in flight, as one name for all of its changes: a
+    sub-agent for its whole task, else the chat turn. A label for a checkpoint, never an authority."""
+    if child := _file_child.get():
+        return f"sub-agent:{child}"
+    origin = _file_execution.get()
+    try:
+        return str(uuid.UUID(hex=origin.origin_id)) if origin is not None else None
+    except (TypeError, ValueError, AttributeError):
+        return None
 
 
 def record_file_mutation_result(target_key: str, op: str, outcome: str, attempt_id: str) -> bool:
@@ -516,9 +592,32 @@ def record_tool_refused() -> bool:
     return bool(sink and sink.tool_refused())
 
 
+def record_verification(state: dict | None) -> bool:
+    """H405 — an answer over code whose checks did not all pass. It names a command of the
+    owner's project, so only the owner's turn keeps it."""
+    sink = _current.get()
+    if sink is None:
+        return False
+    from .orchestrator import current_principal
+
+    return current_principal().admin is True and sink.verification(state)
+
+
 def record_visible_output(piece: str) -> bool:
     sink = _current.get()
     return bool(sink and sink.visible_output(piece))
+
+
+def record_failed_call(failure) -> bool:
+    """H394 — the model call (a ``ProviderFailure``) that left an agent without an answer. Only
+    the owner's turn names the provider, the model and the billing page."""
+    sink = _current.get()
+    if sink is None:
+        return False
+    from .failure_surface import error_surface
+    from .orchestrator import current_principal
+
+    return sink.failed_call(error_surface(failure, owner=current_principal().admin is True))
 
 
 def record_recall_status(status: dict | None, *, provider: str = "long_term_memory") -> bool:

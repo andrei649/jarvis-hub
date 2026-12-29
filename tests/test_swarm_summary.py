@@ -41,7 +41,7 @@ def _task(i, **over):
         "updated_at": "2026-07-24T10:00:00",
     }
     base.update(over)
-    return SimpleNamespace(to_dict=lambda b=base: dict(b))
+    return SimpleNamespace(to_view=lambda b=base: dict(b))
 
 
 def _fake_orch(traces=(), **over):

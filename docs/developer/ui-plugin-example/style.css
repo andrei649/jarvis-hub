@@ -1,0 +1,4 @@
+/* The variables come from Nerva with "theme" in "reads"; the second value is for when it is turned off. */
+body { margin: 0; padding: 12px; font: 14px/1.5 system-ui, sans-serif; color: var(--nerva-text, #ddd); background: var(--nerva-background, #111); }
+textarea { box-sizing: border-box; width: 100%; font: inherit; color: inherit; background: var(--nerva-panel, #1a1a1a); border: 1px solid var(--nerva-line, #555); }
+button { font: inherit; color: inherit; background: var(--nerva-panel, #1a1a1a); border: 1px solid var(--nerva-line, #555); padding: 4px 10px; }

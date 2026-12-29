@@ -137,6 +137,38 @@ test('a header-auth backup saves through the scoped worker without a picker or n
   expect(await (await page.request.get('/one/__test/backup-save-hits')).json()).toEqual(before);
 });
 
+test.describe('without a worker', () => {
+  test.use({serviceWorkers: 'block'});
+
+  test('a header-auth backup saves with a one-use ticket when there is no picker either', async ({page}) => {
+    const name = 'jarvis-backup-browser-ticket.tar.gz.enc';
+    const seen: {method: string; url: string; body: string | null; token?: string}[] = [];
+    page.on('request', request => {
+      if (request.url().includes('/backup/download')) {
+        seen.push({method: request.method(), url: new URL(request.url()).pathname + new URL(request.url()).search,
+          body: request.postData(), token: request.headers()['x-admin-token']});
+      }
+    });
+    await page.addInitScript(() => {
+      localStorage.setItem('hud.firstrun.dismissed', '1');
+      localStorage.setItem('hud.admin_token', 'h130-backup-fixture-token');
+      Object.defineProperty(window, 'showSaveFilePicker', {configurable: true, value: undefined});
+    });
+    await page.goto('/one/v2/console/backup');
+    const button = page.getByRole('button', {name: `download ${name}`});
+    await expect(button).toBeVisible();
+    const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+    expect(download.suggestedFilename()).toBe(name);
+    expect((await readFile(await download.path())).equals(Buffer.from('backup-browser-fixture-'.repeat(256 * 32)))).toBe(true);
+    await expect(page.getByText(`download of ${name} requested`)).toBeVisible();
+    expect(seen.map(r => `${r.method} ${r.url}`)).toEqual([
+      'POST /one/api/admin/backup/download-ticket', 'POST /one/api/backup/download']);
+    expect(seen[0].token).toBe('h130-backup-fixture-token');
+    expect(seen[1].token).toBeUndefined();
+    expect(seen[1].body).toMatch(/^ticket=[\w-]{43}$/);
+  });
+});
+
 test('cohosted workers keep separate shells and preserve unrelated caches', async ({page}) => {
   await page.goto('/one/v2/chat?demo=1');
   await page.evaluate(async () => {await navigator.serviceWorker.ready; await caches.open('other-app-cache');});

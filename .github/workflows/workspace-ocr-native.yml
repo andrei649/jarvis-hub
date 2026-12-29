@@ -1,0 +1,156 @@
+name: Workspace OCR readers (macOS and Windows native)
+
+# agents/core/workspace/extract.py reads a scanned PDF with Tesseract, or on Windows with the reader built into
+# Windows. The other tests use stand-ins for both; only each system can say whether the real one works there.
+# macOS: ocr-check, then a two-page scan through Workspace. Windows: the discount and return trial of
+# docs/benchmarks/2026-12-02-workshop-comparison.md, whose printed rows belong in that page.
+# A skipped case is not a pass, so both jobs fail on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "agents/core/workspace/extract.py"
+      - "agents/core/workspace/extract_process.py"
+      - "agents/core/workspace/ocr_*.py"
+      - "agents/core/workspace/win_job_process.py"
+      - "scripts/ocr_returns_trial.py"
+      - "tests/test_workspace_ocr_native.py"
+      - "tests/test_workspace_windows_ocr_job.py"
+      - ".github/workflows/workspace-ocr-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workspace-ocr-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  JARVIS_TESTING: "1"
+  PYTHONUTF8: "1"
+  NERVA_WORKSPACE: "1"
+  NERVA_WORKSPACE_KILLABLE_EXTRACTION: "1"
+  NERVA_WORKSPACE_OCR: "1"
+  NERVA_WORKSPACE_OCR_LANG: eng
+
+jobs:
+  tesseract-on-macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: Tesseract and its two packages, for this job only
+        # Homebrew installs only its newest version, so the version is pinned by refusing another one.
+        env:
+          TESSERACT_VERSION: "5.5.6"
+          HOMEBREW_NO_ANALYTICS: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          brew update --quiet          # a runner's list of formulas can be days old
+          brew install tesseract
+          installed=$(tesseract --version 2>&1)
+          installed=${installed%%$'\n'*}
+          if [ "$installed" != "tesseract $TESSERACT_VERSION" ]; then
+            echo "::error::Homebrew installed '$installed', this job is for $TESSERACT_VERSION. Change TESSERACT_VERSION and read the results again."
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/ocr.txt" <<'TXT'
+          pypdfium2==5.15.2 --hash=sha256:e71fe832e94421ac3c28d6a6ed4a9e61f22417089652d339f391c4ffc2a44c35 --hash=sha256:7f296a298074d76fb7c3d1ecb80d7097a96778bf0ad9c5c48a0170e56e2c6821
+          pytesseract==0.3.13 --hash=sha256:7a99c6c2ac598360693d83a416e36e0b33a67638bb9d77fdcac094a3589d4b34
+          TXT
+          pip install --no-deps --require-hashes -r "$RUNNER_TEMP/ocr.txt"
+      - name: ocr-check, then a two-page scan through Workspace
+        run: >-
+          python -m pytest tests/test_workspace_ocr_native.py -v --tb=short --timeout=300 -s
+          --junitxml=ocr-native-junit.xml
+        env:
+          NERVA_OCR_NATIVE: tesseract
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('ocr-native-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('OCR native JUnit:', counts)
+          assert all(counts[key] == 0 for key in ('failures', 'errors', 'skipped')), 'a case failed or was skipped'
+          ran = {case.get('name') for case in suite.iter('testcase')}
+          assert {'test_ocr_check_ends_with_0_and_names_tesseract',
+                  'test_a_two_page_scan_goes_through_workspace[tesseract]'} <= ran, ran
+          PY
+      - name: The discount and return trial, as a measurement
+        # The score of a Mac for the benchmark. It says how well Tesseract reads, not whether it works here.
+        continue-on-error: true
+        run: |
+          python -c "import platform; print(platform.platform())" | tee returns-trial.txt
+          python scripts/ocr_returns_trial.py --out "$RUNNER_TEMP/returns" --score 2>&1 | tee -a returns-trial.txt
+      - name: Keep what was printed
+        if: always()
+        run: |
+          { echo '```'; tesseract --version 2>&1 || true; cat returns-trial.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  windows-reader:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: Which reader and which languages this Windows has
+        # Without an English OCR language ocr-check prints "missing: language eng" and ends with 1.
+        run: |
+          python -c "import platform; print(platform.platform())" | tee ocr-check.txt
+          python -m agents.core.workspace ocr-check 2>&1 | tee -a ocr-check.txt
+          grep -q '^engine: the Windows reader ' ocr-check.txt
+          if grep -q 'so they were not checked' ocr-check.txt; then
+            echo "::error::Windows did not list its OCR languages, so nobody knows whether it has English. Run the job again."
+            exit 1
+          fi
+      - name: The Windows reader in its own process
+        run: >-
+          python -m pytest tests/test_workspace_windows_ocr_job.py -k native_windows -v --tb=short --timeout=180
+          --junitxml=ocr-native-junit.xml
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('ocr-native-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('OCR native JUnit:', counts)
+          assert all(counts[key] == 0 for key in ('failures', 'errors', 'skipped')), 'a case failed or was skipped'
+          ran = {case.get('name') for case in suite.iter('testcase')}
+          assert 'test_native_windows_generated_pdf_ocr_all_pages' in ran, ran
+          PY
+      - name: The discount and return trial
+        # It ends with 0 only when every quantity was read or is marked as not read.
+        run: |
+          python scripts/ocr_returns_trial.py --out "$RUNNER_TEMP/returns" --score 2>&1 | tee returns-trial.txt
+          grep -E '^exact rows: [0-9]+/32' returns-trial.txt
+      - name: Keep what was printed
+        if: always()
+        run: |
+          { echo '```'; cat ocr-check.txt returns-trial.txt || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

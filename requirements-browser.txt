@@ -1,4 +1,6 @@
 # Optional governed browser runtime. Install only into an isolated local venv.
 # Uses an already installed Google Chrome; no browser download is required.
+# Recording a run as a video needs Playwright's own ffmpeg, which is not installed here:
+# see "Record one run as a video" in docs/PLAYWRIGHT_OPERATOR.md.
 playwright==1.65.2
 psutil==7.2.2

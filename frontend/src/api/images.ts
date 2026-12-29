@@ -1,27 +1,34 @@
 import { apiFetchOnce } from './client';
 
 export type ImageArtifact = { id: string; bytes: number; width: number; height: number };
-export type ImageState = 'awaiting_approval' | 'queued' | 'generating' | 'ready' | 'failed' | 'rejected' | 'deferred' | 'refused' | 'uncertain';
-export type ImageTask = { task_id: number; state: ImageState; artifact: ImageArtifact | null; resume_available?: boolean; enhance_available?: boolean };
+export type ImageState = 'awaiting_approval' | 'queued' | 'generating' | 'ready' | 'failed' | 'rejected' | 'deferred' | 'refused' | 'uncertain' | 'cancelling' | 'cancelled';
+export type ImageTask = { task_id: number; state: ImageState; artifact: ImageArtifact | null; resume_available?: boolean; enhance_available?: boolean; note?: string };
 export type CloudImageSize = '1024x1024' | '1536x1024' | '1024x1536';
 export type CloudImageQuality = 'low' | 'medium' | 'high';
 export type CloudImageProviderId = 'openai' | 'openai-codex' | 'fal' | 'openrouter' | 'krea' | 'xai' | 'deepinfra';
 export type KreaStyleReference = string | {url: string; strength: number};
 export type CloudImageOptions = {size: CloudImageSize; quality: CloudImageQuality; backend?: never; model?: never; references?: never}
   | {size: CloudImageSize; backend: CloudImageProviderId; model: string; quality?: CloudImageQuality | 'auto'; references?: string[];
-    aspect_ratio_exact?: string; resolution?: string; background?: string; output_compression?: number; seed?: number; n?: number;
+    aspect_ratio_exact?: string; resolution?: string; background?: string; output_compression?: number; seed?: number; steps?: number; n?: number;
     creativity?: 'raw' | 'low' | 'medium' | 'high'; image_style_references?: KreaStyleReference[]};
+/** What one setting takes: its choices, or a number between two bounds. */
+export type ImageControl = (string | number)[] | {min: number; max: number; step?: number};
+export type ImageControls = Record<string, ImageControl>;
+/** The settings of one model for a new picture and, when it can change one, for an edit. */
+export type ModelControls = {create: ImageControls; edit?: ImageControls};
 export type CloudImageCapability = {configured:boolean; provider:'openai'; model:'gpt-image-1.5'};
 export type CloudImageModelCapability = {edit: boolean; max_reference_images: number;
   reference_kind: 'artifact_id' | 'fal_media_url' | 'style_url'; style_guided?: boolean; max_style_references?: number};
 export type CloudImageProvider = {id: CloudImageProviderId; enabled: boolean; configured: boolean; default_model: string;
-  models: string[]; model_capabilities: Record<string, CloudImageModelCapability>; catalog_refresh_available?: boolean};
-export type ImageBackend = { id: string; models: string[]; protocol?: 'comfyui' | 'openai_images'; edit?: boolean; max_references?: number; upscale?: number[] };
+  models: string[]; model_capabilities: Record<string, CloudImageModelCapability>; catalog_refresh_available?: boolean;
+  controls?: Record<string, ModelControls>};
+export type ImageBackend = { id: string; models: string[]; protocol?: 'comfyui' | 'openai_images'; edit?: boolean; max_references?: number; upscale?: number[]; controls?: ModelControls };
 export type ImageCapability = { cloud?: CloudImageCapability; cloudProviders?: CloudImageProvider[]; configured: boolean; backend?: string; edit: boolean; backends?: ImageBackend[]; max_references?: number; upscale?: number[] };
 /** An edit of an artifact this hub already produced: its opaque id, plus how much of
  *  it to keep. There is deliberately no field here for a path, a URL or a filename. */
 export type ImageRegion = { x: number; y: number; width: number; height: number; sha256: string };
-export type ImageEdit = { reference?: string; references?: string[]; strength?: number; backend?: string; model?: string; upscale?: number; region?: ImageRegion };
+export type ImageEdit = { reference?: string; references?: string[]; strength?: number; backend?: string; model?: string; upscale?: number; region?: ImageRegion;
+  width?: number; height?: number; steps?: number; seed?: number };
 const modelValid = (value: unknown): value is string => typeof value === 'string'
   && /^[A-Za-z0-9][A-Za-z0-9_./:-]{0,172}$/.test(value) && value.trim() === value;
 const deepInfraModelValid = (value: unknown): value is string => typeof value === 'string' && value.length >= 3
@@ -135,17 +142,56 @@ export function cloudOptionsValid(value: any): value is CloudImageOptions {
       && (value.seed === undefined || (cap.seed && safeSeed(value.seed)))
       && (value.n === undefined || value.n === 1);
   }
-  if (Object.keys(value).some(key => !['size', 'quality', 'backend', 'model', 'references'].includes(key))) return false;
+  if (Object.keys(value).some(key => !['size', 'quality', 'backend', 'model', 'references',
+    ...(value.backend === 'fal' ? ['seed', 'steps'] : [])].includes(key))) return false;
   if (value.backend !== 'fal') {
     if (value.backend === 'openai' && value.model === 'gpt-image-1.5') {
       return Object.prototype.hasOwnProperty.call(value, 'quality')
         && cloudQualities.includes(value.quality) && value.references === undefined;
     }
     if (!image2Models.includes(value.model)) return false;
-  } else if (!value.model.startsWith('fal-ai/')) return false;
+  } else if ((value.seed !== undefined && !safeSeed(value.seed))
+    || (value.steps !== undefined && !positiveInt(value.steps, 40))) return false;
   if (value.quality !== undefined) return false;
   if (value.references === undefined) return true;
   return referenceList(value.references, 16, value.backend === 'fal' ? falMediaUrl : artifactId);
+}
+function readControls(raw: any): ImageControls | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const found: ImageControls = {};
+  for (const [name, value] of Object.entries<any>(raw)) {
+    if (!/^[a-z_]{1,40}$/.test(name)) continue;
+    if (Array.isArray(value)) {
+      if (value.length && value.length <= 64 && value.every(item => typeof item === 'number'
+        || (typeof item === 'string' && item.length <= 40))) found[name] = value;
+    } else if (typeof value?.min === 'number' && typeof value.max === 'number' && value.min <= value.max) {
+      found[name] = {min:value.min, max:Math.min(value.max, Number.MAX_SAFE_INTEGER),
+        ...(positiveInt(value.step) ? {step:value.step} : {})};
+    }
+  }
+  return found;
+}
+function readModelControls(raw: any): ModelControls | undefined {
+  const create = readControls(raw?.create), edit = readControls(raw?.edit);
+  return create ? {create, ...(edit ? {edit} : {})} : undefined;
+}
+/** The settings among *typed* that these controls take, or null when one of them is out of bounds. */
+export function chosenControls(controls: ImageControls, typed: Record<string, string>): Record<string, string | number> | null {
+  const chosen: Record<string, string | number> = {};
+  for (const [name, control] of Object.entries(controls)) {
+    const text = (typed[name] ?? '').trim();
+    if (!text) continue;
+    if (Array.isArray(control)) {
+      const value = control.find(item => String(item) === text);
+      if (value !== undefined) chosen[name] = value;      // a choice of the model before is no choice here
+      continue;
+    }
+    const value = Number(text);
+    if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < control.min || value > control.max
+      || (control.step && value % control.step)) return null;
+    chosen[name] = value;
+  }
+  return chosen;
 }
 function readCloudProviders(raw: any): CloudImageProvider[] | undefined {
   if (raw?.local !== false || raw.approval_required !== true || !raw.providers
@@ -178,7 +224,9 @@ function readCloudProviders(raw: any): CloudImageProvider[] | undefined {
         : {edit: false, max_reference_images: 0, reference_kind: kind};
     }
     result.push({id, enabled: row.enabled, configured: row.configured, default_model: row.default_model,
-      models: row.models, model_capabilities: caps,
+      models: row.models, model_capabilities: caps, ...(row.controls && typeof row.controls === 'object' ? {controls:
+        Object.fromEntries(row.models.flatMap((model:string) => {
+          const read = readModelControls(row.controls[model] ?? row.controls['*']); return read ? [[model, read]] : []; }))} : {}),
       ...(id === 'deepinfra' ? {catalog_refresh_available:row.catalog_refresh_available} : {})});
   }
   return result.length ? result : undefined;
@@ -202,6 +250,9 @@ export const editValid = (value: any): value is ImageEdit => {
   if (refs.length ? !positiveInt(value.strength, 100) : value.strength !== undefined) return false;
   if (value.backend !== undefined && !/^[a-z][a-z0-9_-]{0,31}$/.test(value.backend)) return false;
   if (value.model !== undefined && !modelValid(value.model)) return false;
+  if (refs.length && (value.width !== undefined || value.height !== undefined)) return false;
+  if ([value.width, value.height].some(side => side !== undefined && (!positiveInt(side, 1024) || side % 64))) return false;
+  if ((value.steps !== undefined && !positiveInt(value.steps, 40)) || (value.seed !== undefined && !safeSeed(value.seed))) return false;
   if (value.region !== undefined) {
     const region = value.region;
     if (!region || typeof region !== 'object' || value.reference === undefined || value.references !== undefined
@@ -212,7 +263,7 @@ export const editValid = (value: any): value is ImageEdit => {
   }
   return value.upscale === undefined || value.upscale === 2;
 };
-const states: ImageState[] = ['awaiting_approval', 'queued', 'generating', 'ready', 'failed', 'rejected', 'deferred', 'refused', 'uncertain'];
+const states: ImageState[] = ['awaiting_approval', 'queued', 'generating', 'ready', 'failed', 'rejected', 'deferred', 'refused', 'uncertain', 'cancelling', 'cancelled'];
 
 async function boundedBody(response: Response, limit: number, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
   signal.throwIfAborted();
@@ -291,7 +342,8 @@ export async function imageStatus(signal?: AbortSignal): Promise<ImageCapability
       .map((b: any) => ({id:b.id, models:b.models,
         ...(b.protocol ? {protocol:b.protocol, edit:b.edit === true,
           max_references:Number.isInteger(b.max_references) && b.max_references >= 0 && b.max_references <= 4 ? b.max_references : 0,
-          upscale:Array.isArray(b.upscale) && b.upscale.includes(2) ? [2] : []} : {})})) : undefined;
+          upscale:Array.isArray(b.upscale) && b.upscale.includes(2) ? [2] : []} : {}),
+        ...(readModelControls(b.controls) ? {controls:readModelControls(b.controls)} : {})})) : undefined;
     const backend = typeof status.backend === 'string' && backends?.some(b => b.id === status.backend) ? status.backend : undefined;
     return { ...(cloud ? {cloud} : {}), ...(cloudProviders ? {cloudProviders} : {}), configured: status.configured, edit: status.edit === true,
       ...(backend ? {backend} : {}), ...(backends ? {backends, max_references: status.max_references, upscale: status.upscale} : {}) };
@@ -300,7 +352,7 @@ export async function imageStatus(signal?: AbortSignal): Promise<ImageCapability
 export async function proposeImage(prompt: string, edit?: ImageEdit | null, signal?: AbortSignal): Promise<number> {
   if (!prompt.trim() || prompt.length > 4000) fail('refused');
   if (edit && !editValid(edit)) fail('refused');
-  return proposeBody({kind:'image', prompt, cloud:false, ...(edit ? Object.fromEntries(Object.entries(edit).filter(([key,value])=>['reference','references','strength','backend','model','upscale','region'].includes(key) && value !== undefined)) : {})}, signal);
+  return proposeBody({kind:'image', prompt, cloud:false, ...(edit ? Object.fromEntries(Object.entries(edit).filter(([key,value])=>['reference','references','strength','backend','model','upscale','region','width','height','steps','seed'].includes(key) && value !== undefined)) : {})}, signal);
 }
 export async function proposeCloudImage(prompt:string, options:CloudImageOptions, signal?:AbortSignal):Promise<number> {
   if (!prompt.trim() || prompt.length > 4000 || !cloudOptionsValid(options)) fail('refused');
@@ -339,17 +391,61 @@ export async function imageTask(taskId: number, signal?: AbortSignal): Promise<I
   if (!positiveInt(taskId)) fail();
   return timed(signal, async signal => {
     const response = await apiFetchOnce('/api/media/generation-tasks/' + taskId, { admin: true, signal }); readStatus(response);
-    const value = await json(response, signal);
-    if (value?.task_id !== taskId || !states.includes(value?.state)) fail();
-    if (value.state === 'ready') {
-      if (!artifactValid(value.artifact)) fail();
-      const { id, bytes, width, height } = value.artifact;
-      return { task_id: taskId, state: 'ready', artifact: { id, bytes, width, height }, enhance_available: value.enhance_available === true };
-    }
-    if (value.artifact !== null) fail();
-    return { task_id: taskId, state: value.state, artifact: null,
-      ...(value.resume_available === true ? {resume_available:true} : {}), enhance_available: false };
+    return readTask(await json(response, signal), taskId);
   });
+}
+/** The hub refused, and *message* is its own sentence about why. */
+export class ImageNotDone extends Error {}
+async function press(taskId: number, what: 'cancel' | 'again', signal?: AbortSignal): Promise<any> {
+  if (!positiveInt(taskId)) fail('refused');
+  return timed(signal, async signal => {
+    const path = what === 'cancel' ? `/api/media/generation-tasks/${taskId}/cancel` : `/api/media/generation-tasks/${taskId}/again`;
+    const response = await apiFetchOnce(path, { method: 'POST', admin: true, signal, body: {} });
+    if (response.status === 401 || response.status === 403) fail('auth');
+    const value = await json(response, signal);
+    if ([404, 409, 422, 503].includes(response.status) && typeof value?.error === 'string') throw new ImageNotDone(value.error.slice(0, 500));
+    if (!response.ok) fail('uncertain');
+    return value;
+  });
+}
+/** Stop one picture. The answer is its state afterwards. */
+export async function cancelImage(taskId: number, signal?: AbortSignal): Promise<ImageTask> {
+  return readTask(await press(taskId, 'cancel', signal), taskId);
+}
+/** Ask once more with the words and settings of *taskId*: a new request, with an approval of its own. */
+export async function proposeImageAgain(taskId: number, signal?: AbortSignal): Promise<number> {
+  const value = await press(taskId, 'again', signal);
+  if (value?.reason !== 'approval_required' || !positiveInt(value.task_id)) fail('uncertain');
+  return value.task_id;
+}
+export type ImageSource = { id?: string; url?: string; sha256?: string };
+export type ImageOrigin = { recorded: boolean; note: string; task_id?: number; where?: string; provider?: string; model?: string;
+  prompt?: string; options: Record<string, unknown>; sources: ImageSource[]; asked_by?: string; asked_at?: string;
+  approved_by?: string; approved_at?: string; made_at?: string; artifact_id?: string; sha256?: string };
+/** Where a picture comes from, by its task or by its own id. */
+export async function imageOrigin(which: { task: number } | { artifact: string }, signal?: AbortSignal): Promise<ImageOrigin> {
+  if ('task' in which ? !positiveInt(which.task) : !artifactId(which.artifact)) fail('refused');
+  return timed(signal, async signal => {
+    const response = await apiFetchOnce('task' in which ? `/api/media/generation-tasks/${which.task}/provenance`
+      : `/api/media/generated/${which.artifact}/provenance`, { admin: true, signal }); readStatus(response);
+    const value = await json(response, signal);
+    if (typeof value?.recorded !== 'boolean' || typeof value.note !== 'string' || !Array.isArray(value.sources)
+      || !value.options || typeof value.options !== 'object') fail();
+    return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== null)) as ImageOrigin;
+  });
+}
+function readTask(value: any, taskId: number): ImageTask {
+  if (value?.task_id !== taskId || !states.includes(value?.state)) fail();
+  // What became of the chat model, and why a picture was not started: the hub's own sentence.
+  const note = typeof value.note === 'string' && value.note ? { note: value.note.slice(0, 1000) } : {};
+  if (value.state === 'ready') {
+    if (!artifactValid(value.artifact)) fail();
+    const { id, bytes, width, height } = value.artifact;
+    return { task_id: taskId, state: 'ready', artifact: { id, bytes, width, height }, enhance_available: value.enhance_available === true, ...note };
+  }
+  if (value.artifact !== null) fail();
+  return { task_id: taskId, state: value.state, artifact: null,
+    ...(value.resume_available === true ? {resume_available:true} : {}), enhance_available: false, ...note };
 }
 export async function imageBlob(artifact: ImageArtifact, signal?: AbortSignal): Promise<Blob> {
   if (!artifactValid(artifact)) fail();

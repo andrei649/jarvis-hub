@@ -31,6 +31,8 @@ export interface ModePageProps {
   /** useLiveModes().live: which V2 keys carry real data now. */
   live: Readonly<Record<string, boolean>>;
   onDemo: () => void;
+  /** What the hub said about a source that is not live, shown in the empty state. */
+  emptyReason?: string;
   /** The mode's live keys (App's MODE_LIVE_KEYS[mode]); none for a mode that is always drawn. */
   liveKeys?: readonly string[] | null;
   /** The hub's own reading now (frame/types.ts hubReading(hub).state): a live mode is not called
@@ -53,11 +55,11 @@ export function modePageState(liveKeys: readonly string[] | null | undefined, li
   return { empty: true, source: { state: 'unknown', value: null, checkedAt: null, lastGoodAt: null } };
 }
 
-export function ModePage({ mode, page, lang, attention, navigate, onFind, demo, live, onDemo, liveKeys, hubState, children }: ModePageProps) {
+export function ModePage({ mode, page, lang, attention, navigate, onFind, demo, live, onDemo, emptyReason, liveKeys, hubState, children }: ModePageProps) {
   const { empty, source } = modePageState(liveKeys, live, demo, hubState);
   return (
     <AreaPage page={page} lang={lang} attention={attention} navigate={navigate} onFind={onFind}
-      source={source} empty={empty} onDemo={onDemo}>
+      source={source} empty={empty} emptyReason={emptyReason} onDemo={onDemo}>
       <div className="n-areapage__mode" data-mode={mode}><Suspense fallback={<RouteFallback />}>{children}</Suspense></div>
     </AreaPage>
   );

@@ -92,7 +92,7 @@ async def _noop_async(*a, **k):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("attr", ["_settings_watcher_task", "_autonomy_task", "_learning_task"])
+@pytest.mark.parametrize("attr", ["_settings_watcher_task", "_autonomy_task", "_board_watch_task", "_learning_task"])
 async def test_stop_channels_stops_every_background_loop(attr):
     """The autonomy worker and learning loop were never cancelled at all — they
     kept ticking against a hub that had closed its backends."""

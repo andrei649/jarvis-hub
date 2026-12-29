@@ -4,7 +4,9 @@ Covers the browser-facing voice loop's server side:
 - `POST /tts` — synthesize a whole reply to MP3 (edge-tts).
 - `POST /tts/stream` — H5.16 sentence-level streaming (opt-in `voice.sentence_streaming`,
   default off → 409); frames one sentence's audio at a time so playback starts after #1.
-- `POST /api/voice/stt` — transcribe a raw browser MediaRecorder blob via local Whisper.
+- `POST /api/voice/stt` — transcribe a raw browser MediaRecorder blob via local Whisper; `?detail=1` adds who said
+  what and when (H529).
+- `GET /api/voice/config` — H532: the stop phrases, tones, talk key and thresholds that every voice client uses.
 - `GET /api/voice/capabilities` — honest report of what the host's voice engines can do.
 - `GET /api/voice/listening` + `/stream` — H222: whether a mic path is open, read-only.
 - `GET|POST /api/admin/voice/commands` — H613: the TTS/STT command providers (admin-only;
@@ -16,18 +18,20 @@ so they move here with the domain. No orchestrator dependency.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from agents.core.app_state import get_orch
+from agents.core.env_config import env_str
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import nocache_json, read_bounded_body
 
@@ -41,7 +45,8 @@ router = APIRouter(tags=["voice"])
 class TTSRequest(BaseModel):
     text: str = Field(..., max_length=4096)
     lang: str = "ro"
-    # "xtts" (cloned), "elevenlabs", "piper:<model>", "command", or an edge voice; None = default chain
+    # "auto", "xtts" (cloned), "elevenlabs", "piper:<model>", "openai:<voice>", "command", or an edge voice;
+    # None = the voice in Settings
     voice: Optional[str] = None
 
 
@@ -50,7 +55,9 @@ NOTHING_TO_SAY = "nothing_to_say"
 #: What ``/tts`` answers when no server-side TTS path exists at all.
 NO_TTS = ("no TTS engine: edge-tts not installed. Run: pip install edge-tts — or, for Piper, pip install "
           "piper-tts and put a voice's <name>.onnx with its <name>.onnx.json in <data>/voice/piper (or the "
-          "directory voice.piper_model_dir names). With voice.local_only on, only Piper, Kokoro or XTTS speak.")
+          "directory voice.piper_model_dir names); or, for Kokoro (English), pip install kokoro-onnx and put "
+          "kokoro-v1.0.onnx with voices-v1.0.bin in <data>/voice/kokoro. With voice.local_only on, only Piper, Kokoro, "
+          "XTTS or a speech server on this computer speak.")
 _MEDIA_TYPES = {".wav": "audio/wav", ".ogg": "audio/ogg", ".flac": "audio/flac", ".mp3": "audio/mpeg"}
 
 
@@ -66,11 +73,11 @@ async def tts_endpoint(req: TTSRequest):
         # Warm the optional voice stack off the event loop first (see
         # `_voice_engines`). After it, this import is a sys.modules hit.
         await _voice_engines()
-        from core.voice.tts import TTSEngine, local_voice_kind, tts_available
+        from core.voice.tts import TTSEngine, local_voice_kind, take_clip, tts_available
         if not await asyncio.to_thread(tts_available):
             return JSONResponse({"error": NO_TTS}, status_code=503)
         from agents.core.settings_db import get_value
-        engine = TTSEngine(default_voice=get_value("voice", "tts_voice", "en-GB-RyanNeural"))
+        engine = TTSEngine(default_voice=get_value("voice", "tts_voice", "auto"))
         # H526: a reply with nothing worth saying (all code, emoji or reasoning) is an
         # answer — 204 with the reason — not a synthesis failure for the client to retry.
         if not engine.speech_for(req.text, voice=req.voice, lang=req.lang):
@@ -90,9 +97,19 @@ async def tts_endpoint(req: TTSRequest):
                 ready = await asyncio.to_thread(command_ready, "tts", provider_id=provider_id)
                 if not ready.ok:
                     return JSONResponse({"error": "named TTS provider unavailable"}, status_code=503)
+            if engine.last_consent_status.get("allowed") is False:
+                # H525: the voice needs a consent it does not have, and no stock voice could speak instead.
+                return JSONResponse({"error": engine.last_consent_status["message"], "reason": "voice_consent_required"},
+                                    status_code=503)
+            if engine.last_refusal:
+                # No engine here speaks the reply's language: a setup answer, not a crash.
+                return JSONResponse({"error": engine.last_refusal, "reason": "language_not_supported"},
+                                    status_code=503)
             return JSONResponse({"error": "TTS synthesis failed"}, status_code=500)
-        return FileResponse(
-            audio_path,
+        # Read whole and deleted before the answer starts, so a client that leaves
+        # mid-download cannot leave the clip behind.
+        return Response(
+            await take_clip(audio_path),
             media_type=_media_type(audio_path),
             headers={"Cache-Control": "no-cache"},
         )
@@ -128,7 +145,7 @@ async def tts_stream_endpoint(req: TTSRequest):
     import json as _json
 
     await _voice_engines()  # heavy import off the loop; see `_voice_engines`
-    from core.voice.tts import TTSEngine, tts_available
+    from core.voice.tts import TTSEngine, take_clip, tts_available
 
     if not _tts_stream_enabled():
         return JSONResponse(
@@ -139,7 +156,7 @@ async def tts_stream_endpoint(req: TTSRequest):
     if not await asyncio.to_thread(tts_available):
         return JSONResponse({"error": NO_TTS}, status_code=503)
     from agents.core.settings_db import get_value
-    engine = TTSEngine(default_voice=get_value("voice", "tts_voice", "en-GB-RyanNeural"))
+    engine = TTSEngine(default_voice=get_value("voice", "tts_voice", "auto"))
 
     async def _gen():
         try:
@@ -149,16 +166,21 @@ async def tts_stream_endpoint(req: TTSRequest):
                 audio = b""
                 if path:
                     try:
-                        # Offload the per-chunk disk read so reading one sentence's
-                        # audio doesn't block the event loop mid-stream (audit A4).
-                        audio = await asyncio.to_thread(Path(path).read_bytes)
+                        # Read off the event loop (audit A4) and deleted before the
+                        # frame is sent: a client can leave at any frame.
+                        audio = await take_clip(path)
                     except Exception:
                         logger.warning("tts/stream: cannot read chunk %s", path)
                         audio = b""
-                header = _json.dumps({
+                head = {
                     "idx": idx, "text": sentence, "lang": req.lang,
                     "bytes": len(audio), "done": False,
-                })
+                }
+                refused = engine.last_refusal or (
+                    engine.last_consent_status["message"] if engine.last_consent_status.get("allowed") is False else None)
+                if not audio and refused:
+                    head["error"] = refused
+                header = _json.dumps(head)
                 yield header.encode("utf-8") + b"\n" + audio
         except Exception:
             logger.exception("tts/stream error")
@@ -216,13 +238,31 @@ def _stt_engine():
     return _STT_ENGINE
 
 
+def whisper_load_error() -> Optional[str]:
+    """Why Whisper did not load, or None (it did, or nobody has spoken yet). The engine of these routes
+    answers for itself; before it is built, the last attempt of another one (the hub's own microphone,
+    `VoicePipeline`) or a package that does not import answers."""
+    if _STT_ENGINE is None:
+        from agents.core.voice import local_providers
+
+        return local_providers.whisper_load_error()
+    error = getattr(_STT_ENGINE, "load_error", None)
+    return error if isinstance(error, str) else None
+
+
 @router.post("/api/voice/stt", dependencies=[Depends(user_guard)])
-async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
+async def stt_endpoint(request: Request, lang: Optional[str] = Query(None),
+                       detail: bool = Query(False, description="Also the time of each word and part, and the speaker")):
     """Transcribe a raw audio body (browser MediaRecorder blob) via local Whisper.
 
     Raw body (not multipart) keeps this dependency-free — no python-multipart needed.
     Language falls back to the /admin `voice.stt_language` setting when the caller
-    doesn't pass ?lang=.
+    doesn't pass ?lang=. ``"stop": true`` says that a stop phrase was all that was said (H532): the
+    client ends the conversation and sends no message.
+
+    ``?detail=1`` adds ``engine``, ``duration``, ``words``, ``segments`` (each with its ``speaker``),
+    ``speakers`` and ``problems``. A field is null when the engine does not give it: Whisper tells no
+    speakers apart. They hold the words as heard, before the dictation cleanup.
     """
     import tempfile
 
@@ -232,11 +272,11 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
     from agents.core.voice import local_providers
     # H613: the approved STT command transcribes when Whisper is absent — as
     # voice.stt_engine allows (whisper: only Whisper; command: only the command).
-    if not await asyncio.to_thread(local_providers.stt_available, bool(HAS_WHISPER)):
-        return JSONResponse(
-            {"error": "faster-whisper not installed. Run: pip install faster-whisper", "stt": False},
-            status_code=503,
-        )
+    # A model that did not load is retried only by a restart; a failure of the hub's own microphone is
+    # not this engine's, so this one still tries.
+    failed = whisper_load_error() if _STT_ENGINE is not None or not HAS_WHISPER else None
+    if not await asyncio.to_thread(local_providers.stt_available, bool(HAS_WHISPER) and not failed):
+        return _no_stt(failed)
     from agents.core.settings_db import get_value
     lang = lang or get_value("voice", "stt_language", "ro")
     tmp = None
@@ -247,31 +287,78 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
         # Off the loop: the first call here loads Whisper onto the GPU.
         engine = await asyncio.to_thread(_stt_engine)
         if await asyncio.to_thread(engine._use_command):
-            # The command path copies the bytes into its own private run directory.
-            text = await engine.transcribe_async(data, language=lang)
+            # The command path copies the bytes into its own private run directory; the server is posted them.
+            text, more = await _heard(engine, data, lang, detail)
+            if local_providers.stt_mode() == "server" and text.startswith("[STT error: "):
+                # The owner chose this server and can start it: say so instead of "nothing was said".
+                why = text.removeprefix("[STT error: ").removesuffix("]")
+                return nocache_json({"error": f"Not transcribed: {why}."}, status_code=502)
         else:
             with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as f:
                 f.write(data)
                 tmp = f.name
-            text = await engine.transcribe_async(tmp, language=lang)
+            text, more = await _heard(engine, tmp, lang, detail)
+            # The first recording is what loads the model (and what opens the CUDA libraries).
+            failed = getattr(engine, "load_error", None)
+            if isinstance(failed, str) and text != "[silence]" and local_providers.is_stt_sentinel(text):
+                return _no_stt(failed)
         # 0.24 — opt-in dictation cleanup: strip fillers/stutters + apply spoken
         # punctuation. Sentinel transcripts ([silence], [STT unavailable]) pass
         # through untouched, and the removal counts stay inspectable.
         if get_value("voice", "dictation_cleanup", False) and text and not local_providers.is_stt_sentinel(text):
             from core.voice.dictation import clean_dictation
             cleaned = clean_dictation(text, lang=lang)
-            return nocache_json({"text": cleaned["text"], "lang": lang,
-                                 "dictation": {"cleaned": True, "removed": cleaned["removed"]}})
-        return nocache_json({"text": text, "lang": lang})
+            return nocache_json({"text": cleaned["text"], "lang": lang, **_stop_flag(text, cleaned["text"]),
+                                 "dictation": {"cleaned": True, "removed": cleaned["removed"]}, **more})
+        return nocache_json({"text": text, "lang": lang, **_stop_flag(text), **more})
     except Exception:
         logger.exception("STT error")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
     finally:
         if tmp:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp)
-            except Exception:
-                pass
+
+
+async def _heard(engine, audio, lang: str, detail: bool) -> tuple[str, dict]:
+    """The words, and with *detail* the fields that say when and by whom."""
+    if not detail:
+        return await engine.transcribe_async(audio, language=lang), {}
+    heard = await engine.hear(audio, lang, words=True, speakers=True)
+    return heard.text, heard.details()
+
+
+def _stop_flag(*heard: str) -> dict:
+    """``{"stop": True}`` when one form of what was heard is a stop phrase and nothing else."""
+    from agents.core.voice.client_config import is_stop_phrase
+
+    return {"stop": True} if any(is_stop_phrase(text) for text in heard) else {}
+
+
+@router.get("/api/voice/config", dependencies=[Depends(user_guard)])
+async def voice_client_config():
+    """H532 — how a voice client behaves: the phrases that end a conversation, whether tones are played, the
+    talk key and the thresholds, from the owner's ``voice`` settings, checked and in one spelling."""
+    from agents.core.voice import client_config
+
+    return nocache_json(await asyncio.to_thread(client_config.read))
+
+
+#: ``voice.stt_engine`` is ``server`` and there is none to ask (H529).
+NO_SERVER = ("The speech engine is set to your own transcription server, and none can be used. Set voice.stt_server_url. "
+             "With voice.local_only or strict local mode it has to run on this computer.")
+
+
+def _no_stt(failed: Optional[str]) -> JSONResponse:
+    """503: nothing here can transcribe, because the model did not load or nothing is installed."""
+    from agents.core.voice import local_providers
+
+    if local_providers.stt_mode() == "server":
+        return JSONResponse({"stt": False, "error": NO_SERVER, "stt_error": NO_SERVER}, status_code=503)
+    body: dict = {"error": failed or "faster-whisper not installed. Run: pip install faster-whisper", "stt": False}
+    if failed:
+        body["stt_error"] = failed
+    return JSONResponse(body, status_code=503)
 
 
 # Which server-side voice engines this process has. Derived purely from module
@@ -337,14 +424,16 @@ async def voice_capabilities():
     HUD knows about; this reports only the server-side engines.)
     """
     engines = await _voice_engines()
-    has_whisper = engines["has_whisper"]
+    stt_error = whisper_load_error()
+    has_whisper = engines["has_whisper"] and not stt_error
     has_edge = engines["has_edge"]
-    has_kokoro = engines["has_kokoro"]
+    kokoro = await asyncio.to_thread(_kokoro_status, engines["has_kokoro"])        # its files, read per request
+    has_kokoro = kokoro["available"]
     consent_fn = engines["consent_fn"]
     last_consent_fn = engines.get("last_consent_fn")
     xtts = bool(os.getenv("XTTS_SERVER_URL"))
-    eleven = bool(os.getenv("ELEVENLABS_API_KEY"))
-    fish = bool(os.getenv("FISH_AUDIO_API_KEY"))
+    eleven = bool(env_str("ELEVENLABS_API_KEY"))
+    fish = bool(env_str("FISH_AUDIO_API_KEY"))
     local = await asyncio.to_thread(_local_providers_state, bool(has_whisper))     # H613: read per request
     piper, command = local["piper"], local["command"]
     tts_command = command['tts']['ready']
@@ -352,33 +441,48 @@ async def voice_capabilities():
     named_tts = [row['selector'] for row in local['named']['tts'] if row['ready']]
     stt_selector = local['selected_stt_provider'] or 'command'
     local_only = local["local_only"]
-    # voice.local_only: only Piper, Kokoro or XTTS speak (never edge, ElevenLabs, Fish or the
-    # TTS command, whose locality the hub cannot check).
-    tts = (bool(xtts or has_kokoro or piper["available"]) if local_only
-           else bool(has_edge or has_kokoro or xtts or eleven or fish or piper["available"] or tts_command or named_tts))
+    server = local["speech_server"]                     # H524: the voice "openai"
+    # voice.local_only: only Piper, Kokoro, XTTS or a speech server on this computer speak (never edge,
+    # ElevenLabs, Fish or the TTS command, whose locality the hub cannot check).
+    tts = (bool(xtts or has_kokoro or piper["available"] or server["speaks"]) if local_only
+           else bool(server["speaks"] or has_edge or has_kokoro or xtts or eleven or fish or piper["available"] or tts_command or named_tts))
     return nocache_json({
         "stt": local["stt"],                           # as voice.stt_engine allows: Whisper and/or the command
+        # why Whisper is not used although it is installed: its model did not load (known after the first try)
+        "stt_error": (NO_SERVER if not local["stt"] else None) if local["stt_mode"] == "server"
+                     else stt_error if local["stt_mode"] != "command" else None,
         "tts": tts,
         # an on-device TTS path exists (the command is not counted: its locality is not checked)
-        "tts_local": bool(xtts or has_kokoro or piper["available"]),
+        "tts_local": bool(xtts or has_kokoro or piper["available"] or (server["speaks"] and server["here"])),
         "local_only": local_only,
         "persona_voice": (
             consent_fn()
             if consent_fn else
             {"required": True, "granted": False, "allowed": False, "message": "voice consent status unavailable"}
         ),
+        # H525: the voice in Settings, what it is and whether it may be spoken now
+        "configured_voice": local["configured_voice"],
         "last_consent_status": last_consent_fn() if callable(last_consent_fn) else None,
         "providers": {
-            "stt": ("faster-whisper" if has_whisper and local["stt_mode"] != "command"
+            "stt": local["stt_server"] if local["stt_mode"] == "server" else
+                   ("faster-whisper" if has_whisper and local["stt_mode"] != "command"
                     else (stt_selector if stt_command and local["stt_mode"] != "whisper" else None)),
             "xtts": xtts, "elevenlabs": eleven, "fish_audio": fish,
-            "edge_tts": has_edge, "kokoro": has_kokoro,
+            "edge_tts": has_edge, "kokoro": has_kokoro, "speech_server": server,
+            "kokoro_status": {key: kokoro[key] for key in ("available", "reason", "message")},
             "piper": piper, "command": command, "named": local["named"],
             "named_error": local["provider_store_error"],
         },
-        # the voice picker: the Piper models, and the command provider when it is ready
-        "voices": piper["voices"] + (["command"] if tts_command else []) + named_tts,
+        # the voice picker: the first local voice, the Piper models, Kokoro's English voices, the owner's speech
+        # server, and the command provider when it is ready
+        "voices": ["auto"] + (["openai"] if server["set"] else []) + piper["voices"] + kokoro["voices"] + (["command"] if tts_command else []) + named_tts,
     })
+
+
+def _kokoro_status(has_package: bool) -> dict:
+    from agents.core.voice import kokoro_local
+
+    return kokoro_local.status(bool(has_package))
 
 
 def _local_providers_state(has_whisper: bool = False) -> dict:
@@ -403,12 +507,44 @@ def _local_providers_state(has_whisper: bool = False) -> dict:
         named = {side: [] for side in local_providers.SIDES}
         store_error = 'provider_store_unavailable'
     mode = local_providers.stt_mode()
-    stt = (local_providers.stt_available(has_whisper) if selected is None else
+    stt = (local_providers.stt_available(has_whisper) if selected is None or mode == "server" else
            bool((has_whisper and mode != 'command') or (selected_status['ready'] and mode != 'whisper')))
     return {'provider_store_error': store_error, 'named': named, 'selected_stt_provider': selected, 'selected_stt_ready': selected_status['ready'],
             "piper": local_providers.piper_status(),
             "command": {side: local_providers.command_status(side) for side in local_providers.SIDES},
+            "configured_voice": _configured_voice(),
+            "speech_server": _speech_server(),
+            "stt_server": _transcription_server() if mode == "server" else None,
             "local_only": local_providers.local_only(), "stt_mode": mode, "stt": stt}
+
+
+def _transcription_server() -> Optional[str]:
+    """The owner's transcription server (H529) in words. This read is open, so it names no address."""
+    from agents.core.voice import transcribe_server
+
+    found = transcribe_server.server()
+    if found is None:
+        return None
+    return f"your transcription server ({'this computer' if found.here else 'your network'})"
+
+
+def _speech_server() -> dict:
+    """The owner's speech server (H524). This read is open, so it names no address."""
+    from agents.core.voice import local_providers, openai_speech
+
+    found = openai_speech.server()
+    return {"set": openai_speech.available(), "here": bool(found and found.here), "official": bool(found and found.official),
+            "speaks": openai_speech.speaks_for_the_owner(local_providers.local_only())}
+
+
+def _configured_voice() -> dict:
+    """What ``voice.tts_voice`` is and whether it may be spoken now (H525). This read is open: it names
+    no file, program or reference."""
+    from agents.core.voice import voice_consent
+
+    voice, found, answer = voice_consent.configured()
+    return {"voice": voice, "capability": found.capability, "allowed": answer.allowed, "reason": answer.reason or None,
+            "message": answer.message}
 
 
 # ── H613: the TTS / STT command providers (admin-only) ───────────
@@ -426,6 +562,7 @@ class VoiceCommandBody(BaseModel):
     side: str = Field(..., max_length=8)                   # "tts" or "stt"
     argv: Optional[list[str]] = Field(None, max_length=64)
     provider_id: Optional[StrictStr] = None
+    voice_capability: Optional[Literal["stock", "cloning"]] = None    # H525: what the TTS command's voice is
     clear: bool = False                                    # the only way to clear a side
     dry_run: bool = False                                  # validate / preview; never writes
 
@@ -457,7 +594,8 @@ async def voice_commands_write(request: Request):
     try:
         body = VoiceCommandBody.model_validate(json.loads(raw or b"null"))
     except Exception:  # noqa: BLE001 — malformed JSON or a body that is not this shape
-        return nocache_json({"error": "expected {side: tts|stt, argv: [strings], dry_run?} or "
+        return nocache_json({"error": "expected {side: tts|stt, argv: [strings], voice_capability?: "
+                                      "stock|cloning (tts), dry_run?} or "
                                       "{side: tts|stt, clear: true, dry_run?}"}, status_code=422)
     if body.side not in command_settings.KEYS:
         return nocache_json({"error": "side: tts or stt"}, status_code=422)
@@ -476,7 +614,8 @@ async def voice_commands_write(request: Request):
         return nocache_json({"error": "argv: a list of strings, the program first — to clear the command, "
                                       "send {side, clear: true}"}, status_code=422)
     else:
-        status, answer = await command_settings.request(orch, body.side, list(body.argv), dry_run=body.dry_run, **named_kwargs)
+        status, answer = await command_settings.request(orch, body.side, list(body.argv), dry_run=body.dry_run,
+                                                        voice_capability=body.voice_capability, **named_kwargs)
     return nocache_json(answer, status_code=status)
 
 
@@ -489,10 +628,11 @@ LISTENING_KEEPALIVE = 60       # idle ticks between keepalive comments (15 s)
 @router.get("/api/voice/listening", dependencies=[Depends(user_guard)])
 async def voice_listening():
     """Whether the hub or a satellite is listening now: each source's state, the loudest
-    one and ``mic_open``. Nothing here can open or close a mic."""
-    from agents.core.voice import listening
+    one and ``mic_open``. ``cue`` says whether the hub's own sign for it is on this computer's
+    screen, and why not. Nothing here can open or close a mic."""
+    from agents.core.voice import cue, listening
 
-    return nocache_json(listening.snapshot())
+    return nocache_json({**listening.snapshot(), "cue": cue.status()})
 
 
 async def listening_events(read=None, *, sleep=asyncio.sleep, tick: float = LISTENING_TICK,
@@ -535,6 +675,7 @@ class MicArmBody(BaseModel):
     surface: str = Field(..., max_length=16)      # "hud" or "mobile"; the host pipeline arms itself
     client: str = Field(..., max_length=64)
     take_over: bool = False
+    renew: bool = False                           # nobody asked anew: 409 after a stop from another place
 
 
 class MicSurfaceBody(BaseModel):
@@ -558,7 +699,7 @@ def _mic_device(request: Request, kind: str, client: str) -> str:
 
 
 def _mic_refusal(refused) -> JSONResponse:
-    status = {"not_consented": 403, "mic_busy": 409}.get(refused.code, 429)
+    status = {"not_consented": 403, "mic_busy": 409, "mic_stopped": 409}.get(refused.code, 429)
     body = {"error": refused.code, "detail": refused.message}
     if refused.holder:
         body["holder"] = refused.holder
@@ -568,24 +709,26 @@ def _mic_refusal(refused) -> JSONResponse:
 @router.get("/api/voice/mic", dependencies=[Depends(user_guard)])
 async def voice_mic_status():
     """H247 — which surface holds each device's microphone, the paused leases and the
-    kinds the owner allows to arm (``voice.mic_surfaces``)."""
-    from agents.core.voice import mic
+    kinds the owner allows to arm (``voice.mic_surfaces``), and whether the hub's sign for an
+    open microphone is on this computer's screen (``cue``, H222)."""
+    from agents.core.voice import cue, mic
 
-    return nocache_json(mic.ARBITER.status())
+    return nocache_json({**mic.ARBITER.status(), "cue": cue.status()})
 
 
 @router.post("/api/voice/mic/arm", dependencies=[Depends(user_guard)])
 async def voice_mic_arm(body: MicArmBody, request: Request):
     """Arm (or renew) a HUD's or a phone's microphone lease. 403 when the owner has not
     allowed the kind, 409 naming the holder when the device's microphone is held (unless
-    ``take_over``). A browser or phone renews within 45 s, or its lease lapses."""
+    ``take_over``). A browser or phone renews within 75 s, or its lease lapses. With ``renew`` a lease that was
+    stopped from another place is refused (409 ``mic_stopped``)."""
     from agents.core.voice import mic
 
     if body.surface not in ("hud", "mobile"):
         return nocache_json({"error": "only a hud or mobile surface arms here"}, status_code=422)
     try:
         lease = mic.ARBITER.arm(body.surface, body.client, device=_mic_device(request, body.surface, body.client),
-                                take_over=body.take_over)
+                                take_over=body.take_over, renew=body.renew)
     except ValueError as err:
         return nocache_json({"error": str(err)}, status_code=422)
     except mic.MicRefused as refused:
@@ -620,7 +763,119 @@ async def voice_mic_resume(body: MicSurfaceBody):
 
 @router.post("/api/voice/mic/stop", dependencies=[Depends(user_guard)])
 async def voice_mic_stop(body: MicSurfaceBody):
-    """Release a surface's lease."""
+    """End a surface's lease. The hub's own listener closes its microphone at once and keeps it closed until it is
+    started again (``POST /api/voice/wake/listen``) or the hub is; a page or a phone closes its own at its next renewal."""
     from agents.core.voice import mic
 
     return nocache_json({"ok": True, "stopped": mic.ARBITER.stop(body.surface)})
+
+
+# ── H602, H533: the wake word ────────────────────────────────────
+
+def _voice_channel():
+    return (getattr(get_orch(), "channels", None) or {}).get("voice")
+
+
+@router.get("/api/voice/wake", dependencies=[Depends(user_guard)])
+async def voice_wake_status():
+    """Whether a wake word can start a conversation at the hub's computer: ``checks`` with what is missing and what helps,
+    ``words`` with who hears each of ``general.wake_words`` and what to say, ``models`` that can be set up, and whether it
+    listens now. Asks this computer only: no address is contacted and no microphone is opened."""
+    from agents.core.voice import wake_setup
+
+    return nocache_json(await asyncio.to_thread(wake_setup.readiness, _voice_channel()))
+
+
+@router.post("/api/voice/wake/listen", dependencies=[Depends(user_guard)])
+async def voice_wake_listen():
+    """Start the hub's own listener again after a stop. Consent (``voice.mic_surfaces``) and the holder of the microphone
+    are asked again."""
+    from agents.core.voice import mic
+
+    channel = _voice_channel()
+    if channel is None or not channel._running:
+        return nocache_json({"error": "off", "detail": "The voice channel is off. Turn it on in Settings, Channels."}, status_code=409)
+    if "host" not in mic.ARBITER.allowed():
+        return nocache_json({"error": "not_consented", "detail": "You have not allowed this computer to listen: add host to who may "
+                                                                 "open a microphone."}, status_code=403)
+    holder = mic.ARBITER.holder(mic.HOST_DEVICE)
+    if holder and holder["surface"] != channel.SURFACE:
+        return nocache_json({"error": "mic_busy", "detail": f"The microphone is used by {holder['surface']}. Stop it there first.",
+                             "holder": holder}, status_code=409)
+    if mic.ARBITER.lease(channel.SURFACE):            # paused by somebody who has let go of it since
+        mic.ARBITER.resume(channel.SURFACE)
+    channel.listen_again()
+    return nocache_json({"ok": True})
+
+
+def _setup_refusal(refused) -> JSONResponse:
+    status = {"unknown_model": 404, "busy": 409, "network_refused": 403}.get(refused.code, 500)
+    return nocache_json({"error": refused.code, "detail": refused.message}, status_code=status)
+
+
+def _wake_models_changed() -> None:
+    from agents.core.voice import wake_ears, wake_feed
+
+    wake_ears.forget_model()
+    wake_feed.PAGES.forget()
+    channel = _voice_channel()
+    if channel is not None:
+        channel.models_changed()
+
+
+@router.post("/api/voice/wake/models/{model_id}", dependencies=[Depends(admin_guard)])
+async def voice_wake_model_set_up(model_id: str):
+    """Download one of the ``models`` of ``GET /api/voice/wake``, which also says how far it is. Each file must have the
+    size and SHA-256 that this version of Nerva names, or nothing is kept."""
+    from agents.core.voice import wake_setup
+
+    try:
+        state = await asyncio.to_thread(wake_setup.begin, model_id, done=_wake_models_changed)
+    except wake_setup.SetupRefused as refused:
+        return _setup_refusal(refused)
+    return nocache_json({"ok": True, "model": state}, status_code=202)
+
+
+@router.delete("/api/voice/wake/models/{model_id}", dependencies=[Depends(admin_guard)])
+async def voice_wake_model_remove(model_id: str):
+    """Delete a wake word model that was set up."""
+    from agents.core.voice import wake_setup
+
+    try:
+        removed = await asyncio.to_thread(wake_setup.remove, model_id)
+    except wake_setup.SetupRefused as refused:
+        return _setup_refusal(refused)
+    if removed:
+        _wake_models_changed()
+    return nocache_json({"ok": True, "removed": removed})
+
+
+@router.post("/api/voice/wake/feed", dependencies=[Depends(user_guard)])
+async def voice_wake_feed(request: Request, client: str = Query(..., max_length=64)):
+    """Sound of a page that waits for the wake word: up to two seconds of 16-bit samples, one channel, 16 kHz. The page
+    ``client`` must hold its microphone lease. ``heard`` is the wake word once it was said, and ``said`` what came
+    after it, once that is over ("" when nothing did). The sound is not kept."""
+    from agents.core.settings_db import get_value
+    from agents.core.voice import mic, wake_feed
+
+    pcm = await read_bounded_body(request, wake_feed.MAX_BYTES)
+    if pcm is None or len(pcm) % 2:
+        return nocache_json({"error": "send at most two seconds of 16-bit samples"}, status_code=413 if pcm is None else 422)
+    surface = f"hud:{client}"
+    lease = mic.ARBITER.lease(surface)
+    if lease is None or lease["state"] != "armed":
+        return nocache_json({"error": "no_lease", "detail": "This page does not hold a microphone."}, status_code=409)
+    words = [word for word in get_value("general", "wake_words", ["jarvis", "hub"]) or [] if isinstance(word, str)]
+    try:
+        heard, sound = await asyncio.to_thread(wake_feed.PAGES.feed, surface, words, pcm)
+    except OverflowError:
+        return nocache_json({"error": "too_many", "detail": "Too many pages wait for the wake word."}, status_code=429)
+    if sound is None:
+        return nocache_json({"heard": heard})
+
+    async def write_down(wav: bytes) -> str:
+        engine = await asyncio.to_thread(_stt_engine)
+        return await engine.transcribe_async(wav, language=get_value("voice", "stt_language", "ro"))
+
+    said = await wake_feed.question(sound, heard, write_down)
+    return nocache_json({"heard": heard, "said": get_orch().router.addressed_by(heard, said) if said else ""})

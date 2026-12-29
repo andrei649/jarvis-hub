@@ -56,6 +56,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.security.store_seal import SealedConnection, seal_earlier
 
 DEFAULT_DB = data_path("notes.db")
 
@@ -149,7 +150,7 @@ class NotesStore:
 
     # ── lifecycle ─────────────────────────────────────────────────
     def initialize(self) -> "NotesStore":
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, factory=SealedConnection)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
@@ -187,6 +188,7 @@ class NotesStore:
             "ON blocks(doc_id, parent_id, ordering)"
         )
         self._conn.commit()
+        seal_earlier(self._conn, "notes.db")
         return self
 
     def close(self) -> None:

@@ -15,7 +15,7 @@ import threading
 from contextlib import suppress
 from pathlib import Path
 
-from agents.core.paths import install_root
+from agents.core.paths import install_root, lock_beside
 
 
 class ClaimUnavailable(RuntimeError):
@@ -217,7 +217,7 @@ def _acquire_claim(channel: str, token: str, *, root: Path | None = None) -> Pol
     try:
         digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
         base = (install_root() if root is None else Path(root)).expanduser().resolve()
-        directory = base.parent / f".{base.name}-channel-claims"
+        directory = lock_beside(base, "channel-claims")
         path = directory / f"{channel}-{digest}.lock"
         key = str(path)
         with _registry_lock:

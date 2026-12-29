@@ -117,15 +117,15 @@ def test_an_escape_split_across_tokens_never_reaches_the_terminal(tmp_path, monk
 
 
 @pytest.mark.parametrize("event,expected", [
-    ({"event": "tool_start", "tool": "web.search", "call_id": "1"}, "  ⋯ web.search"),
-    ({"event": "tool_end", "tool": "web.search", "status": "ok"}, "  ✓ web.search (ok)"),
-    ({"event": "tool_end", "tool": "fs.write", "status": "denied"}, "  ✗ fs.write (denied)"),
-    ({"event": "tool_heartbeat", "tool": "x"}, None),
-    ({"event": "tool_start", "tool": "\x1b[2Jx‮y"}, "  ⋯ [2Jx y"),
+    ({"event": "tool_started", "tool": "web.search", "call_id": "1", "status": "running"}, "  ⋯ web.search"),
+    ({"event": "tool_result", "tool": "web.search", "status": "ok"}, "  ✓ web.search (ok)"),
+    ({"event": "tool_failed", "tool": "fs.write", "status": "denied"}, "  ✗ fs.write (denied)"),
+    ({"event": "tool_requested", "tool": "x"}, None),
+    ({"event": "tool_started", "tool": "\x1b[2Jx\u202ey"}, "  ⋯ [2Jx y"),
     ("not a dict", None),
 ])
 def test_tool_trail_lines(event, expected):
-    assert R.tool_line(event) == expected
+    assert R.ToolTrail().line(event) == expected
 
 
 # ── a streamed turn in the REPL ───────────────────────────────────────────────
@@ -139,7 +139,7 @@ class StreamHub(FakeHub):
         self.streamed = []
         self.gate = gate
 
-    def stream(self, path, body, *, timeout=None, headers=None):
+    def stream(self, path, body, *, timeout=None, headers=None, stopped=None):
         self.streamed.append((path, dict(body), dict(headers or {})))
         if isinstance(self.events, Exception):
             raise self.events
@@ -154,7 +154,7 @@ _END = {"type": "end", "text": "Hi there", "session_id": "web_s1", "pending_appr
 
 
 def test_a_streamed_turn_draws_tokens_tools_and_the_end(tmp_path, monkeypatch):
-    events = [{"type": "start"}, {"type": "tool", "event": {"event": "tool_start", "tool": "clock"}},
+    events = [{"type": "start"}, {"type": "tool", "event": {"event": "tool_started", "tool": "clock"}},
               {"type": "token", "text": "Hi "}, {"type": "token", "text": "there"}, _END]
     hub = StreamHub(events, {("GET", "/chat/pending"): {"questions": []}})
     repl, hub, out, err = _repl(tmp_path, monkeypatch, hub, agent="athena")
@@ -213,7 +213,7 @@ def test_ctrl_c_stops_a_streamed_turn_by_its_own_turn_id(tmp_path, monkeypatch):
     gate.set()
     worker.join(5)
     (call,) = [c for c in hub.calls if c[1] == "/chat/interrupt"]
-    assert call[2] == {"turn_id": turn_id}
+    assert call[2] == {"turn_id": turn_id, "hold": True}
 
 
 def test_questions_during_a_streamed_turn_are_handed_to_the_keyboard(tmp_path, monkeypatch):

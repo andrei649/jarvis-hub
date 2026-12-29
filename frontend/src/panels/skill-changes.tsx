@@ -14,13 +14,15 @@
 import React, { useState } from 'react';
 import { Row, Tag, actA, arr, mono, note, refusalReason } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { PackageScan, scanBlocks, type Scan } from './package-scan';
+import { inTwo, useRomanian } from '../page-lang';
 
 export const SKILL_CHANGES_PATH = '/api/skills/proposals';
 export const SKILL_CHANGES_SHOWN = 5;
 
 type Proposal = {
   id?: string; skill?: string; origin?: string; card?: string | null; diff?: string;
-  drifted?: boolean; flags?: string[];
+  drifted?: boolean; flags?: string[]; scan?: Scan | null;
 };
 
 /** Who proposed it, in words: the agent's own tool, the background review or /refine. */
@@ -35,8 +37,8 @@ export function originLabel(origin: unknown): string {
 
 /** A change the hub will refuse whatever the decision (a bundled skill, a rename): it
     offers reject only (review-H318c n-7). */
-export function refusedByHub(p: { flags?: string[] }): boolean {
-  return (p.flags || []).some((f) => /bundled skill|renames the skill/.test(String(f)));
+export function refusedByHub(p: { flags?: string[]; scan?: Scan | null }): boolean {
+  return scanBlocks(p.scan) || (p.flags || []).some((f) => /bundled skill|renames the skill/.test(String(f)));
 }
 
 /** What a decision did, from the decide route's answer, for one proposal. */
@@ -81,10 +83,11 @@ export function ChangeDiff({ text }: { text: string }) {
    as the Decision Inbox's own requests are; the changes are still shown with their diffs. */
 export function SkillChangesInbox({ reply, error, onDecided, demo = false }:
   { reply: any; error?: string | null; onDecided?: () => void; demo?: boolean }) {
+  const t = inTwo(useRomanian());
   const [outcome, setOutcome] = useState<Record<string, string>>({});
   if (error) {
     return <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 8 }}>
-      skill changes could not be read · {error}
+      {t('skill changes could not be read', 'modificările abilităților nu au putut fi citite')} · {error}
     </div>;
   }
   const rows: Proposal[] = arr(reply, 'proposals');
@@ -94,37 +97,38 @@ export function SkillChangesInbox({ reply, error, onDecided, demo = false }:
   const decide = (p: Proposal, approved: boolean) => {
     if (demo) return;
     const id = String(p.id || '');
-    setOutcome((o) => ({ ...o, [id]: approved ? 'applying…' : 'rejecting…' }));
+    setOutcome((o) => ({ ...o, [id]: approved ? t('applying…', 'se aplică…') : t('rejecting…', 'se refuză…') }));
     actA(`/api/actions/${encodeURIComponent(String(p.card))}/decide`, { approved },
       (r: any) => { setOutcome((o) => ({ ...o, [id]: decisionOutcome(r, id, approved) })); if (onDecided) onDecided(); },
-      (err: any) => setOutcome((o) => ({ ...o, [id]: 'refused · ' + refusalReason(err) })));
+      (err: any) => setOutcome((o) => ({ ...o, [id]: t('refused', 'refuzat') + ' · ' + refusalReason(err) })));
   };
   return (
     <div style={{ marginTop: 10 }}>
       <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-        SKILL CHANGES · {total} awaiting you
+        {t('SKILL CHANGES', 'MODIFICĂRI ALE ABILITĂȚILOR')} · {total} {t('awaiting you', 'te așteaptă')}
       </div>
       {demo && <p role="note" style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', margin: '4px 0 0' }}>
-        The demo sample is on: these skill changes cannot be decided here. Exit the demo to decide them.
+        {t('The demo sample is on: these skill changes cannot be decided here. Exit the demo to decide them.', 'Rulează exemplul demonstrativ: modificările nu pot fi hotărâte aici. Ieși din demonstrație ca să le hotărăști.')}
       </p>}
       {rows.slice(0, SKILL_CHANGES_SHOWN).map((p, i) => (
         <div key={p.id || i} data-testid="skill-change">
           <Row>
-            <span style={{ ...note, color: 'var(--ink-2)' }}>change to skill '{p.skill}'</span>
+            <span style={{ ...note, color: 'var(--ink-2)' }}>{t('change to skill', 'modificare la abilitatea')} '{p.skill}'</span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
               <Tag>{originLabel(p.origin)}</Tag>
               {(p.flags || []).map((f) => <Tag key={f} c="var(--red)">{f}</Tag>)}
-              {p.drifted && <Tag c="var(--amber)">the skill changed since · approving applies nothing</Tag>}
-              <button className="tool-btn" title={refusedByHub(p) ? 'the hub will refuse this change: reject it'
-                : 'approve skill change'} disabled={demo || !p.card || refusedByHub(p)}
+              {p.drifted && <Tag c="var(--amber)">{t('the skill changed since · approving applies nothing', 'abilitatea s-a schimbat între timp · aprobarea nu aplică nimic')}</Tag>}
+              <button className="tool-btn" title={refusedByHub(p) ? t('the hub will refuse this change: reject it', 'hub-ul va refuza modificarea: refuz-o')
+                : t('approve skill change', 'aprobă modificarea')} disabled={demo || !p.card || refusedByHub(p)}
                 onClick={() => decide(p, true)}>✓</button>
-              <button className="tool-btn" title="reject skill change" disabled={demo || !p.card}
+              <button className="tool-btn" title={t('reject skill change', 'refuză modificarea')} disabled={demo || !p.card}
                 onClick={() => decide(p, false)}>✕</button>
             </span>
           </Row>
           {!p.card && <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
-            no approval card could be queued for it: reload to try again
+            {t('no approval card could be queued for it: reload to try again', 'nu s-a putut pune în coadă o cerere de aprobare: reîncarcă pagina')}
           </div>}
+          <PackageScan scan={p.scan} />
           <ChangeDiff text={String(p.diff || '')} />
           {outcome[String(p.id || '')] && <div role="status" style={{ ...note, fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>
             {outcome[String(p.id || '')]}
@@ -132,7 +136,7 @@ export function SkillChangesInbox({ reply, error, onDecided, demo = false }:
         </div>
       ))}
       {total > SKILL_CHANGES_SHOWN && <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>
-        {total - Math.min(rows.length, SKILL_CHANGES_SHOWN)} more after these are decided
+        {t(`${total - Math.min(rows.length, SKILL_CHANGES_SHOWN)} more after these are decided`, `încă ${total - Math.min(rows.length, SKILL_CHANGES_SHOWN)}, după ce le hotărăști pe acestea`)}
       </div>}
     </div>
   );

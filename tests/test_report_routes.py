@@ -23,13 +23,14 @@ sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
 from agents.core import day_report as dr  # noqa: E402
+from agents.core import owner_clock
 from agents.core.kernel import Decision, Verdict  # noqa: E402
 from agents.core.routers import _component, report  # noqa: E402
 from agents.core.routers._deps import user_guard  # noqa: E402
 from agents.core.security.anchor import IntentLog  # noqa: E402
 
 SECRET = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef"
-NOW = datetime.now().astimezone()
+NOW = owner_clock.at()      # the report counts the owner's day, not the computer's
 
 
 def _task(i, status="done", title="cleaned the downloads folder"):
@@ -43,7 +44,7 @@ def _task(i, status="done", title="cleaned the downloads folder"):
     return SimpleNamespace(
         id=i, agent="ops", kind="fs.clean", title=title, payload={"token": SECRET}, risk_tier=1,
         status=status, autonomy_level="ask", origin="generated", attempts=1,
-        result={"echo": SECRET}, decided_by="owner", decision=None, pushed=0,
+        result={"status": "ok", "echo": SECRET}, decided_by="owner", decision=None, pushed=0,
         created_at=when, updated_at=when,
     )
 

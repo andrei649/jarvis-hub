@@ -25,6 +25,7 @@ export function GalaxySource({ board, busy, ro, attach }: {
   const [excerpt, setExcerpt] = useState('');
   const [status, setStatus] = useState<'loading' | 'ready' | 'changed' | 'unavailable'>('loading');
   const [checking, setChecking] = useState(false);
+  const [turn, setTurn] = useState(0);
 
   useEffect(() => {
     if (!id) return;
@@ -36,7 +37,7 @@ export function GalaxySource({ board, busy, ro, attach }: {
       setStatus('ready');
     }).catch(() => { if (!controller.signal.aborted) setStatus('unavailable'); });
     return () => controller.abort();
-  }, [id]);
+  }, [id, turn]);
 
   if (!id) return null;
   const refs = board?.context_refs ?? [];
@@ -84,6 +85,8 @@ export function GalaxySource({ board, busy, ro, attach }: {
     <strong>{ro ? 'Sursă din Galaxy' : 'Source from Galaxy'}</strong>
     {status === 'loading' && <p role="status">{ro ? 'Deschid nota…' : 'Opening note…'}</p>}
     {status === 'unavailable' && <p role="alert">{ro ? 'Nota nu este disponibilă. Redeschide-o din Galaxy.' : 'The note is unavailable. Reopen it from Galaxy.'}</p>}
+    {status === 'unavailable' && <button type="button" className="n-btn" onClick={() => { setStatus('loading'); setTurn(turn + 1); }}>
+      {ro ? 'Încearcă din nou' : 'Try again'}</button>}
     {status === 'changed' && <p role="alert">{ro ? 'Nota s-a modificat. Verifică noua versiune și selectează din nou pasajul.' : 'The note changed. Review the new version and select the passage again.'}</p>}
     {note && <>
       <strong style={{ overflowWrap: 'anywhere' }}>{note.relPath}</strong>

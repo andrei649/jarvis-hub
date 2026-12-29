@@ -38,6 +38,10 @@ _PHASES = {
     "rolling_back": "rolling back",
     "rolled_back_restarting": "rollback restart requested; final verification unavailable",
 }
+_HELD = {
+    "estop_engaged": "rollback held: the new boot failed its check and the emergency stop is engaged",
+    "kill_switch_engaged": "rollback held: the new boot failed its check and the kill switch stop is engaged",
+}
 _RESULTS = {
     "verified": "verified",
     "failed": "failed",
@@ -47,10 +51,15 @@ _RESULTS = {
     "rollback_failed": "operator attention needed: rollback failed",
 }
 _REFUSALS = {
+    "estop_engaged": "Update request refused: the emergency stop is engaged. Lift it with /resume, then ask again.",
+    "kill_switch_engaged": ("Update request refused: the kill switch is engaged. Resume in Trust, Emergency stop, "
+                            "then ask again."),
     "no_trust_configured": "Update request refused: no trusted update target is configured.",
     "dirty_tree": "Update request refused: the checkout has uncommitted changes.",
-    "not_a_git_checkout": "Update request refused: this install is not a Git checkout.",
-    "container": "Update request refused: this install is a container.",
+    "not_a_git_checkout": ("Update request refused: this install is not a Git checkout. `python scripts/doctor.py` on its "
+                           "computer says how to update it."),
+    "container": ("Update request refused: this install is a container. Build or pull the new image on the computer "
+                  "that runs it (docs/INSTALL.md, Docker)."),
     "restart_manual": "Update request refused: this hub cannot restart itself safely.",
     "update_in_progress": "Update request refused: an update is already pending or running (in progress).",
     "up_to_date": "Update request refused: the local target is already up to date.",
@@ -109,6 +118,8 @@ def _record_label(record) -> str | None:
         return None
     if record.result is not None:
         return _RESULTS.get(record.result)
+    if record.held is not None:
+        return _HELD.get(record.held)
     return _PHASES.get(record.phase)
 
 

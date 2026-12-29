@@ -1,4 +1,4 @@
-"""Owner-only, review-bound HTTP surface for the 17 skill curator operations."""
+"""Owner-only, review-bound HTTP surface for the skill curator operations and their reports."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ SkillId = Annotated[StrictStr, Field(min_length=1, max_length=128)]
 _ALLOWED_ARGS = {
     "run": {"consolidate"}, "pause": set(), "resume": set(),
     "pin": {"name"}, "unpin": {"name"}, "adopt": {"name", "all_unmanaged"},
-    "restore": {"archive_id"}, "archive": {"name"}, "prune": {"days"},
+    "restore": {"archive_id"}, "archive": {"name", "reason"}, "prune": {"days"},
     "backup": {"reason"}, "rollback": {"ledger_id", "backup_id"},
     "purge": {"days", "archive_ids"},
 }
@@ -121,7 +121,7 @@ async def _read(view: str, filters: dict | None = None, *, request: Request):
     allowed = {
         "status": set(), "usage": {"origin", "sort", "limit"},
         "list-unmanaged": {"limit"}, "list-archived": {"limit"},
-        "ledger": {"name", "limit"}, "backups": {"limit"},
+        "ledger": {"name", "limit"}, "backups": {"limit"}, "reports": {"limit"}, "report": set(),
     }[view]
     supplied = list(request.query_params)
     if (len(request.query_params.multi_items()) != len(supplied)
@@ -138,7 +138,8 @@ async def _read(view: str, filters: dict | None = None, *, request: Request):
         return nocache_json({"error": "curator_unavailable"}, status_code=503)
     if result.get("ok") is False and result.get("status") == "refused":
         return nocache_json({"ok": False, "status": "refused",
-                             "reason": _public_reason(result.get("reason"))}, status_code=503)
+                             "reason": _public_reason(result.get("reason"))},
+                            status_code=404 if result.get("reason") == "report_missing" else 503)
     if result.get("ok") is not True:
         return nocache_json({"error": "curator_unavailable"}, status_code=503)
     return nocache_json(result)
@@ -179,6 +180,18 @@ async def ledger(request: Request, name: SkillId | None = None,
 @router.get("/backups", dependencies=[Depends(admin_guard)])
 async def backups(request: Request, limit: int | None = Query(default=None, ge=1, le=200)):
     return await _read("backups", {"limit": limit} if limit is not None else {}, request=request)
+
+
+@router.get("/reports", dependencies=[Depends(admin_guard)])
+async def reports(request: Request, limit: int | None = Query(default=None, ge=1, le=200)):
+    """H604 — the passes that ran, newest first: what each retired, left alone and saved first."""
+    return await _read("reports", {"limit": limit} if limit is not None else {}, request=request)
+
+
+@router.get("/reports/{report_id}", dependencies=[Depends(admin_guard)])
+async def report(report_id: str, request: Request):
+    """H604 — one pass's report, as data and as the Markdown kept beside it."""
+    return await _read("report", {"id": report_id}, request=request)
 
 
 @router.post("/preview", dependencies=[Depends(admin_guard)])

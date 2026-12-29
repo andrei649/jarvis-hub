@@ -546,8 +546,11 @@ async def test_the_real_kill_switch_engaged_after_approval_silences_the_speak(
     kill, kernel = _real_kernel(tmp_path, audit)
     rig = durable(kernel, intent_log=audit, through_worker_gate=True)
     task_id = await _speak(rig)
+    # The stop comes between the yes and the run: a yes given under it is not taken at all.
+    await rig.worker.apply_decision(task_id, "accept", decided_by="andrei")
     kill.engage(reason="owner stop")
-    done = await _approve_and_run(rig, task_id)
+    await rig.worker.tick()
+    done = rig.queue.get(task_id)
 
     # ToolRPC's execution-time kernel re-check refuses before the handler runs...
     assert done.result["status"] == "failed"

@@ -186,7 +186,7 @@ def test_the_plugin_manager_loads_through_the_provenance_table(monkeypatch, tmp_
     class _Stop(Exception):
         pass
 
-    monkeypatch.setattr(pm, "CloudLLMPlugin", lambda **_: (_ for _ in ()).throw(_Stop()))
+    monkeypatch.setattr(pm, "_oauth_init", lambda: (_ for _ in ()).throw(_Stop()))      # far enough
     with pytest.raises(_Stop):
         pm.PluginManager().build(object())
     assert seen == [(ROOT / ".env", named_by_the_repo_env / ".env")]

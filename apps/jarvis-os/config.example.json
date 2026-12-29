@@ -23,6 +23,7 @@
   "openrouterKey": "",
   "openrouterUrl": "https://openrouter.ai/api/v1/chat/completions",
   "openrouterModel": "anthropic/claude-sonnet-4",
+  "openrouterDataCollection": "deny",
   "elevenlabsKey": "",
   "elevenlabsVoiceId": "onwK4e9ZLuTAKqWW03F9"
 }

@@ -22,12 +22,17 @@ class SavedReloadPlan:
 
 _FIELDS = frozenset({
     "name", "transport", "command", "url", "cwd", "trust", "tools_allow",
-    "tools_deny", "sampling", "elicitation", "auth", "env", "secret_env",
+    "tools_deny", "tools_selected", "sampling", "elicitation", "auth", "env", "secret_env",
     "secret_headers", "oauth", "origin", "headers", "accepted_definitions",
     # H547 / H556 operational keys (client.OPTION_KEYS)
     "timeout", "connect_timeout", "keepalive_interval", "idle_timeout_seconds",
     "max_lifetime_seconds", "supports_parallel_tool_calls", "ssl_verify", "client_cert",
     "client_key", "max_chat_spend_usd", "tool_costs", "require_tool_consent",
+    "protocol", "lazy_connect",
+    # H150 - which grant of the owner's the server runs under (an id, never an authority)
+    "grant_id",
+    # SW-02 - the assistant it was imported from, until the owner connects it
+    "imported",
 })
 
 
@@ -37,9 +42,11 @@ def candidates(configs: object) -> tuple[dict[str, object], bytes]:
         MCPManager,
         normalize_trust,
         operational_options,
+        selection_problem,
         tls_options_refusal,
         tool_patterns_over_bounds,
     )
+    from .declared_env import declared
     from .http_transport import normalize_transport, validate_mcp_url
 
     if type(configs) is not list or len(configs) > 128:
@@ -78,6 +85,8 @@ def candidates(configs: object) -> tuple[dict[str, object], bytes]:
                                       or any(type(p) is not str or not p.strip() for p in value)
                                       or tool_patterns_over_bounds(value)):
                 raise SavedReloadRefused("saved_config_invalid")
+        if row.get("tools_selected") is not None and selection_problem(row["tools_selected"]):
+            raise SavedReloadRefused("saved_config_invalid")
         trust = normalize_trust(row.get("trust"))
         if trust is None:
             if row.get("trust") is not None:
@@ -103,8 +112,9 @@ def candidates(configs: object) -> tuple[dict[str, object], bytes]:
         _options, refused = operational_options(row, strict=True)
         if refused or tls_options_refusal(transport, row):
             raise SavedReloadRefused("saved_config_invalid")
-        if row.get("env") and not row.get("origin"):
-            raise SavedReloadRefused("saved_config_invalid")
+        if declared(row) is not None:
+            # H502: moved to the encrypted store at the hub's next start, never dropped here.
+            raise SavedReloadRefused("saved_env_declared")
         if row.get("secret_env") is not None and (type(row["secret_env"]) is not list
                                                    or any(type(n) is not str for n in row["secret_env"])):
             raise SavedReloadRefused("saved_config_invalid")

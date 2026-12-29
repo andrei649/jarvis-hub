@@ -269,15 +269,15 @@ def test_both_agent_running_paths_publish_the_routed_model_to_the_meter():
         "the cost meter is no longer fed from the routed-model map"
     )
     # The streaming loop, beside the route it already publishes.
-    assert 'self._last_models[agent_id] = alternatives.get(agent_id, model or "")' in src, (
+    assert 'self._last_models[agent_id] = model or ""' in src, (
         "the streaming turn does not publish the model it streamed on"
     )
     # The parallel fan-out (Telegram, Discord, voice, /chat, MCP, rooms, eval).
     assert 'self._last_models[agent_id] = model if route_name else ""' in src, (
         "the non-streaming turn does not publish the model the router bound"
     )
-    assert 'self._last_models[agent_id] = alternatives[agent_id]' in src, (
-        "the non-streaming meter must follow a successful local retry"
+    assert src.count("self._last_models[agent_id] = alternatives[agent_id].model") == 2, (
+        "both paths must follow the fallback model that served the turn"
     )
     # Re-inserted after the fan-out clears the maps, like route and latency.
     assert "self._last_models[agent_id] = primary_model" in src, (
@@ -404,6 +404,7 @@ def test_route_locality_agrees_with_run_history():
 
     rh = RunHistory()
     for route in ("local", "local-deep", "local-fallback", "ollama-howard",
+                  "local-moa", "local-ollama", "hybrid-moa",
                   "cloud", "cloud-flash", "cloud-compatible", "claude", "gemini"):
         rh.clear()
         rh.record(agent_id="stark", latency_ms=1.0, route=route)

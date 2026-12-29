@@ -5,6 +5,7 @@ description: Use when adding a new third-party integration / plugin to the jarvi
 
 # Adding a plugin
 
+0. **Check** that it belongs in the repository (`docs/PLUGINS.md`, "When a plugin is allowed to come with Nerva") and give it a manifest in `agents/core/plugin_gate.py`. On a hub that is updated, a new plugin and each permission added to an old one wait for the owner's review.
 1. **Create** `agents/core/plugins/<myplugin>.py` with a class `MyPlugin`. Keep the live HTTP/SDK client injectable (the network client is the host seam) so logic stays offline-testable — mirror an existing plugin (e.g. `weather.py`, `n8n.py`).
 2. **Instantiate** in `Orchestrator.load_agents()` (`orchestrator.py`):
    ```python

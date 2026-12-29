@@ -27,11 +27,13 @@ session, and again as its tools move into subdirectories. Nerva does the same he
   :data:`MAX_FILES` files, :data:`MAX_RULES_PER_DIR` rules a directory; a file cut short
   says so, one past the total budget is named as left out, and files past a count cap are
   counted. Parallel tool calls share one turn's budget.
-- **Scanned.** Each file's text is scanned with ``detect_injection_normalized``, and so is
+- **Scanned.** Each file's text is scanned with ``detect_injection_normalized`` and ``scan_instructions``, and so is
   its name; Unicode TAG characters (a payload nobody sees on screen) and the fence's own
   markers are flags too. A flagged file becomes a ``[BLOCKED ...]`` line naming the rules
   that fired, and none of its text is shown (nor its name, when the name was flagged). A
-  name is shown with its non-printable characters escaped.
+  name is shown with its non-printable characters escaped. Dropping the whole file for one
+  line is meant: it came with the project, and the owner loses nothing of their own. The
+  owner's persona and shared contract keep their safe lines instead (``agent._scan_soul_body``).
 - **Tainted.** A turn given any of these files (blocked or not) is tainted like one that
   recalled untrusted memory, so an action planned from it asks for approval. The files of
   a noted directory are in every later turn of the session, so every later turn is
@@ -122,9 +124,10 @@ def _scope():
 
 
 def _detect(text: str) -> list[str]:
-    """The scanner's flags, and two of its own: Unicode TAG characters (an ASCII payload
+    """The scanner's flags, those of the instruction-file scan (H506), and two of its own: Unicode TAG characters (an ASCII payload
     nobody sees on screen, decoded and scanned as well) and the fence's markers (the turn's
     block is fenced, and a file must not be able to close the fence)."""
+    from .security.instruction_scan import scan_instructions
     from .security.quarantine import (
         _FENCE_MARKER_TOKENS,
         FENCE_MARKER_FLAG,
@@ -132,7 +135,7 @@ def _detect(text: str) -> list[str]:
         strip_invisible,
     )
 
-    flags = list(detect_injection_normalized(text))
+    flags = [*detect_injection_normalized(text), *scan_instructions(text)[0]]
     if strip_invisible(text) != text:
         flags.append(INVISIBLE_FLAG)
         decoded = "".join(chr(ord(ch) - 0xE0000) for ch in text if 0xE0000 <= ord(ch) <= 0xE007F)
@@ -361,6 +364,52 @@ def start_dir(scope, workdir: object = None) -> Path:
     return scope.roots[0]
 
 
+def folder_problem(value: object) -> str | None:
+    """H218 — why *value* cannot be the default project folder, or None. "" sets none. A
+    folder that cannot be used would be passed over in silence by :func:`start_dir`."""
+    from .file_tools import FileScopeError
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        folder = _scope().resolve(value.strip())
+    except FileScopeError as exc:
+        return {"outside_scope": "it is outside the folders Nerva may open (JARVIS_FILE_ROOTS)",
+                "symlink_escape": "it is a link to a place outside the folders Nerva may open (JARVIS_FILE_ROOTS)",
+                "secret_path": "it is a protected folder"}.get(str(exc), "it is not a folder path")  # nosec B105 - an error code of the file scope and its sentence, not a password
+    except (OSError, ValueError):
+        return "the folders Nerva may open could not be read"
+    return None if folder.is_dir() else "there is no such folder"
+
+
+#: Folders the default-project picker leaves out, and how many it offers.
+_NOT_PROJECTS = frozenset({"node_modules", "__pycache__", "venv"})
+MAX_FOLDER_CHOICES = 300
+
+
+def folder_choices(limit: int = MAX_FOLDER_CHOICES) -> dict:
+    """H218 — the folders the owner can pick as the default project: each root the file tools
+    may open and two levels below it, repositories marked. ``more`` when there are others."""
+    scope, out, more = _scope(), [], False
+    level = [(root, 0) for root in scope.roots]
+    while level:
+        folder, depth = level.pop(0)
+        try:
+            if not folder.is_dir() or scope.resolve(str(folder)) != folder:
+                continue
+            if len(out) >= limit:
+                more = True
+                break
+            out.append({"path": str(folder), "repository": (folder / ".git").exists()})
+            if depth < 2:
+                level += [(child, depth + 1) for child in sorted(folder.iterdir())
+                          if not child.name.startswith(".") and child.name not in _NOT_PROJECTS
+                          and not child.is_symlink() and child.is_dir()]
+        except (OSError, ValueError):       # not readable, or refused by the scope: not offered
+            continue
+    return {"folders": out, "more": more}
+
+
 def build_turn(session: str, *, scope=None, setting=None, workdir: object = None) -> TurnState | None:
     """This turn's state and block (the working directory's chain, then every noted
     directory's), or ``None`` when the feature is off. Pure file work: safe to run off
@@ -436,6 +485,9 @@ def attach(result: dict, path: object) -> dict:
     if block:
         result["project_context"] = block
         result["tainted"] = True
+        from .llm.auxiliary_routes import note_other_text
+
+        note_other_text("project")
     return result
 
 

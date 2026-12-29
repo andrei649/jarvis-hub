@@ -6,7 +6,10 @@
      - the three stamps runTurn writes on the reserved bubble (home/talk/types.ts ReplyStamps):
        Sent ✓ (asked) → Started — asked <Agent> (the first `start`) → Writing (the first `token`);
      - the tool cards (`tool` frames, turn-tools.tsx mergeToolEvent), a "Tools" step only when
-       cards exist, each with its state;
+       cards exist; what the reply does, in order (`turn_event` frames, TurnEvents), takes the place
+       of their list where the hub sends it;
+     - the hub's line about work before the answer (`status` frames: a conversation being
+       compacted, a page being read), until the first words;
      - the model the turn's live outcome reported (`outcome_progress`), for the latest turn.
    Not drawn: Classify / Route / Gather / Synthesize and "asking Pepper and Stark" — the stream
    does not report routed agents (gap-2 §5.2). The current step has a dotted rule; nothing
@@ -23,6 +26,7 @@ import type { ToolCard } from '../../turn-tools';
 import type { TurnOutcome } from '../../turn-outcome';
 import type { MarkKind } from '../../frame/kit/marks';
 import { fill, talkStrings } from './strings';
+import { TurnEvents } from './TurnEvents';
 import type { TalkMessage } from './types';
 
 type StepState = 'done' | 'now' | 'todo';
@@ -84,6 +88,9 @@ export interface WorkingReplyProps {
   latest: boolean;
   /** A question from this turn waits for the owner's answer. */
   awaitingAnswer?: boolean;
+  /** The floating desktop window: an approval is decided in the main one. */
+  floating?: boolean;
+  demo?: boolean;
   lang: string;
   /** Tests: a fixed clock. */
   now?: number;
@@ -91,7 +98,7 @@ export interface WorkingReplyProps {
   children?: React.ReactNode;
 }
 
-export function WorkingReply({ message, turn, agentName, onStop, outcome, latest, awaitingAnswer = false, lang, now: fixedNow, children }: WorkingReplyProps) {
+export function WorkingReply({ message, turn, agentName, onStop, outcome, latest, awaitingAnswer = false, floating = false, demo = false, lang, now: fixedNow, children }: WorkingReplyProps) {
   const s = talkStrings(lang);
   const now = useSecondClock(true, fixedNow);
   const askedAt = typeof message._askedAt === 'number' ? message._askedAt : turn?.askedAt ?? null;
@@ -114,6 +121,7 @@ export function WorkingReply({ message, turn, agentName, onStop, outcome, latest
     : running.length > 1 ? plural(lang, s.statusRunningMore, running.length - 1, { tool: running[0].tool })
     : running.length === 1 ? fmt(s.statusRunning, { tool: running[0].tool })
     : calling.length ? fmt(s.statusCalling, { tool: calling[0].tool })
+    : message._status ? message._status       // H412: the hub's own line, until the first words
     : firstToken ? plural(lang, s.statusWriting, words)
     : s.statusFirstWords;
   const stateWord = (state: StepState) => (state === 'done' ? s.stepDone : state === 'now' ? s.stepNow : s.stepTodo);
@@ -132,7 +140,7 @@ export function WorkingReply({ message, turn, agentName, onStop, outcome, latest
           </li>
         ))}
       </ol>
-      {tools.length > 0 && (
+      {message.events?.length ? <TurnEvents events={message.events} live floating={floating} demo={demo} lang={lang} /> : tools.length > 0 && (
         <ul className="n-working__tools" aria-label={s.toolsLabel}>
           {tools.map((card) => (
             <li key={card.key} data-state={card.state}>

@@ -29,6 +29,7 @@ def isolated_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "smart-promotion-settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False)
     settings_db.init_db(force=True)
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")   # without it a guardian's yes runs nothing
     for name in ("JARVIS_ROLE_APPROVAL_JUDGE_MODEL", "JARVIS_ROLE_APPROVAL_JUDGE_PROVIDER",
                  "JARVIS_ROLE_APPROVAL_JUDGE_BASE_URL", "JARVIS_SMART_APPROVALS",
                  "JARVIS_SMART_APPROVAL_POLICY", "JARVIS_SMART_APPROVAL_DENY"):

@@ -9,6 +9,7 @@ from tests.test_h069_protocol_outbound import (  # noqa: F401
     _auth,
     _chat,
     _chat_text,
+    _frames,
     _key,
     client,
     enabled,
@@ -63,8 +64,13 @@ def test_openai_route_provider_envelope_is_mapped(
     hub.reply = provider_error
     reply = client.post("/v1/chat/completions", json=_chat("user input", stream=stream),
                         headers=_auth(key))
-    assert reply.status_code == 200
-    shown = _chat_text(reply.text) if stream else reply.json()["choices"][0]["message"]["content"]
-    _assert_safe(shown)
+    if provider_error.startswith("[Claude"):    # H277: a failed model's message is no answer
+        assert reply.status_code == (200 if stream else 503)
+        failure = next(frame["error"] for frame in _frames(reply.text) if "error" in frame) if stream else reply.json()["error"]
+        assert not stream or _chat_text(reply.text) == ""
+        _assert_safe(failure["message"])
+    else:                                       # what a stopped turn had said is one
+        assert reply.status_code == 200
+        _assert_safe(_chat_text(reply.text) if stream else reply.json()["choices"][0]["message"]["content"])
     assert "private-request-7931" not in reply.text
     assert "private-policy-4812" not in reply.text

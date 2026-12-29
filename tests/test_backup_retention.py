@@ -29,6 +29,7 @@ import pytest
 
 from agents.core.backup import (
     _ARCHIVE_PREFIX,
+    _NIGHTLY_TAG,
     BACKUP_KEEP_DEFAULT,
     backup_health,
     list_backups,
@@ -49,7 +50,7 @@ def archives(tmp_path):
             suffix = ".tar.gz.enc" if encrypted else ".tar.gz"
             # Built from the module's own prefix rather than a literal: a fixture
             # that names files the real code would not produce tests nothing.
-            path = tmp_path / f"{_ARCHIVE_PREFIX}2026010{i}T000000_000000Z_abc{i}{suffix}"
+            path = tmp_path / f"{_ARCHIVE_PREFIX}{_NIGHTLY_TAG}2026010{i}T000000_000000Z_abc{i}{suffix}"
             path.write_bytes(b"x" * (100 + i))
             stamp = now - (start_days_ago + i) * DAY
             os.utime(path, (stamp, stamp))
@@ -218,19 +219,19 @@ def test_it_is_on_by_default_unlike_every_other_scheduled_capability(monkeypatch
     monkeypatch.setattr("agents.core.backup.prune_backups", lambda *a, **k: [])
     result = service.run_backup()
     assert result["ok"] is True
-    assert calls == [{"label": "nightly"}]
+    assert calls == [{"label": "nightly", "nightly": True}]
 
 
 def test_turning_it_off_skips_the_backup_with_a_named_reason(monkeypatch):
     monkeypatch.delenv("JARVIS_TESTING", raising=False)
-    service, _ = _service({"backup.auto_enabled": False})
+    service, _ = _service({"memory.backup_auto_enabled": False})
     monkeypatch.setattr(
         "agents.core.backup.create_backup",
         lambda **kw: pytest.fail("create_backup must not run when disabled"),
     )
     result = service.run_backup()
     assert result["ok"] is False
-    assert "auto_enabled" in result["skipped"]
+    assert "memory.backup_auto_enabled" in result["skipped"]
 
 
 def test_a_failing_backup_is_reported_rather_than_swallowed(monkeypatch):
@@ -265,7 +266,7 @@ def test_a_prune_failure_does_not_fail_the_backup_that_succeeded(monkeypatch, tm
 
 def test_the_configured_retention_is_honoured(monkeypatch, tmp_path):
     monkeypatch.delenv("JARVIS_TESTING", raising=False)
-    service, _ = _service({"backup.keep": 3})
+    service, _ = _service({"memory.backup_keep": 3})
     seen = []
     monkeypatch.setattr(
         "agents.core.backup.create_backup",

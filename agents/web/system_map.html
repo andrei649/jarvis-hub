@@ -136,6 +136,7 @@ function headline(stats){
   const v = stats[k];
   return `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`;
 }
+const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => "&#" + ch.charCodeAt(0) + ";");
 function paint(feed){
   const cards = [];
   for (const n of topo.nodes){
@@ -145,9 +146,9 @@ function paint(feed){
     const badge = document.getElementById("badge-"+n.id);
     if (badge) badge.textContent = info.status === "ok" ? headline(info.stats) : info.status;
     const rows = Object.entries(info.stats||{}).map(([k,v]) =>
-      `<div class="kv"><span>${k}</span><span>${typeof v==="object"?JSON.stringify(v):v}</span></div>`).join("");
-    cards.push(`<div class="card"><b>${n.label}</b> <span class="st ${info.status}">${info.status}</span>${rows}
-      ${info.evidence?`<div class="kv"><span>evidence</span><span>${info.evidence}</span></div>`:""}</div>`);
+      `<div class="kv"><span>${esc(k)}</span><span>${esc(typeof v==="object"?JSON.stringify(v):v)}</span></div>`).join("");
+    cards.push(`<div class="card"><b>${esc(n.label)}</b> <span class="st ${esc(info.status)}">${esc(info.status)}</span>${rows}
+      ${info.evidence?`<div class="kv"><span>evidence</span><span>${esc(info.evidence)}</span></div>`:""}</div>`);
   }
   document.getElementById("cards").innerHTML = cards.join("");
   for (const e of topo.edges){

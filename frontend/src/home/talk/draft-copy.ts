@@ -3,6 +3,8 @@ export type DraftCopy = {
   agent: string;
   session: string;
   held: { text: string; agent: string; session: string | null; correction?: true }[];
+  /** Names of what was attached to the draft. The contents are not in the copy. */
+  attached?: string[];
 };
 
 const MAX_BYTES = 1_000_000;
@@ -18,7 +20,11 @@ const object = (value: unknown, keys: string[]): value is Record<string, unknown
   && Object.keys(value).sort().join(',') === keys.sort().join(',');
 
 function validCopy(value: unknown): DraftCopy {
-  if (!object(value, ['draft', 'agent', 'session', 'held'])) return invalidCopy();
+  const named = object(value, ['draft', 'agent', 'session', 'held', 'attached']);
+  if (!named && !object(value, ['draft', 'agent', 'session', 'held'])) return invalidCopy();
+  const { attached } = value as { attached?: unknown };
+  if (named && (!Array.isArray(attached) || !attached.length || attached.length > 100
+    || !attached.every(name => typeof name === 'string'))) return invalidCopy();
   if (typeof value.draft !== 'string' || typeof value.agent !== 'string' || typeof value.session !== 'string'
     || !Array.isArray(value.held) || value.held.length > 1000) return invalidCopy();
   const held = value.held.map((item: unknown) => {
@@ -29,7 +35,8 @@ function validCopy(value: unknown): DraftCopy {
     return { text: item.text, agent: item.agent, session: item.session as string | null,
       ...(correction ? { correction: true as const } : {}) };
   });
-  return { draft: value.draft, agent: value.agent, session: value.session, held };
+  return { draft: value.draft, agent: value.agent, session: value.session, held,
+    ...(named ? { attached: attached as string[] } : {}) };
 }
 
 function b64url(bytes: Uint8Array): string {

@@ -1,8 +1,10 @@
 """H067 gateway/model clarification binding, before conversation turn leases.
 
-This runtime supports Telegram and authenticated HTTP questions. `nerva chat` answers
-through the HTTP poll binding (GET /chat/pending, POST /chat/pending/{id}/answer), the
-same one the HUD's non-streaming turn uses (H226). Any other channel is refused.
+This runtime supports Telegram, authenticated HTTP and the hub's own microphone. `nerva chat`
+answers through the HTTP poll binding (GET /chat/pending, POST /chat/pending/{id}/answer), the
+same one the HUD's non-streaming turn uses (H226). A turn that began at the microphone is asked
+aloud there and answered with the next words, without a wake word (H316). Any other channel is
+refused, and an HTTP client that gives no sign of showing a question is waited for once and briefly.
 
 Secret entry (H226): ``request_secret`` asks the owner of an HTTP poll turn to store
 one named secret. The value never crosses this runtime, the turn or the answer route:
@@ -24,10 +26,14 @@ from itertools import chain
 
 from ..capability_manifests import RollbackContract
 from ..native_human_wait import native_human_wait_window
+from ..turn_runtime import note_turn_progress
+from ..voice.client_config import is_stop_phrase
 from .clarify_protocol import _normalize_questions
 from .ephemeral import EphemeralReply
+from .outbound_safety import sanitize_outbound
 from .pending_input import SECRET_STORED, PendingInputs, parse_clarify, parse_confirmation
 from .pending_input_cards import NativePromptCards
+from .send_result import confirmed
 from .session import SessionSource, build_session_key
 
 
@@ -41,6 +47,11 @@ class _Binding:
     http_current: object = None
     http_poll: bool = False
     http_owner: object = None
+    shows: bool = True                # the client shows questions, as far as the request tells
+    unread: bool = False              # it left one unread or unanswered: this turn asks no more
+    microphone: object = None
+    #: H226: the prompts beside a question that this client says it answers while the turn waits.
+    answers: frozenset = frozenset()
 
     def owner_now(self) -> bool:
         """The turn's credential is still the owner's (re-evaluated, never cached)."""
@@ -51,6 +62,21 @@ class _Binding:
 
 
 _CURRENT = contextvars.ContextVar("channel_pending_input", default=None)
+#: H316: what a turn spoken at the hub is asked through: ``ask(text)`` says it and answers the
+#: next words (None when it could not be said, "" when nobody spoke), ``live()`` while it may, and
+#: ``end_conversation()`` ends the turn because the answer was a stop phrase (H532).
+_MICROPHONE = contextvars.ContextVar("channel_pending_microphone", default=None)
+#: How long a poll turn waits for its client to read a question. One that polls does it within
+#: seconds; one that never does must not hold the conversation for the whole answer time.
+UNREAD_SECONDS = 30.0
+#: The same for a client that streams its turn and never said that it shows questions: an older
+#: page or the phone app drops the event, and the person there would wait for nothing.
+UNSHOWN_SECONDS = 60.0
+#: The longest a question asked aloud waits, whatever the answer time of a chat is.
+SPOKEN_SECONDS = 120.0
+#: H226: what only the owner's own terminal answers while its turn waits: the card of an action
+#: the turn asked for, and the yes to a change of the conversation.
+OWNER_PROMPTS = frozenset({"approval", "confirmation"})
 ENABLED_SETTING = "channels.pending_inputs_enabled"
 UNAVAILABLE = {"ok": False, "reason": "clarify_context_unavailable"}
 SECRET_UNAVAILABLE = {"ok": False, "reason": "secret_prompt_unavailable_here"}
@@ -65,6 +91,69 @@ def _without_recommendation(label):
     label = label.strip()
     suffix = "(Recommended)"
     return label[: -len(suffix)].strip() if label.casefold().endswith(suffix.casefold()) else label
+
+
+_SPOKEN_NUMBERS = {word: str(number) for number, words in enumerate((
+    "one first unu una prima primul întâi intai",
+    "two second doi două doua",
+    "three third trei treia treilea",
+    "four fourth patru patra patrulea",
+), 1) for word in words.split()}
+_SPOKEN_PLACES = frozenset({"first", "second", "third", "fourth", "prima", "primul", "întâi", "intai", "treia", "treilea",
+                            "patra", "patrulea"})
+_SPOKEN_FILLER = frozenset({"the", "a", "al", "option", "number", "answer", "choice", "opțiunea", "optiunea", "varianta",
+                            "numărul", "numarul"})
+_SPOKEN_CANCEL = frozenset({"cancel", "never mind", "nevermind", "anulează", "anuleaza", "renunță", "renunta"})
+
+
+def _spoken_choice(part: str, choices) -> str | None:
+    """The choice that *part* names by its label or its number, as people say one."""
+    names, said = [_without_recommendation(choice) for choice in choices], part.casefold().split()
+    for name in names:
+        if name.casefold().split() == said:
+            return name
+    words = [word for word in said if word not in _SPOKEN_FILLER]
+    if len(words) == 2 and words[1] in {"one", "unu", "una"}:      # "the second one"
+        words.pop()
+    if len(words) != 1:
+        return None
+    number = _SPOKEN_NUMBERS.get(words[0], words[0])
+    if len(said) == 1 and number.isdecimal() and words[0] not in _SPOKEN_PLACES:
+        # "two", asked "2 people or 4 people?", is no place in the list: it is the choice that
+        # speaks of two, and where none or several do, the word itself.
+        numbers = [{_SPOKEN_NUMBERS.get(word, word) for word in re.findall(r"\w+", name.casefold())
+                    if word not in _SPOKEN_PLACES} for name in names]
+        if any(word.isdecimal() for name in numbers for word in name):
+            holding = [name for name, own in zip(names, numbers, strict=True) if number in own]
+            return holding[0] if len(holding) == 1 else None
+    chosen = parse_clarify(number, choices)
+    return chosen.value if chosen.status == "resolved" else None
+
+
+def spoken_answer(words: str, choices, multi_select: bool):
+    """What was said, as an answer: the choice or choices it names, else the words themselves."""
+    said = words.strip().strip(".!?,;: ").strip()
+    if not choices:
+        return said
+    whole = _spoken_choice(said, choices)
+    if whole is not None:
+        return [whole] if multi_select else whole
+    if multi_select:
+        parts = [part.strip(" .") for part in re.split(r",|\s(?:and|și|si|&)\s", said) if part.strip(" .")]
+        named = [_spoken_choice(part, choices) for part in parts]
+        if named and all(name is not None for name in named):
+            return list(dict.fromkeys(named))
+    return said
+
+
+@contextmanager
+def spoken_at(microphone):
+    """The turn inside was spoken at the hub's own microphone. Only the voice channel says so."""
+    token = _MICROPHONE.set(microphone)
+    try:
+        yield
+    finally:
+        _MICROPHONE.reset(token)
 
 
 def pending_key(source: SessionSource):
@@ -103,6 +192,8 @@ class ChannelPendingRuntime:
                     or self._card_generations[prompt.id]
                     is not getattr(adapter, "_pending_callback_generation", None)):
                 return False
+        if prompt.kind in OWNER_PROMPTS and binding.source.channel == "web":
+            return binding.http_poll and prompt.kind in binding.answers and binding.owner_now()
         if prompt.kind == "secret":
             # Only the owner's own HTTP poll turn (a terminal, or any client that
             # polls) may be asked for a secret; no chat channel ever carries one.
@@ -117,7 +208,11 @@ class ChannelPendingRuntime:
                 self._offered[prompt.id] = binding
                 ack = asyncio.get_running_loop().create_future()
                 self._http_acks[prompt.id] = ack
+                give_up = time.monotonic() + UNREAD_SECONDS
                 while not ack.done():
+                    if time.monotonic() >= give_up:
+                        binding.unread = True
+                        return False
                     candidate = self.inputs.pending(prompt.key, prompt.kind)
                     if (candidate is None or candidate.id != prompt.id
                             or not binding.active or not self._allowed(binding.source)):
@@ -177,10 +272,16 @@ class ChannelPendingRuntime:
                 "telegram", EphemeralReply(text, 0), **binding.delivery, voice=False, plain=True)
         except Exception:
             return False
-        if sent is not True or not binding.active or not self._allowed(binding.source):
+        if not confirmed(sent) or not binding.active or not self._allowed(binding.source):
             return False
         self._delivered[prompt.id] = binding
         return True
+
+    async def _note_unanswered(self, prompt, binding):
+        if self.inputs.out_of_time(prompt):
+            from .pending_owner import note_prompt
+
+            await note_prompt(self.orch, prompt.kind, "expired", session=binding.source.thread_id)
 
     def _retire(self, prompt):
         self._delivered.pop(prompt.id, None)
@@ -198,6 +299,11 @@ class ChannelPendingRuntime:
         return not self.closed and self.orch.get_setting(ENABLED_SETTING, False) is True
 
     def _allowed(self, source):
+        if source.channel == "voice":
+            binding = _CURRENT.get()
+            return (self.enabled() and binding is not None and binding.runtime is self and binding.active
+                    and binding.source == source and binding.microphone is not None
+                    and binding.microphone.live() is True)
         if not self.enabled() or pending_key(source) is None:
             return False
         if source.channel == "web":
@@ -225,7 +331,7 @@ class ChannelPendingRuntime:
             return False
 
     @contextmanager
-    def bind_http(self, actor, session_id, send, current, *, poll=False, owner=None):
+    def bind_http(self, actor, session_id, send, current, *, poll=False, owner=None, shows=True, answers=()):
         if (not isinstance(actor, str) or len(actor) != 64
                 or not isinstance(session_id, str) or not session_id
                 or (not callable(send) and not (poll is True and send is None))
@@ -234,7 +340,8 @@ class ChannelPendingRuntime:
         source = SessionSource(channel="web", sender=actor, thread_id=session_id,
                                explicit_session_id=session_id, chat_type="private")
         binding = _Binding(self, source, {}, http_send=send, http_current=current, http_poll=poll is True,
-                           http_owner=owner if callable(owner) else None)
+                           http_owner=owner if callable(owner) else None, shows=shows is True,
+                           answers=frozenset(answers) & OWNER_PROMPTS)
         token = _CURRENT.set(binding)
         try:
             yield
@@ -242,8 +349,9 @@ class ChannelPendingRuntime:
             binding.active = False
             _CURRENT.reset(token)
 
-    def http_questions(self, actor, *, session_id=None, offset=0, limit=20):
-        """Only poll bindings owned by this current credential can be exposed."""
+    def http_questions(self, actor, *, session_id=None, offset=0, limit=20, answers=()):
+        """Only poll bindings owned by this current credential can be exposed. An approval or a
+        confirmation (H226) is listed only for a client that says it answers those."""
         questions = []
         for prompt_id, binding in {**self._offered, **self._delivered}.items():
             if (not binding.http_poll or binding.source.sender != actor
@@ -253,15 +361,19 @@ class ChannelPendingRuntime:
             prompt = self._live_prompt(binding, prompt_id)
             if prompt is None:
                 continue
-            if prompt.kind == "secret":
+            if prompt.kind in OWNER_PROMPTS and prompt.kind not in answers:
+                continue
+            shown = {"id": prompt.id, "session_id": binding.source.thread_id, "kind": prompt.kind,
+                     "expires_in": self.inputs.seconds_left(prompt)}
+            if prompt.kind != "clarify":
                 if not self._card_eligible(prompt):
                     continue
-                questions.append({"id": prompt.id, "session_id": binding.source.thread_id,
-                                  "kind": "secret", "name": prompt.secret_name,
-                                  "question": prompt.question})
+                questions.append({**shown, "question": prompt.question,
+                                  **({"name": prompt.secret_name} if prompt.kind == "secret" else {}),
+                                  **({"task_id": prompt.task_id} if prompt.kind == "approval" else {}),
+                                  **({"command": prompt.command} if prompt.kind == "confirmation" else {})})
                 continue
-            questions.append({"id": prompt.id, "session_id": binding.source.thread_id,
-                              "kind": "clarify",
+            questions.append({**shown,
                               "question": prompt.question, "choices": list(prompt.choices or ()),
                               "multi_select": prompt.multi_select})
         return questions[offset:offset + limit], len(questions) > offset + limit
@@ -269,10 +381,20 @@ class ChannelPendingRuntime:
     def _live_prompt(self, binding, prompt_id):
         """The live prompt *prompt_id* if it is the oldest of its kind on *binding*."""
         active = self.inputs._active.get(prompt_id)
-        if active is None or active.kind not in {"clarify", "secret"}:
+        if active is None or (active.kind == "confirmation" and binding.source.channel != "web"):
             return None
         prompt = self.inputs.pending(pending_key(binding.source), active.kind)
         return prompt if prompt is not None and prompt.id == prompt_id else None
+
+    def http_prompt(self, prompt_id):
+        """``(kind, conversation)`` of a delivered prompt, for the record of how it ended."""
+        binding, prompt = self._delivered.get(prompt_id), self.inputs._active.get(prompt_id)
+        return (prompt.kind, binding.source.thread_id) if binding is not None and prompt is not None else None
+
+    def http_waiting(self, prompt_id) -> bool:
+        """Whether a streamed question is still open, so a replayed page may show it again."""
+        binding = self._delivered.get(prompt_id) or self._offered.get(prompt_id)
+        return binding is not None and binding.active and self._live_prompt(binding, prompt_id) is not None
 
     def acknowledge_http(self, prompt_id, actor):
         """A response's completed send acknowledges this exact live offer."""
@@ -308,6 +430,13 @@ class ChannelPendingRuntime:
             if other or value != SECRET_STORED or not self._secret_stored(prompt.secret_name):
                 return "invalid"
             return "resolved" if self.inputs.resolve(prompt.id, key, SECRET_STORED) else "invalid"
+        if prompt.kind in OWNER_PROMPTS:
+            if owner is not True:
+                return "unavailable"
+            if prompt.kind == "confirmation" and (cancel or value == "once"):
+                return "resolved" if self.inputs.resolve(prompt.id, key, "cancel" if cancel else "once") else "unavailable"
+            if not cancel:
+                return "invalid"            # a card is decided by its own route, never by an answer here
         if cancel:
             return "resolved" if self.inputs.cancel_prompt(prompt.id, key) else "unavailable"
         if other and (not isinstance(value, str) or not value.strip() or len(value) > 16384
@@ -324,7 +453,8 @@ class ChannelPendingRuntime:
         metadata = {
             key: delivery[key] for key in fields if key in delivery
         }
-        binding = _Binding(self, source, metadata)
+        binding = _Binding(self, source, metadata,
+                           microphone=_MICROPHONE.get() if source.channel == "voice" else None)
         token = _CURRENT.set(binding)
         try:
             yield
@@ -393,6 +523,7 @@ class ChannelPendingRuntime:
                             binding.source.channel, binding.source.sender,
                             binding.delivery.get("chat_id")).admin):
                     return None
+                note_turn_progress()      # waiting for the owner is not a stalled turn (H061)
                 await asyncio.wait({waiter}, timeout=0.5)
             answer = await waiter
             return answer.choice if answer and self._card_eligible(prompt) else None
@@ -434,7 +565,8 @@ class ChannelPendingRuntime:
             binding is None
             or binding.runtime is not self
             or not binding.active
-            or binding.source.channel not in {"telegram", "web"}
+            or binding.source.channel not in {"telegram", "web", "voice"}
+            or binding.unread
             or (binding.source.channel == "web"
                 and ((not callable(binding.http_send) and not binding.http_poll)
                      or not callable(binding.http_current)))
@@ -458,13 +590,18 @@ class ChannelPendingRuntime:
                 return {"ok": False, "reason": "invalid_clarify_args"}
             if len(choices) >= 2 and not choices[0].casefold().endswith("(recommended)"):
                 choices[0] += " (Recommended)"
+        if binding.source.channel == "voice":
+            return await self._ask_aloud(binding, args["question"], choices, args.get("multi_select", False))
+        longest = self.orch.get_setting("agents.clarify_timeout_seconds", 3600)
+        if not binding.shows:
+            longest = min(longest, UNSHOWN_SECONDS) if longest and longest > 0 else UNSHOWN_SECONDS
         try:
             prompt = self.inputs.register_clarify(
                 pending_key(binding.source),
                 args["question"],
                 choices,
                 multi_select=args.get("multi_select", False),
-                timeout_seconds=self.orch.get_setting("agent.clarify_timeout", 3600),
+                timeout_seconds=longest,
             )
         except (TypeError, ValueError, OverflowError, RuntimeError):
             return {"ok": False, "reason": "invalid_clarify_args"}
@@ -508,9 +645,12 @@ class ChannelPendingRuntime:
                     if (not binding.active or not self._allowed(binding.source)
                             or (binding.source.channel != "telegram" and not self._card_eligible(prompt))):
                         return {"ok": False, "reason": "prompt_binding_lost"}
+                    note_turn_progress()
                     await asyncio.wait({waiter}, timeout=0.5)
                 answer = await waiter
             if answer is None:
+                binding.unread = not binding.shows
+                await self._note_unanswered(prompt, binding)
                 return {"ok": False, "reason": "clarify_cancelled_or_timed_out"}
             return {
                 "ok": True,
@@ -525,6 +665,45 @@ class ChannelPendingRuntime:
             if not waiter.done():
                 waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
+
+    async def _ask_aloud(self, binding, question, choices, multi_select):
+        """The question of a turn that was spoken at the hub, asked and answered there (H316)."""
+        longest = self.orch.get_setting("agents.clarify_timeout_seconds", 3600)
+        try:
+            prompt = self.inputs.register_clarify(
+                ("voice", "microphone", "speaker"), question, choices, multi_select=multi_select,
+                timeout_seconds=min(longest, SPOKEN_SECONDS) if longest and longest > 0 else SPOKEN_SECONDS)
+        except (TypeError, ValueError, OverflowError, RuntimeError):
+            return {"ok": False, "reason": "invalid_clarify_args"}
+        text = "\n".join([prompt.question, *(f"{number}. {choice}"
+                                             for number, choice in enumerate(prompt.choices or (), 1))])
+        waiter = asyncio.create_task(self.inputs.wait(prompt), name="spoken-clarify-answer")
+        asking = asyncio.create_task(binding.microphone.ask(str(sanitize_outbound(text))), name="spoken-clarify")
+        try:
+            with native_human_wait_window(deadline=prompt.deadline, current=lambda: self._allowed(binding.source)):
+                while not waiter.done() and not asking.done():
+                    if not self._allowed(binding.source):
+                        return {"ok": False, "reason": "prompt_binding_lost"}
+                    note_turn_progress()
+                    await asyncio.wait({waiter, asking}, timeout=0.5, return_when=asyncio.FIRST_COMPLETED)
+            if asking.done() and (asking.exception() is not None or asking.result() is None):
+                return {"ok": False, "reason": "prompt_delivery_failed"}
+            words = asking.result() if asking.done() else ""
+            answer = spoken_answer(words, prompt.choices, prompt.multi_select)
+            offered = [_without_recommendation(choice) for choice in prompt.choices or ()]
+            if isinstance(answer, str) and answer not in offered and is_stop_phrase(words):
+                await binding.microphone.end_conversation()
+                return {"ok": False, "reason": "clarify_cancelled_or_timed_out"}
+            if not answer or waiter.done() or (isinstance(answer, str) and answer not in offered
+                                               and answer.casefold() in _SPOKEN_CANCEL):
+                return {"ok": False, "reason": "clarify_cancelled_or_timed_out"}
+            return {"ok": True, "user_response": answer, "choices_offered": offered,
+                    "multi_select": prompt.multi_select}
+        finally:
+            self.inputs.cancel_prompt(prompt.id, prompt.key)
+            for task in (waiter, asking):
+                task.cancel()
+            await asyncio.gather(waiter, asking, return_exceptions=True)
 
     def _secret_stored(self, name):
         broker = getattr(self.orch, "secret_broker", None)
@@ -548,10 +727,11 @@ class ChannelPendingRuntime:
 
     def _declared_secret_name(self, name):
         """A key an owner-vouched loaded skill declares as required, passable to code
-        under the code-environment rules (no provider, control or hub credential name)."""
-        from ..code_env import _passable_name
+        under the code-environment rules (no provider, control or hub credential name, and
+        none that decides what a program loads or launches: H270)."""
+        from ..code_env import grantable
 
-        if not _SECRET_NAME.match(name) or not _passable_name(name):
+        if not _SECRET_NAME.match(name) or not grantable(name):
             return False
         loader = getattr(self.orch, "skills", None)
         try:
@@ -609,7 +789,7 @@ class ChannelPendingRuntime:
             prompt = self.inputs.register_secret(
                 pending_key(binding.source), name,
                 why or f"The current task needs the secret {name}.",
-                timeout_seconds=self.orch.get_setting("agent.clarify_timeout", 3600) or 3600)
+                timeout_seconds=self.orch.get_setting("agents.clarify_timeout_seconds", 3600) or 3600)
         except (TypeError, ValueError, OverflowError, RuntimeError):
             return {"ok": False, "reason": "invalid_secret_args"}
         waiter = asyncio.create_task(self.inputs.wait(prompt), name="http-secret-entry")
@@ -631,9 +811,11 @@ class ChannelPendingRuntime:
                     if (not binding.active or not self._allowed(binding.source)
                             or not self._card_eligible(prompt)):
                         return {"ok": False, "reason": "prompt_binding_lost"}
+                    note_turn_progress()
                     await asyncio.wait({waiter}, timeout=0.5)
                 answer = await waiter
             if answer is None or not self._secret_stored(name):
+                await self._note_unanswered(prompt, binding)
                 return {"ok": False, "reason": "secret_not_provided"}
             return {"ok": True, "name": name, "reference": reference, "stored": True}
         finally:
@@ -657,13 +839,11 @@ class ChannelPendingRuntime:
 
 
 def register_clarify_tool(server, orch):
-    getter = getattr(orch, "get_setting", None)
-    try:
-        enabled = callable(getter) and getter(ENABLED_SETTING, False) is True
-    except Exception:
-        enabled = False
-    if not enabled:
-        return False
+    """Both tools stay registered; the owner's switch decides at each message and each call
+    whether the model has them, so it needs no restart (H316)."""
+    def switched_on():
+        return orch.get_setting(ENABLED_SETTING, False) is True
+
     async def clarify(args):
         # A same-instance channel restart retires the old runtime. Resolve at
         # call time so a registered tool cannot retain its closed prompt store.
@@ -678,6 +858,7 @@ def register_clarify_tool(server, orch):
         # H399 — an interactive wait on the user: the rest of the step must not run
         # around (or ahead of) the answer it is waiting for.
         parallel_safe=False,
+        visible=switched_on,
         description="Ask this conversation's user a clarification and wait for their reply.",
         input_schema={
             "type": "object",
@@ -722,6 +903,7 @@ def register_clarify_tool(server, orch):
         # answer arriving mid-turn, so it is read as data, like clarify's.
         untrusted_output=True,
         parallel_safe=False,
+        visible=switched_on,
         description=("Ask the owner, in their terminal, to store a missing API key that an "
                      "installed skill declares as required (an upper-case environment-style name). "
                      "Refused once the turn has read untrusted content. Returns its "

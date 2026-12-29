@@ -93,11 +93,13 @@ class SpyBiTemporal(BiTemporalKG):
     def _record(self, op):
         self.call_threads.setdefault(op, []).append(threading.get_ident())
 
-    def add_fact(self, subject, predicate, obj, valid_from=None,
-                 ingested_at=None, multi=False):
-        self._record("add_fact")
-        return super().add_fact(subject, predicate, obj, valid_from=valid_from,
-                                ingested_at=ingested_at, multi=multi)
+    def state_fact(self, *args, **kwargs):
+        self._record("state_fact")
+        return super().state_fact(*args, **kwargs)
+
+    def learn(self, subject, predicate, obj, **kwargs):
+        self._record("learn")
+        return super().learn(subject, predicate, obj, **kwargs)
 
     def as_of(self, at=None, subject="", predicate=""):
         self._record("as_of")
@@ -124,9 +126,9 @@ class SpyDecay(DecayMemory):
         self._record("forget_candidates")
         return super().forget_candidates(threshold, now=now)
 
-    def reviewed_removal(self, item_id, tiers, review=None):
+    def reviewed_removal(self, item_id, tiers, approval=None, situations=None):
         self._record("reviewed_removal")
-        return super().reviewed_removal(item_id, tiers, review)
+        return super().reviewed_removal(item_id, tiers, approval, situations)
 
 
 class SpyConsolidation(ConsolidationEngine):
@@ -252,11 +254,13 @@ async def test_bitemporal_ops_run_off_the_loop_thread(tmp_path, monkeypatch):
     monkeypatch.setattr(web, "orch", _orch(tmp_path, graph=graph, bitemporal=bt))
 
     await memory_kg.kg_add_fact(_Req({"subject": "A", "predicate": "likes", "object": "B"}))
+    monkeypatch.setattr(memory_kg, "_is_owner", lambda req: True)       # H447: the owner asserts
+    await memory_kg.kg_add_fact(_Req({"subject": "A", "predicate": "likes", "object": "C"}))
     await memory_kg.kg_facts_as_of(subject="A")
     await memory_kg.kg_facts_history(subject="A")
 
     seen = _off_loop_ids(bt.call_threads)
-    assert {"add_fact", "as_of", "history"} <= set(bt.call_threads), bt.call_threads
+    assert {"learn", "state_fact", "as_of", "history"} <= set(bt.call_threads), bt.call_threads
     assert all(tid != loop_tid for tid in seen), (
         f"bitemporal ops ran on the event-loop thread: {bt.call_threads}")
 

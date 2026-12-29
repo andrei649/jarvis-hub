@@ -33,8 +33,8 @@ from pathlib import Path
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.token_arguments import SCOPES, parser
 
-SCOPES = ("admin", "user")
 _DAY = 86400
 
 
@@ -69,7 +69,8 @@ class TokenStore:
     def _hash(token: str) -> str:
         # Tokens carry 256 bits of entropy, so a hash lookup is a safe verification
         # primitive: an attacker can't produce a raw token whose SHA-256 collides.
-        return hashlib.sha256(token.encode()).hexdigest()
+        # Any text is hashed, half a surrogate pair included: a wrong token never raises.
+        return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
 
     def issue(self, scope: str, ttl_days: Optional[float] = None, label: str = "") -> str:
         """Mint a token of *scope*; store only its hash; return the raw token ONCE."""
@@ -248,22 +249,10 @@ def _main(argv: Optional[list[str]] = None) -> int:
         python -m agents.core.security.token_store revoke admin|all [--revoke-env]
         python -m agents.core.security.token_store list
     """
-    import argparse
-
-    parser = argparse.ArgumentParser(prog="token_store", description=_main.__doc__)
-    sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("issue", "rotate"):
-        p = sub.add_parser(name)
-        p.add_argument("scope", choices=SCOPES)
-        p.add_argument("ttl_days", nargs="?", type=float, default=None)
-    p_rev = sub.add_parser("revoke")
-    p_rev.add_argument("scope", choices=(*SCOPES, "all"))
-    p_rev.add_argument("--revoke-env", action="store_true",
-                       help="also supersede the static env token(s)")
-    sub.add_parser("list")
-
-    ns = parser.parse_args(argv)
+    ns = parser("token_store", _main.__doc__).parse_args(argv)
     store = get_token_store()
+    from agents.core import owner_clock
+
     from .auth_audit import wait_pending
 
     if ns.cmd in ("issue", "rotate"):
@@ -280,9 +269,7 @@ def _main(argv: Optional[list[str]] = None) -> int:
         return 0
     if ns.cmd == "list":
         for t in store.list_tokens():
-            exp = "never" if t["expires_at"] is None else time.strftime(
-                "%Y-%m-%d", time.localtime(t["expires_at"])
-            )
+            exp = "never" if t["expires_at"] is None else owner_clock.shown(t["expires_at"], "%Y-%m-%d")
             print(f"{t['scope']:<6} {t['hash_prefix']}  expires={exp}  {t['label']}")
         return 0
     return 1

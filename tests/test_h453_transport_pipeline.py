@@ -24,6 +24,10 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="scheduled scripts ne
 async def _run_local_attempt(runner, job, tasks):
     pending = await runner.fire(job.id)
     assert pending.status == "pending"
+    return await _approve_and_finish(runner, tasks)
+
+
+async def _approve_and_finish(runner, tasks):
     task = tasks[max(tasks)]
     terminal = GovernedTargetRunner(
         _local_registry(), _FakeSandbox(), authorizer=_grant,
@@ -131,4 +135,54 @@ async def test_actual_transport_incomplete_over_16000_never_delivers_or_publishe
         assert store.runs(job.id)[0].status == "failed"
         assert deliveries == [] and prompts == [] and store.outputs.get(job.id) is None
     finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source,delivered", [
+    ("print('disk 41% full')", "disk 41% full"),
+    ("print('X' * 17000)", None),
+], ids=["bounded", "oversized"])
+async def test_an_approved_scripts_output_reaches_the_owners_telegram_once_with_its_run_receipt(
+    tmp_path, scripts, monkeypatch, source, delivered,
+):
+    import json
+
+    import httpx
+
+    from agents.core.channels.telegram import TelegramChannel
+
+    _local_env(tmp_path, monkeypatch)
+    monkeypatch.setenv("AUTONOMY_OWNER_CHAT_ID", "891")
+    (scripts / "watch.py").write_text(source + "\n")
+    requests = []
+
+    async def telegram_api(request):
+        requests.append((request.url.path.rsplit("/", 1)[-1], json.loads(request.content)))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": len(requests)}})
+
+    store, runner, job, tasks, _deliveries, prompts = make_runtime(tmp_path, scripts, delivery=["telegram"])
+    channel = TelegramChannel("fixture-token")
+    await channel.client.aclose()
+    channel.client = httpx.AsyncClient(transport=httpx.MockTransport(telegram_api))
+    runner._orch.channels["telegram"] = channel
+    try:
+        pending = await runner.fire(job.id)
+        assert pending.status == "pending" and requests == [], "nothing is sent before the approval"
+        await _approve_and_finish(runner, tasks)
+        await runner.reconcile_scripts()        # a later sweep repeats nothing
+
+        (run,) = store.runs(job.id)
+        receipts = store.deliveries.list(job_id=job.id)
+        if delivered is None:
+            assert run.status == "failed" and requests == [] and receipts == []
+        else:
+            ((method, sent),) = requests
+            assert (method, int(sent["chat_id"])) == ("sendMessage", 891) and sent["text"].strip() == delivered
+            (receipt,) = receipts
+            assert run.status == "ok" and run.id == pending.id
+            assert (receipt["run_id"], receipt["target"], receipt["status"]) == (run.id, "telegram", "sent")
+        assert prompts == []
+    finally:
+        await channel.client.aclose()
         store.close()

@@ -549,7 +549,7 @@ async def test_egress_rules_keep_the_judge_off(tmp_path, monkeypatch, case, reas
         model = "gpt-5.5-pro"
     judge = remote_judge(monkeypatch, backend, allow=allow, model=model, settings=settings)
     if case == "unknown_provider":
-        monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_PROVIDER", "lmstudio")
+        monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_PROVIDER", "no-such-provider")
     if case == "unsupported_provider":
         monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_PROVIDER", "anthropic")
     if case == "protocol":   # a local-server protocol aimed at a host that mandates Anthropic's

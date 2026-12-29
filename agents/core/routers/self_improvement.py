@@ -1,7 +1,7 @@
 """Self-Improvement dashboard: read-only aggregation of subsystems that already
-exist (error/bug diagnostics, the resource/service Observer, H32 Capability
-Acquisition, H33 Ambient Intelligence, the Proactive Technology Scout) plus one
-convenience settings-bundle "enable" endpoint.
+exist (error/bug diagnostics, the resource/service Observer, the per-turn learning
+loop, H32 Capability Acquisition, H33 Ambient Intelligence, the Proactive Technology
+Scout) plus one convenience settings-bundle "enable" endpoint.
 
 This router adds no new capability of its own — every flag it can flip already
 exists, is already individually toggleable via ``PUT /api/admin/settings/{cat}``,
@@ -55,6 +55,31 @@ def _observer_summary(orch) -> dict:
     except Exception:
         logger.warning("self-improvement: observer status failed", exc_info=True)
         return {"enabled": True, "status": "unavailable"}
+
+
+def _cognition_summary(orch) -> dict:
+    """The per-turn learning loop: its two switches, today's count against the daily limit,
+    when it last reviewed a turn and what became of the last one. Counts and reason codes
+    only, never what a review kept."""
+    cognition = getattr(orch, "cognition", None)
+    if cognition is None:
+        return {"enabled": False, "review_enabled": False, "available": False}
+    out: dict = {"enabled": False, "review_enabled": False, "available": False}
+    try:
+        out["enabled"] = bool(cognition.enabled())
+        out["review_enabled"] = bool(cognition.sub_enabled("review_enabled"))
+        reviewer = getattr(orch, "reviewer", None)
+        if reviewer is None:
+            return out
+        status = reviewer.status()
+    except Exception:
+        logger.warning("self-improvement: learning loop status failed", exc_info=True)
+        return out
+    out["available"] = bool(status.get("available"))
+    for key in ("reviews_today", "cut_offs_today", "daily_budget", "last_review_at"):
+        out[key] = status.get(key)
+    out["last_review"] = status.get("last_outcome")
+    return out
 
 
 def _acquisition_summary(orch) -> dict:
@@ -112,6 +137,7 @@ async def self_improvement_status():
         "generated_at": time.time(),
         "errors": _errors_summary(),
         "observer": _observer_summary(orch),
+        "cognition": _cognition_summary(orch),
         "acquisition": _acquisition_summary(orch),
         "ambient": _ambient_summary(orch),
         "tech_scout": _tech_scout_summary(orch),
@@ -159,6 +185,11 @@ async def self_improvement_enable():
         changed = [k for k in values if k not in skipped]
         await _audit_settings_change(category, changed)
         applied[category] = {k: (k not in skipped) for k in values}
+    # In force now, not at the settings watcher's next round (up to 30 s): the panel reads
+    # the status again as soon as this answers.
+    reload = getattr(get_orch(), "load_runtime_settings", None)
+    if callable(reload):
+        reload()
     return nocache_json({"applied": applied})
 
 

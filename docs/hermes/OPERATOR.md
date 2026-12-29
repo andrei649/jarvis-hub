@@ -14,6 +14,8 @@ python scripts/hermes_runtime.py status
 
 Configure any desired provider in the private Hermes profile under `$JARVIS_HOME/hermes-runtime/home`. In the Hub environment, set `JARVIS_HERMES_ENABLED=1`, `JARVIS_ACTION_KERNEL=1`, and `JARVIS_TASK_MEDIATION=enforce`; start the Hub normally. Set the Hub's global autonomy mode to **AUTO** in Admin (the `/autonomy/mode` setting). `off` refuses canonical approval dispatch. Governed approval also requires the Hub's signed IntentLog and canonical TaskQueue in the same private data root; keep their persistent state intact across restarts. The runtime stays default-off without setup, and safe mode disables it. The CLI requires the Hub admin credential in `JARVIS_ADMIN_TOKEN`; load it through your usual private environment or secret manager. The CLI has no token argument and never prints the credential.
 
+While you refuse websites or list the only hosts programs may reach, the worker does not start, and a running one is stopped: it has web tools and a network of its own that the Hub cannot check. `status` and the start request say so (`child_network_not_held`). Add `hermes` to `security.child_network_open` to run it anyway, without those lists. See `docs/EGRESS_INVARIANTS.md`.
+
 ## Inspect and operate
 
 Run these from the repository root with the Hub on its default `http://127.0.0.1:8080` address:

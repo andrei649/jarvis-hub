@@ -207,13 +207,13 @@ def test_default_no_retry_stream_obeys_total_deadline(route, monkeypatch):
 
     class SlowResponse(httpx.AsyncByteStream):
         async def __aiter__(self):
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(60)
             yield b'{"choices":[{"message":{"content":"late answer"}}]}'
 
         async def aclose(self):
             closed.append(True)
 
-    monkeypatch.setattr(vlm, "VISION_GENERATION_TIMEOUT", 0.01)
+    monkeypatch.setattr(vlm, "VISION_GENERATION_TIMEOUT", 1.0)      # time enough to send the request on a busy machine
     route.response = lambda: httpx.Response(200, stream=SlowResponse())
     response = route.client.post(DESCRIBE, json=approved_body(route))
     assert response.status_code == 502

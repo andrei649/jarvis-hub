@@ -2,6 +2,7 @@
 
 import asyncio
 from contextvars import copy_context
+from pathlib import Path
 
 import pytest
 
@@ -13,8 +14,10 @@ from agents.core.file_tools import (
     register_file_tools,
 )
 from agents.core.kanban.context import KanbanContext, kanban_scope
+from agents.core.kanban.upstream import kanban_db as kb
 from agents.core.kanban.workspace_context import current_workspace, workspace_scope
 from agents.core.tool_rpc import ToolRPCServer
+from tests.platform_marks import make_reparse_link
 from tests.test_h487_consent_runtime_integration import consent_runtime  # noqa: F401
 
 
@@ -170,3 +173,28 @@ async def test_unbound_owner_board_scope_preserves_normal_terminal_approval_inta
             {"tool": "terminal_run", "args": {"target": "local-host", "command": "pwd"}}, actor="jarvis")
     assert answer["reason"] == "approval_required" and answer["task_id"] > 0
     assert len(runtime.q.list()) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_attachment_replaced_by_a_link_is_refused_and_so_is_a_stale_run(tmp_path):
+    rpc, _ = server(tmp_path)
+    board = KanbanContext(tmp_path / "board-home", "owner", can_mutate=True)
+    with kanban_scope(board), kb.connect_closing() as conn:
+        tid = kb.create_task(conn, title="scene", assignee="jarvis")
+        kb.store_attachment_bytes(conn, tid, "still.txt", b"still")
+        kb.store_attachment_bytes(conn, tid, "swapped.txt", b"swapped")
+        still, swapped = (row.stored_path for row in kb.list_attachments(conn, tid))
+    Path(swapped).unlink()
+    make_reparse_link(Path(swapped), tmp_path / "owner" / "notes.txt", scratch_root=tmp_path)
+    context, cwd = worker(tmp_path, tid)
+    live = [True]
+
+    async def read(path):
+        return await rpc.handle({"tool": "file_read", "args": {"path": path}})
+
+    with kanban_scope(context), workspace_scope(cwd, still_current=lambda: live[0]):
+        assert (await read(still))["result"]["content"] == "still"
+        assert (await read(swapped))["reason"] == "outside_scope"
+        live[0] = False
+        assert (await read(still))["reason"] == "outside_scope"
+    assert (await read(still))["reason"] == "outside_scope"  # the owner's own turn: no card, no door

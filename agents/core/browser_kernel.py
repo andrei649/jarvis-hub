@@ -26,6 +26,11 @@ Two orderings are deliberate and tested:
 * A Kernel GRANT alone cannot open the physical mutating method. Its post-Kernel
   task-bound scope must still be live when the method is entered.
 
+A plan from a turn that read text from outside is held to more: the Kernel takes the owner's
+receipt for it only when the card said so (:data:`OUTSIDE_NOTE`) and a person accepted that very
+card (:func:`browser_receipt_covers_outside_text`). What comes from an outside caller itself
+(``inbound``, ``external``) is not covered by any receipt.
+
 The executor owns no policy of its own. The allowlist, SSRF filter and pinned
 transport stay in `browser_agent` and `browser_transport`, where they already are.
 """
@@ -46,6 +51,7 @@ from agents.core.automation_contracts import ContractTemplate, predicate
 from agents.core.browser_session import SessionRefused
 from agents.core.capability_actions import CapabilityActionAPI, PerformContext, PerformResult
 from agents.core.kernel import Action, Decision, Verdict
+from agents.core.security.taint import TAINTED_RECALL_ORIGIN, mark_if_untrusted
 
 logger = logging.getLogger("jarvis.browser.kernel")
 
@@ -57,8 +63,17 @@ CAPABILITY = "action:browser.step"
 MAX_ACTION_CHARS = 32
 MAX_ARG_CHARS = 2_000
 MAX_ARGS = 20
-APPROVED_MUTATIONS = frozenset({'click', 'type', 'submit', 'scroll', 'back', 'press'})
-APPROVED_READS = frozenset({'navigate', 'extract', 'snapshot', 'wait', 'console', 'get_images'})
+#: Steps only the hub's own browser has (H306, H538). A browser that a program or the owner attached never gets one.
+OWN_BROWSER_ONLY = frozenset({'dialog', 'read_js', 'execute_js', 'vision'})
+APPROVED_MUTATIONS = frozenset({'click', 'type', 'submit', 'scroll', 'back', 'press', 'dialog', 'execute_js'})
+APPROVED_READS = frozenset({'navigate', 'extract', 'snapshot', 'wait', 'console', 'get_images', 'read_js', 'vision'})
+
+#: On the card of a plan whose turn read text from outside, before anything else it says.
+OUTSIDE_NOTE = (
+    'The chat that asks for this has read text from outside, such as a web page or a message of another '
+    'agent, and that text may have shaped the plan. Read every step before you approve.')
+#: What decides a card without a person having read it.
+MACHINE_DECIDERS = frozenset({'policy', 'smart_approval'})
 
 
 @dataclass(frozen=True)
@@ -110,9 +125,29 @@ def browser_receipt_matches(action: Action) -> bool:
     try:
         return (action.kind == KIND and action.agent == getattr(task, 'agent', None)
                 and action.origin == getattr(task, 'origin', None)
-                and payload == expected and receipt.current() is True)
+                # The worker's gate marks a payload with where it came from. No other mark fits.
+                and payload in (expected, mark_if_untrusted(expected, action.origin))
+                and receipt.current() is True)
     except Exception:
         return False
+
+
+def accepted_by_a_person(task: object) -> bool:
+    """Whether somebody accepted the card of *task*, rather than a rule or a judge."""
+    decided_by = str(getattr(task, 'decided_by', None) or '').lower()
+    return getattr(task, 'decision', None) == 'accept' and bool(decided_by) and decided_by not in MACHINE_DECIDERS
+
+
+def browser_receipt_covers_outside_text(action: Action) -> bool:
+    """Whether the approval of this exact step was given in the knowledge that the turn which asked had read text
+    from outside. Only for a turn of the owner's (``recall:untrusted``), and only when a person accepted a card
+    that said so. That is the decision the Kernel's taint escalation asks for; there is no other to wait for."""
+    receipt = _APPROVED_STEP.get()
+    if receipt is None or action.origin != TAINTED_RECALL_ORIGIN or not browser_receipt_matches(action):
+        return False
+    payload = getattr(receipt.task, 'payload', None)
+    return (isinstance(payload, dict) and accepted_by_a_person(receipt.task)
+            and str(payload.get('privacy_note') or '').startswith(OUTSIDE_NOTE))
 
 
 @contextmanager
@@ -154,7 +189,7 @@ def _action_for(receipt: _ApprovedStep) -> Action:
         payload['session_generation'] = receipt.session_generation
     return Action(
         kind=KIND, agent=receipt.task.agent, title=f"Browser {step['action']}",
-        payload=payload, origin=receipt.task.origin,
+        payload=mark_if_untrusted(payload, receipt.task.origin), origin=receipt.task.origin,
     )
 
 

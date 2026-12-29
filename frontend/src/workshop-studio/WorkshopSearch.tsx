@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet } from '../api/client';
 import { onOwnerSession } from '../api/owner-session';
-import { historyOwnerKey, searchHistory, type Hit as ChatHit, type HistoryPage } from '../chat-history-search';
+import { historyOwnerKey, searchHistory, sourcePagePath, type Hit as ChatHit, type HistoryPage } from '../chat-history-search';
 import './WorkshopSearch.css';
+import { defineStrings } from '../frame/strings';
 
 type WorkshopHit = { kind: 'project' | 'source' | 'artifact'; board_id: string; card_id?: string;
   source_id?: string; version?: number; title: string; snippet: string };
@@ -10,7 +11,7 @@ const validWorkshopHit = (hit: any): hit is WorkshopHit => hit && ['project', 's
   && typeof hit.board_id === 'string' && hit.board_id.length <= 64 && typeof hit.title === 'string' && hit.title.length <= 140
   && typeof hit.snippet === 'string' && hit.snippet.length <= 180;
 
-const copy = {
+const copy = defineStrings({
   en: { heading: 'Find saved work', query: 'Search projects, sources, artifacts and chats', search: 'Search',
     workshop: 'Workshop results', chats: 'Chat results', empty: 'No matching saved work.', open: 'Open exact result',
     board: 'Open board', version: 'Version', sources: 'Sources', linked: 'Linked cards', usedBy: 'Used by',
@@ -31,7 +32,7 @@ const copy = {
     chatPage: 'Pagina conversațiilor', previousChatPage: 'Pagina anterioară din conversații',
     nextChatPage: 'Pagina următoare din conversații', searchChanged: 'Căutarea conversațiilor s-a schimbat. Caută din nou.',
   },
-};
+});
 
 export function WorkshopSearch({ lang, onOpenBoard }: { lang: string; onOpenBoard?: (boardId: string) => void }) {
   const s = lang === 'ro' ? copy.ro : copy.en;
@@ -121,7 +122,7 @@ export function WorkshopSearch({ lang, onOpenBoard }: { lang: string; onOpenBoar
     const owner = historyOwnerKey();
     setBusy(true); setError(''); setItem(null);
     try {
-      const transcript: any = await apiGet(`/sessions/${encodeURIComponent(hit.session_id)}/transcript?references=true`,
+      const transcript: any = await apiGet(sourcePagePath(hit.session_id, hit.turn),
         { admin: true, timeoutMs: 12000 });
       const turn = Array.isArray(transcript?.turns) && transcript.turns.length <= 100
         ? transcript.turns.find((row: any) => row.turn === hit.turn) : null;

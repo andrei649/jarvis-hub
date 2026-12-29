@@ -319,7 +319,7 @@ async def test_real_telegram_ingress_preserves_group_and_forum_metadata(monkeypa
 
     monkeypatch.setenv("JARVIS_INBOUND_BATCH_MS", "0")
     channel, received = _channel()
-    await _drain(channel, [_message("@nerva_bot hi", message_thread_id=10)])
+    await _drain(channel, [_message("@nerva_bot hi", message_thread_id=10, is_topic_message=True)])
     assert received[0][1]["chat_type"] == "supergroup"
     assert received[0][1]["message_thread_id"] == 10
 
@@ -332,7 +332,7 @@ async def test_batched_telegram_topics_never_merge_and_keep_their_metadata(monke
     channel, received = _channel()
     try:
         for topic in (10, 20):
-            message = _message("@nerva_bot hi", message_thread_id=topic)["message"]
+            message = _message("@nerva_bot hi", message_thread_id=topic, is_topic_message=True)["message"]
             await channel._handle_message_content(message, 42, GROUP, message["text"], None)
         assert len(channel._batch) == 2
         await channel._flush_all_turns()
@@ -609,9 +609,9 @@ async def test_batched_voice_mark_and_transcript_echo_do_not_cross_forum_topics(
     monkeypatch.setenv("JARVIS_INBOUND_BATCH_MS", "1000")
     ch, client, synth = _channel(tmp_path, mode=VOICE)
     ch._echo_transcripts = lambda: True
-    voice = {"chat": {"id": 42, "type": "supergroup"}, "message_thread_id": 10,
+    voice = {"chat": {"id": 42, "type": "supergroup"}, "message_thread_id": 10, "is_topic_message": True,
              "caption": "@nerva_bot question", "voice": {"file_id": "synthetic", "file_size": 100}}
-    typed = {"chat": {"id": 42, "type": "supergroup"}, "message_thread_id": 20}
+    typed = {"chat": {"id": 42, "type": "supergroup"}, "message_thread_id": 20, "is_topic_message": True}
     await ch._handle_message_content(voice, 42, 42, voice["caption"], classify(voice))
     echo = next(body["json"] for method, body in client.calls if method == "sendMessage")
     assert echo["message_thread_id"] == 10

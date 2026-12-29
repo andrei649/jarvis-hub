@@ -63,6 +63,8 @@ import secrets
 import shutil
 import socket
 import stat
+import struct
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -213,12 +215,30 @@ def _boot_id() -> str:
         return ""
 
 
+def _mac_start(pid: int) -> str:
+    """When *pid* started, to the microsecond, as macOS keeps it (``proc_pidinfo``, PROC_PIDTBSDINFO); ""
+    for a process that has ended, or one of another user."""
+    import ctypes
+
+    size = 136                                           # struct proc_bsdinfo; its last two fields are the start
+    info = ctypes.create_string_buffer(size)
+    try:
+        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo(int(pid), 3, ctypes.c_uint64(0), info, size) != size:
+            return ""
+    except (OSError, AttributeError, ValueError):
+        return ""
+    seconds, fraction = struct.unpack_from("=QQ", info.raw, 120)
+    return f"{seconds}.{fraction:06d}"
+
+
 def _start_token(pid: int) -> str:
     """What tells this pid from a later process given the same number: the start tick
-    since boot on Linux, the creation time on Windows, or "" when unknown."""
+    since boot on Linux, the time it started on Windows and macOS, or "" when unknown."""
     if _WINDOWS:
         process = _windows_process(pid)
         return process[1] if process else ""
+    if sys.platform == "darwin":
+        return _mac_start(pid)
     try:
         text = Path(f"/proc/{pid}/stat").read_text(encoding="ascii", errors="replace")
     except (OSError, ValueError):

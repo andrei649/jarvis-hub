@@ -481,6 +481,32 @@
 }
 .ap-mini-dot { flex: none; width: 7px; height: 7px; border-radius: var(--n-r-pill); background: var(--n-ok); }
 
+/* ---------- the owner's own theme (owner-theme.tsx) -------------------------------------- */
+.ap-own { display: grid; gap: var(--n-s-4); min-width: 0; }
+.ap-own-top { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: var(--n-s-5); align-items: start; }
+.ap-own-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: var(--n-s-3); }
+.ap-pick { display: grid; gap: var(--n-s-1); min-width: 0; max-width: 320px; color: var(--n-text-2); font-size: var(--n-fs-label); line-height: var(--n-lh-label); }
+.ap-own-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--n-s-4) var(--n-s-5); }
+.ap-own-group { min-width: 0; margin: 0; padding: var(--n-s-2) 0 0; border: 0; border-top: 1px solid var(--n-rule); }
+.ap-own-group legend { padding: 0 var(--n-s-2) 0 0; color: var(--n-text); font-size: var(--n-fs-label); font-weight: var(--n-w-semi); }
+.ap-own-role { display: flex; align-items: center; gap: var(--n-s-2); min-height: 36px; font-size: var(--n-fs-label); }
+.ap-own-role label { display: flex; flex: 1 1 auto; align-items: center; gap: var(--n-s-2); min-width: 0; }
+.ap-own-role code { color: var(--n-text-2); font-family: var(--n-font-mono); font-size: var(--n-fs-meta); }
+.ap-own-role input { flex: none; width: 36px; height: 28px; padding: 2px; }
+.ap-own-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-2) var(--n-s-3); }
+.ap-reset-ask { display: grid; gap: var(--n-s-3); }
+@media (max-width: 759px) { .ap-own-top { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------- themes from elsewhere (theme-install.tsx) ------------------------------------ */
+.ap-ask { flex: 1 1 260px; min-width: 0; max-width: 480px; }
+.ap-found { display: grid; align-content: start; gap: var(--n-s-2); min-width: 0; }
+.ap-found summary { cursor: pointer; }
+.ap-terms { max-height: 220px; margin: var(--n-s-2) 0 0; padding: var(--n-s-2); overflow: auto; background: var(--n-bg-2); font-family: var(--n-font-mono); font-size: var(--n-fs-meta); white-space: pre-wrap; }
+.ap-kept { display: grid; margin: 0; padding: 0; list-style: none; }
+.ap-kept > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--n-s-2) var(--n-s-3); padding: var(--n-s-2) 0; border-top: 1px solid var(--n-rule); }
+.ap-kept-words { display: grid; flex: 1 1 260px; gap: var(--n-s-1); min-width: 0; overflow-wrap: anywhere; font-size: var(--n-fs-label); }
+.ap-kept-words code { color: var(--n-text-2); font-family: var(--n-font-mono); font-size: var(--n-fs-meta); }
+
 /* ---------- forced colours: backgrounds and shadows are dropped, so state moves to rules -- */
 @media (forced-colors: active) {
   .ap-opt-text { border-bottom-style: none; padding-bottom: 2px; }
@@ -489,3 +515,7 @@
   .ap-opt input:is(:disabled, [aria-disabled="true"]) + .ap-opt-text { border-bottom-style: dashed; padding-bottom: 0; }
   .ap-card[aria-pressed="true"] .ap-frame { border-width: 3px; }
 }
+
+/* ---------- notifications (notification-settings.tsx): this browser's own choice ------- */
+.ap-after { margin-top: var(--n-s-6); }
+.ap-tick { display: flex; align-items: baseline; gap: var(--n-s-2); min-height: var(--n-control-h-sm); }

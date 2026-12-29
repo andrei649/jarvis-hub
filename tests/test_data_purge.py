@@ -92,6 +92,27 @@ def test_backup_first_is_recoverable(data_root, tmp_path):
     assert _count(target / "missions.db", "missions") == 4
 
 
+@pytest.mark.parametrize("secret", [None, "a passphrase of the owner"], ids=["generated key", "passphrase"])
+def test_the_recovery_archive_still_opens_when_the_key_directory_is_inside_the_data_root(data_root, monkeypatch, secret):
+    """A container whose home is the data volume: the forget must not erase the key of its own archive."""
+    from agents.core import backup
+
+    for name in ("JARVIS_BACKUP_KEY", "JARVIS_SECRET_KEY", "NERVA_BACKUP_KEY", "NERVA_SECRET_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    if secret:
+        monkeypatch.setenv("JARVIS_BACKUP_KEY", secret)
+    keys = data_root / ".config" / "jarvis"
+    monkeypatch.setenv("JARVIS_KEY_DIR", str(keys))
+    stray = data_root / "notes" / "backup.cipher.key"          # only called so
+    stray.parent.mkdir()
+    stray.write_text("my words", encoding="utf-8")
+    report = dp.purge_data(source_root=str(data_root), backup_first=True)
+    assert report["ok"] and backup.verify_backup(report["backup"]["archive"])["ok"]
+    kept = ".config/jarvis/backup.cipher." + ("salt" if secret else "key")
+    assert report["purged"]["sweep"]["kept_keys"] == [kept] and report["backup"]["key_note"]
+    assert not stray.exists()
+
+
 def test_refuses_when_backup_unverifiable(data_root, monkeypatch):
     monkeypatch.setattr(dp._backup, "verify_backup", lambda *_a, **_k: {"ok": False})
     with pytest.raises(dp.PurgeError):

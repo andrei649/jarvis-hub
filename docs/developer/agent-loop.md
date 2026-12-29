@@ -50,7 +50,7 @@ context window (an unusable one → `WINDOW_INVALID`), opens the provider-replay
 (a replay that cannot be honoured → `REPLAY_REFUSED`), and runs the loop as a child
 task in a copied context. The loop itself first checks the conversation clock it
 inherited (`agents/core/conversation_clock.py::clock_scope`): a clock whose owning turn
-has already ended → `TURN_REVOKED`, so work started late never runs on a finished turn. On the deadline it returns `DEADLINE`; a child that ignores
+has already ended → `TURN_REVOKED`, so work started late never runs on a finished turn. On the deadline it returns `DEADLINE`, with the tools that ran; a child that ignores
 cancellation is detached and blocks `can_run` until it ends, so orphans never pile up.
 Whatever untrusted-content taint the loop raised is carried back to the caller's
 context (`_carry_turn_taint`).
@@ -64,7 +64,12 @@ context (`_carry_turn_taint`).
    goal with no registered capability is reported as a gap → `NO_CAPABILITY`.
 2. **The transcript.** `[system, user]`, where the system prompt is
    `_guided_system`: the clocked base prompt plus optional operating guidance built
-   over the exact offer (never tool authority).
+   over the exact offer (never tool authority). How a reply is shown comes from
+   `agents/core/session_runtime.py::presentation`: the turn's channel, or, for a question
+   over `POST /chat`, where the client says it reads the reply (`X-Nerva-Terminal: 1`,
+   `X-Nerva-Spoken: 1`). A worker of the board is told its card, an owner's turn at the
+   board how the board works. `llm.operating_guidance` switches each block and replaces
+   the text of a surface.
 3. **Budgets.** An iteration budget (`llm.tool_loop_max_iterations`, default 8, hard
    cap 32), at most 8 executed calls per model step, an optional per-tool cap, the
    stall observer (`agents/core/tool_loop_guardrails.py::StallObserver`), and the
@@ -73,7 +78,9 @@ context (`_carry_turn_taint`).
 Then, **each iteration**:
 
 1. **Steering.** Messages the owner sent mid-turn
-   (`agents/core/steering.py::prepare_steering_rows`) are appended as user rows.
+   (`agents/core/steering.py::prepare_steering_rows`) are appended as user rows. A redirect
+   (`steering.redirect`) also ends the model request in flight: the round is not counted, and the
+   next one reads what was already shown and then the message.
 2. **Compaction.** `_compact_context` folds older tool results into bounded envelopes
    until the transcript fits the window. Messages are never dropped or reordered (every
    tool result keeps answering its call — providers validate that); only content
@@ -127,7 +134,16 @@ Then, **each iteration**:
    per-tool cap hit → `TOOL_CALL_LIMIT`; a stall halt →
    `REPEATED_CALL` / `FAILING_TOOL`.
 
-When the budget runs out: `ITERATION_LIMIT`, with a reply that says so.
+**Near and at the limit** (`agents/core/turn_wrap_up.py::WrapUp`). `_run_turn` opens one
+`agents/core/iteration_budget.py::TurnBudget`, which holds the deadline and the iterations; it ends a
+little before the answer it is part of. A tool call runs in a share of what is left, and code inside it
+asks `time_for(kind, default)` for its own limit. From 80 % of either on, the model is asked once to
+finish, with its tools. When the iterations are used up, or only the time that the tools had to leave is
+left, it gets one more request without tools. The exit is `ITERATION_LIMIT` or `DEADLINE`, with the
+model's last words, or, when there are none, a list of the tools that ran.
+
+A request that does not fit in `llm.turn_cost_cap_usd` after tools have run ends the loop with
+`COST_LIMIT`: the reply says why and which tools ran.
 
 ## 3. Everything the loop reports
 
@@ -136,7 +152,9 @@ When the budget runs out: `ITERATION_LIMIT`, with a reply that says so.
   `tool_loop_stall_notice`, `tool_offer_refreshed`, `tool_call_id_rewritten` with the
   provider's own id in `provider_call_id`, `tool_call_duplicate_dropped` under the id
   of the call that ran (also in `same_as`) with the dropped copy's provider id in
-  `provider_call_id`, ...) go to the agent's sink and
+  `provider_call_id`, or with status `replayed` under the copy's own id when an earlier
+  response of the turn arrived again: that call is answered `already_answered` and not
+  run again, ...) go to the agent's sink and
   into `agents/core/observability/tool_events.py`: bounded, in memory, names and
   reasons only — never arguments or results. Read them with `nerva tools` or
   `GET /api/admin/tool-events`.
@@ -151,7 +169,15 @@ When the budget runs out: `ITERATION_LIMIT`, with a reply that says so.
   `agents/core/trajectory.py::TrajectoryRecorder`. On the plain path
   `Agent._generate_response` re-notes the prompt after folding steering into it, so the
   saved human turn is the one sent. `Agent.generate_response` adds the reply and saves
-  one redacted record per turn under `<data root>/trajectories/<session>.jsonl`. Export
+  one redacted record per turn under `<data root>/trajectories/<session>.jsonl`. A turn
+  that ends in a cancellation or an error is saved with the steps it reached and no
+  reply, then the exception goes on: `completed` is false, `exit_reason` is
+  `interrupted` (cancelled from outside: a Stop, a dropped connection, a shutdown, or the
+  time limit of the job or workflow step it was part of), `deadline` (the agent's own limit,
+  `agents/core/trajectory.py::time_limit`, ran out) or `error`, and a call the model got
+  no result for has `unanswered: true` (the tool itself may have run). In an export
+  those calls are listed under `unanswered_tool_calls`, and `--completed-only` leaves
+  every unfinished turn out. Export
   it as ShareGPT with `nerva sessions export <session> --sharegpt` or
   `GET /sessions/{id}/trajectories`: the system turn carries the tools as a Hermes
   `<tools>[{name, description, parameters, required: null}]</tools>` block, every gpt

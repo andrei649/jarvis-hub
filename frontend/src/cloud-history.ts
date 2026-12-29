@@ -10,6 +10,8 @@ export interface CloudHistorySend {
   cloudHistory: CloudHistoryPreview;
   reviewedMessage: string;
   awaitAdmission: true;
+  /** H364: the model the review named, when one was chosen for this message. */
+  turnModel?: { provider: string; model: string };
 }
 
 export function cloudHistoryPreview(value: unknown, sessionId: string, agent: string): CloudHistoryPreview | null {

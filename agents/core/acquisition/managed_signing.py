@@ -11,6 +11,7 @@ import tempfile
 import threading
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from agents.core.paths import data_path
@@ -47,10 +48,46 @@ class ManagedSigningKeyStore:
         self.root.mkdir(parents=True, exist_ok=True)
         self.root = self.root.resolve()
         self.path = self.root / "keys.enc"
-        self._cipher = SecretStore(self.root / "key-cipher.json")
         self._max_versions = max(2, min(32, int(max_versions)))
         self._lock = threading.RLock()
         self._state: dict | None = None
+        self._seen: tuple[int, ...] | None = None
+
+    @cached_property
+    def _cipher(self) -> SecretStore:
+        # Opened when it is first needed: a locked keychain refuses signing, not the start of the hub.
+        return SecretStore(self.root / "key-cipher.json")
+
+    def trouble(self) -> str | None:
+        """Why the key file on the disk cannot sign now: ``missing``, another reason, or None when it can."""
+        try:
+            if self._on_disk() is None:
+                return "missing"
+            self.active_identity()
+        except SigningError as exc:
+            return str(exc.__cause__ or exc)
+        return None
+
+    def _on_disk(self) -> tuple[int, ...] | None:
+        """What tells one key file from the next; None when there is none."""
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise SigningError("signing key store cannot be read") from exc
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    def _open(self, token: bytes) -> bytes:
+        """The key file's text. The cipher this process signs with is tried first; when the whole folder
+        was replaced since, the file belongs to the one on the disk now."""
+        if (opened := vars(self).get("_cipher")) is not None:
+            with suppress(SecretStoreError):
+                return opened.decrypt_bytes(token)
+        cipher = SecretStore(self.root / "key-cipher.json")
+        raw = cipher.decrypt_bytes(token)
+        self._cipher = cipher
+        return raw
 
     def provision(self, *, key_id: str, version: int, key: bytes) -> None:
         token = self._validate_key_id(key_id)
@@ -136,15 +173,19 @@ class ManagedSigningKeyStore:
 
     def _load(self) -> dict:
         with self._lock:
-            if self._state is not None:
+            # Kept only while the file on the disk is the one it was read from: another store over
+            # the same folder may create the first key (H353), and the folder may be lost or put back.
+            seen = self._on_disk()
+            if seen is not None and seen == self._seen and self._state is not None:
                 return self._state
-            if not self.path.exists():
-                self._state = {"schema": 1, "active": None, "keys": []}
-                return self._state
+            self._state = None
+            if seen is None:
+                vars(self).pop("_cipher", None)         # the next key is written with the cipher that is there then
+                return {"schema": 1, "active": None, "keys": []}
             if self.path.is_symlink():
                 raise SigningError("signing key store cannot be a symlink")
             try:
-                state = json.loads(self._cipher.decrypt_bytes(self.path.read_bytes()).decode("utf-8"))
+                state = json.loads(self._open(self.path.read_bytes()).decode("utf-8"))
                 if state.get("schema") != 1 or not isinstance(state.get("keys"), list):
                     raise ValueError("invalid signing key schema")
                 if len(state["keys"]) > self._max_versions:
@@ -163,12 +204,16 @@ class ManagedSigningKeyStore:
                 KeyError,
             ) as exc:
                 raise SigningError("cannot decrypt or validate managed signing keys") from exc
-            self._state = state
+            self._state, self._seen = state, seen
             return state
 
     def _commit(self, state: dict) -> None:
         raw = _canonical(state)
-        token = self._cipher.encrypt_bytes(raw)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            token = self._cipher.encrypt_bytes(raw)
+        except (OSError, SecretStoreError) as exc:
+            raise SigningError("the cipher of the managed signing keys is unavailable") from exc
         temporary: str | None = None
         try:
             with tempfile.NamedTemporaryFile(dir=self.root, prefix=".keys-", delete=False) as handle:
@@ -184,7 +229,7 @@ class ManagedSigningKeyStore:
             if temporary:
                 with suppress(OSError):
                     Path(temporary).unlink(missing_ok=True)
-        self._state = state
+        self._state, self._seen = state, self._on_disk()
 
     @staticmethod
     def _validate_key_id(value: str) -> str:

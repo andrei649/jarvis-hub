@@ -8,6 +8,8 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 
+from agents.core.persistence.shared_file import one_writer
+
 ACTIVE = ("queued", "running", "waiting")
 ORIGINS = ("manual", "first_run", "first_run_asked", "catch_up")
 
@@ -25,7 +27,7 @@ def identity(job):
 class ManualDispatch:
     def __init__(self, store):
         self.store = store
-        with store._lock:
+        with store._lock, one_writer(store._conn):
             store._conn.execute("""CREATE TABLE IF NOT EXISTS job_requests (
                 id TEXT PRIMARY KEY, job_id TEXT NOT NULL, status TEXT NOT NULL,
                 created_at TEXT NOT NULL, fingerprint TEXT NOT NULL, run_id INTEGER,
@@ -50,7 +52,6 @@ class ManualDispatch:
             store._conn.execute(
                 "CREATE INDEX IF NOT EXISTS job_request_keys_request ON job_request_keys(request_id)"
             )
-            store._conn.commit()
 
     @contextmanager
     def gate(self, job_id, *, delivery=False):
@@ -236,8 +237,11 @@ class ManualDispatch:
             s._conn.execute("UPDATE job_requests SET status='running' WHERE id=?", (request_id,))
             return row["origin"] or "manual"
 
-    async def drain(self, runner):
+    async def drain(self, runner, *, job_id=None):
+        """Run what is queued, or only what is queued for *job_id*."""
         for row in self.outstanding():
+            if job_id is not None and row["job_id"] != job_id:
+                continue
             if row["status"] == "waiting":
                 current = self.get(row["id"])
                 if current is not None and current["status"] != "waiting":
@@ -279,6 +283,9 @@ class ManualDispatch:
 
     async def _run_queued(self, runner, row):
         """Caller holds the per-job gate and, when available, admission."""
+        left_to_hub, job = getattr(runner, "left_to_hub", None), self.store.get(row["job_id"])
+        if left_to_hub is not None and job is not None and left_to_hub(job):
+            return      # stays queued for the hub, which has what this process lacks (H452)
         origin = self.claim(row["id"])
         if not origin:
             current = self.get(row["id"])

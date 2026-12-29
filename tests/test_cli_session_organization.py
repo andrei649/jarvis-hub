@@ -266,17 +266,19 @@ def backend(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("action", ["rename", *ACTIONS])
-def test_actual_routes_allow_native_guest_but_owner_fence_imports(backend, action):
+def test_actual_routes_keep_a_guest_out_of_the_owners_chats_and_serve_the_owner(backend, action):
     from agents.core.foreign_history import status
     backend.guest = True
     before = backend.cp._conn.execute("SELECT * FROM session_imports WHERE session_id=?", (backend.imported,)).fetchone()
     code, out, err = run(backend, *args_for(action, backend.imported), "--json")
     assert code == EXIT_AUTH and not out and err
     assert len(backend.calls) == 1
-    # Guest native mutations remain supported by existing user-guarded routes.
+    # H435: a guest organises the guests' own chats only; this one is the owner's.
+    code, out, err = run(backend, *args_for(action), "--json")
+    assert code == EXIT_AUTH and not out and err
+    backend.guest = False
     code, out, err = run(backend, *args_for(action), "--json")
     assert code == EXIT_OK and not err and json.loads(out) == receipt(action)
-    backend.guest = False
     # Rename chooses a distinct name to avoid the native title collision.
     args = [action, backend.imported, "Imported name"] if action == "rename" else [action, backend.imported]
     code, out, err = run(backend, *args, "--json")
@@ -285,7 +287,7 @@ def test_actual_routes_allow_native_guest_but_owner_fence_imports(backend, actio
     after = backend.cp._conn.execute("SELECT * FROM session_imports WHERE session_id=?", (backend.imported,)).fetchone()
     assert tuple(before) == tuple(after)
     assert status(backend.cp, backend.imported).tainted is True
-    assert len(backend.calls) == 3
+    assert len(backend.calls) == 4
 
 
 @pytest.mark.parametrize("action", ["rename", *ACTIONS])

@@ -36,7 +36,7 @@ async def stream_host(tmp_path, monkeypatch, *, choices=None, multi=False, heade
         monkeypatch.setattr(web, "_env_user_active", lambda: False)
         monkeypatch.setattr(web, "_env_admin_active", lambda: False)
     if timeout is not None:
-        orch._runtime_settings["agent.clarify_timeout"] = timeout
+        orch._runtime_settings["agents.clarify_timeout_seconds"] = timeout
 
     async def model(message, channel, on_token, **kwargs):
         cap["calls"] = cap.get("calls", 0) + 1

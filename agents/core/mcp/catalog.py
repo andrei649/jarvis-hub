@@ -39,6 +39,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from agents.core.env_config import names_secret
+from agents.core.secret_refs import HOLDS_THE_VALUE
+
 logger = logging.getLogger("jarvis.mcp.catalog")
 
 VENDOR_ROOT = Path(__file__).resolve().parents[2] / "vendor" / "hermes"
@@ -79,9 +82,40 @@ def _write_refused(name: str) -> bool:
     programs load, launch or trust, where traffic and packages come from, the hub's own
     configuration), in either case. The launch validator (``guard``) applies it again to a
     stored server's names before every spawn."""
-    from agents.core.code_env import persistent_write_refusal
+    from agents.core.code_env import CHANNEL_PROXY_NAMES, persistent_write_refusal
 
-    return _env_refused(name) or persistent_write_refusal(name.upper()) is not None
+    return (_env_refused(name) or name.upper() in CHANNEL_PROXY_NAMES      # H101: the hub's own, not a server's
+            or persistent_write_refusal(name.upper()) is not None)
+
+
+def _command_assignments(command: Any, args: Any = ()) -> list[str]:
+    """The variables ``env NAME=VALUE …`` in a command line sets for the server it starts."""
+    from agents.core.mcp.guard import assigned_env_names, split_command
+
+    try:
+        return assigned_env_names([*split_command(str(command or "")), *[str(arg) for arg in args]])
+    except ValueError:                       # unbalanced quotes: the launch check refuses the line
+        return []
+
+
+def refused_env_names(server: dict) -> list[str]:
+    """H270 — the names in a saved server's row that the write policy refuses: its stored
+    settings and secrets, and, for one installed from the catalog or a link, the assignments in
+    its command line (the owner's own command line is the launch check's)."""
+    env, secret = server.get("env"), server.get("secret_env")
+    names = [*(env if isinstance(env, dict) else ()), *(secret if isinstance(secret, list) else ())]
+    if isinstance(server.get("origin"), dict):
+        names += _command_assignments(server.get("command"))
+    # A malformed name is never echoed: it may be a value typed in the wrong place.
+    return sorted({name if ok else "an unreadable name" for name in names
+                   if not (ok := isinstance(name, str) and ENV_NAME_RE.match(name) is not None) or _write_refused(name)})
+
+
+def _refuse_command_assignments(entry: Entry, reason: str) -> None:
+    for name in _command_assignments(entry.command, entry.args):
+        if _write_refused(name):
+            raise CatalogError(reason, f"the command may not set {name!r}")
+
 
 STATUS_OK = "ok"
 STATUS_FUTURE = "future_manifest"
@@ -352,6 +386,7 @@ def parse_manifest(data: bytes, rel: str = "manifest.yaml") -> Entry:
                     or not isinstance(value, str):
                 raise CatalogError(STATUS_INVALID, f"transport.env {key!r} is not allowed")
         entry.env = dict(env)
+        _refuse_command_assignments(entry, STATUS_INVALID)
     else:
         raise CatalogError(STATUS_INVALID, "transport.type must be 'stdio' or 'http'")
     auth = _mapping(raw.get("auth") or {"type": "none"}, "auth")
@@ -434,6 +469,7 @@ def parse_link_config(name: str, config_b64: str) -> Entry:
                 or not all(isinstance(a, (str, int, float)) for a in args):
             raise CatalogError("invalid_link", "command must be a string and args a list")
         entry.transport, entry.command, entry.args = "stdio", command.strip(), [str(a) for a in args]
+        _refuse_command_assignments(entry, "invalid_link")
     else:
         raise CatalogError("invalid_link", "the link names neither a command nor a url")
     env = cfg.get("env") or {}
@@ -520,7 +556,7 @@ def build_plan(entry: Entry, *, server_name: str | None = None, origin: str = "c
         "tools_allow": entry.tools_allow,
         "tools_deny": entry.tools_deny,
         "post_install": entry.post_install,
-        "starts": "only when you press connect",
+        "starts": "when you confirm, to list its tools; saved only with the ones you choose",
     }
     plan["will_run"] = (f"spawn on this hub: {command}" if command
                         else f"connect over HTTPS to {url}" if (url or "").startswith("https")
@@ -567,6 +603,8 @@ def validate_inputs(entry: Entry, values: dict | None) -> dict[str, str]:
         value = (value or "").strip() or spec.default
         if any(ch in value for ch in "\r\n\x00"):
             raise CatalogError("invalid_secret", f"{spec.name} holds a line break")
+        if names_secret(value):             # H272: nor may a link's own default name one of the owner's
+            raise CatalogError("invalid_secret", f"{spec.name}: {HOLDS_THE_VALUE}")
         if not value:
             if spec.required:
                 raise CatalogError("missing_secret", f"{spec.name} is required ({spec.prompt})")
@@ -580,7 +618,104 @@ def validate_inputs(entry: Entry, values: dict | None) -> dict[str, str]:
 _STORES: dict[str, Any] = {}
 
 
+#: H549 — a server under review: its name → what the encrypted store would hold for it (typed
+#: secrets, a sign-in). In memory only, until :func:`commit_staged` writes it at install.
+_STAGED: dict[str, dict[str, str]] = {}
+
+
+def _server_of(name: str) -> str | None:
+    """The server a stored name belongs to (``mcp.secret.<server>.…``, ``mcp.oauth.<server>.…``)."""
+    from agents.core.mcp.oauth_client import TOKEN_PREFIX
+
+    for prefix in (SECRET_PREFIX, TOKEN_PREFIX):
+        if name.startswith(prefix):
+            return name[len(prefix):].split(".", 1)[0]
+    return None
+
+
+class _ReviewedStore:
+    """The secret store as the MCP client uses it: the names of a server under review are kept
+    in memory, so nothing about it is written before the owner installs it."""
+
+    def __init__(self, real) -> None:
+        self._real = real
+
+    def __getattr__(self, attr):
+        return getattr(self._real, attr)
+
+    @staticmethod
+    def _held(name: str) -> dict[str, str] | None:
+        return _STAGED.get(_server_of(name) or "") if _STAGED else None
+
+    def get(self, name, default=None):
+        held = self._held(name)
+        return self._real.get(name, default) if held is None else held.get(name, default)
+
+    def set(self, name, value) -> None:
+        held = self._held(name)
+        if held is None:
+            self._real.set(name, value)
+        else:
+            held[name] = value
+
+    def delete(self, name) -> bool:
+        held = self._held(name)
+        return self._real.delete(name) if held is None else held.pop(name, None) is not None
+
+    def update(self, values: dict[str, str], drop) -> list[str]:
+        """:meth:`SecretStore.update`; the names it is given all belong to one server."""
+        held = next((h for n in [*values, *drop] if (h := self._held(n)) is not None), None)
+        if held is None:
+            return self._real.update(values, drop)
+        gone = [n for n in dict.fromkeys(drop) if held.pop(n, None) is not None]
+        held.update(values)
+        return gone
+
+    def __contains__(self, name) -> bool:
+        held = self._held(name)
+        return name in (self._real if held is None else held)
+
+    def names(self) -> list[str]:
+        return [n for n in self._real.names() if self._held(n) is None] + [
+            n for held in list(_STAGED.values()) for n in list(held)]
+
+
+def stage(server: str, values: dict[str, str] | None = None) -> None:
+    _STAGED[server] = {secret_name(server, var): value for var, value in (values or {}).items()}
+
+
+def staging(server: str) -> dict[str, str] | None:
+    """What is held for *server* while it is under review (None: it is not). A sign-in that
+    began under one review compares this object, so it never lands in another place."""
+    return _STAGED.get(server)
+
+
+def unstage(server: str) -> None:
+    _STAGED.pop(server, None)
+
+
+def commit_staged(server: str):
+    """Write what is held for *server* to the encrypted store; the function that takes it back
+    out (and holds it again). A failure half way leaves the store as it was. What the store
+    still had under this name belonged to no configured server and is replaced."""
+    held, real = _STAGED[server], _real_store()
+    left = [name for name in real.names() if _server_of(name) == server]
+    before = {name: value for name in left if (value := real.get(name)) is not None}
+
+    def undo() -> None:
+        _STAGED[server] = held
+        real.update(before, list(held))
+
+    real.update(dict(held), left)
+    _STAGED.pop(server, None)
+    return undo
+
+
 def _store():
+    return _ReviewedStore(_real_store())
+
+
+def _real_store():
     """The hub's encrypted secret store (the file the secret broker and the Integrations panel
     use), one instance per path: opening one derives its key, and the store re-reads its file
     when another writer changed it."""
@@ -600,9 +735,7 @@ def secret_name(server: str, var: str) -> str:
 
 
 def store_secrets(server: str, values: dict[str, str]) -> list[str]:
-    store = _store()
-    for var, value in values.items():
-        store.set(secret_name(server, var), value)
+    change_secrets(server, values, drop=[])
     return sorted(values)
 
 
@@ -616,37 +749,53 @@ def read_secret(server: str, var: str) -> str | None:
         return None
 
 
-def delete_secrets(server: str) -> int:
+def delete_secrets(server: str, names: list[str] | None = None) -> int:
+    """Delete *server*'s stored secrets: all of them, or only *names*. Raises when the store
+    could not be read or written: they are then all still there."""
+    return change_secrets(server, {}, drop=names)
+
+
+def change_secrets(server: str, values: dict[str, str], *, drop: list[str] | None, also=()) -> int:
+    """One write to the store: delete *server*'s secrets named in *drop* (None: all of them)
+    and the records *also*, and store *values*. All of it or, when it raises, none of it.
+    Returns how many of the server's secrets were deleted."""
     store = _store()
     prefix = f"{SECRET_PREFIX}{server}."
-    removed = 0
-    for name in list(store.names()):
-        # Exactly this server's names: ``<prefix><NAME>`` with no further dot.
-        if name.startswith(prefix) and ENV_NAME_RE.match(name[len(prefix):]) and store.delete(name):
-            removed += 1
-    return removed
+    # Exactly this server's names: ``<prefix><NAME>`` with no further dot.
+    going = {name for name in store.names()
+             if name.startswith(prefix) and ENV_NAME_RE.match(name[len(prefix):])
+             and (drop is None or name[len(prefix):] in drop)}
+    gone = store.update({secret_name(server, var): value for var, value in values.items()}, [*going, *also])
+    return len(going.intersection(gone))
 
 
-def secret_env_values(server: str, names: list[str]) -> dict[str, str]:
-    """The stored values of *names* for a spawn; a missing one is left out (the server then
+def secret_refs(templates: dict | None) -> list[str]:
+    """The secret names a server's templates (``Bearer ${NAME}``) refer to, in order."""
+    return list(dict.fromkeys(n for t in (templates or {}).values() for n in _ENV_REF_RE.findall(str(t))))
+
+
+def secret_env_values(server: str, names: list[str], *, read=None) -> dict[str, str]:
+    """The values of *names* (stored, or from *read*: name → value) for a spawn; a missing one is left out (the server then
     fails as it would without the variable, and the admin list says which is unset)."""
     out = {}
     for var in names or []:
-        value = read_secret(server, var)
+        value = read(var) if read else read_secret(server, var)
         if value:
             out[var] = value
     return out
 
 
-def render_secret_headers(server: str, templates: dict[str, str]) -> dict[str, str] | None:
-    """Header templates (``Bearer ${NAME}``) filled from the store; None when one is unset."""
+def render_secret_headers(server: str, templates: dict[str, str], *, read=None) -> dict[str, str] | None:
+    """Header templates (``Bearer ${NAME}``) filled from the store (or by *read*, name → value);
+    None when one is unset."""
+    read = read or (lambda name: read_secret(server, name))
     out = {}
     for header, template in (templates or {}).items():
         missing = False
 
         def fill(match: re.Match) -> str:
             nonlocal missing
-            value = read_secret(server, match.group(1))
+            value = read(match.group(1))
             if not value:
                 missing = True
                 return ""

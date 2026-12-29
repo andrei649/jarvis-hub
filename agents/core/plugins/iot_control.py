@@ -20,6 +20,7 @@ import time
 import uuid
 
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 from ..resilience import resilient_call
 from .degradation import degraded
 
@@ -60,6 +61,10 @@ def tuya_sign(secret: str, client_id: str, t: str, nonce: str,
 
 
 class IoTControlPlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    client_id = Configured(setting="plugins.tuya_client_id")
+    secret = Configured(setting="plugins.tuya_secret")
+
     def __init__(self, client_id: str = "", secret: str = "", device_id: str = ""):
         self.client_id = client_id.strip()
         self.secret = secret.strip()
@@ -67,19 +72,21 @@ class IoTControlPlugin:
         self.client = PluginHTTPClient.for_plugin("iot-control")
         self._access_token = ""  # nosec B105 — empty cache init, not a credential
         self._token_expiry = 0.0
+        self._granted_to = ""        # digest of the client secret that token was granted for
 
     def configured(self) -> bool:
         return bool(self.client_id and self.secret and self.device_id)
 
     async def _ensure_token(self) -> str:
         """Fetch (and cache) a Tuya access token via a signed token grant."""
-        if self._access_token and time.time() < self._token_expiry:
+        secret = self.secret
+        if self._access_token and time.time() < self._token_expiry and self._granted_to == _sha256(secret):
             return self._access_token
         t = str(int(time.time() * 1000))
         nonce = uuid.uuid4().hex
         path = "/v1.0/token?grant_type=1"
         string_to_sign = _string_to_sign("GET", path, "")
-        sign = tuya_sign(self.secret, self.client_id, t, nonce, string_to_sign)
+        sign = tuya_sign(secret, self.client_id, t, nonce, string_to_sign)
         headers = {
             "client_id": self.client_id,
             "sign": sign,
@@ -94,6 +101,7 @@ class IoTControlPlugin:
             raise RuntimeError(f"Tuya token grant failed: {data.get('msg') or data}")
         self._access_token = data["result"]["access_token"]
         self._token_expiry = time.time() + _TOKEN_TTL_SECONDS
+        self._granted_to = _sha256(secret)
         return self._access_token
 
     @resilient_call(

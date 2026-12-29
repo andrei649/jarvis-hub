@@ -8,6 +8,9 @@ from importlib import import_module
 from .command_source import InboundCommandSource, source_for_dispatch
 
 _REFUSALS = {
+    "estop_engaged": "Restart request refused: the emergency stop is engaged. Lift it with /resume, then ask again.",
+    "kill_switch_engaged": ("Restart request refused: the kill switch is engaged. Resume in Trust, Emergency stop, "
+                            "then ask again."),
     "restart_unavailable": "Restart request refused: this hub cannot restart itself safely.",
     "original_owner_dm_required": "Restart request refused: use an original /restart message in the owner's Telegram DM.",
     "signed_queue_required": "Restart request refused: the signed approval queue is unavailable.",

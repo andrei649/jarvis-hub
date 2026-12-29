@@ -43,6 +43,16 @@ describe('Settings — managed (G1)', () => {
     expect(screen.getByLabelText('value of backend_type')).toBeTruthy();
   });
 
+  it('a setting the selected posture forces shows the value in effect next to the saved one (H248)', async () => {
+    global.fetch = vi.fn(async (url) => String(url).endsWith('/api/admin/settings')
+      ? reply(200, { memory: [{ key: 'recall_enabled', value: false, default: false, source: 'default', label: 'Long-term recall',
+        kind: 'toggle', in_effect: true, overlay: 'product.posture:companion_wave1' }] })
+      : reply(200, { resets: [] }));
+    render(<SettingsPanel />);
+    await screen.findByText('Long-term recall');
+    expect(screen.getByTestId('posture-setting').textContent).toBe('in effect: true, set by the selected posture');
+  });
+
   it('the env sources name the managed layer', () => {
     const rows = hydrateAdminKeys({ OPENAI_API_KEY: 'sk-…' },
       { sources: [{ key: 'OPENAI_API_KEY', label: 'managed by your administrator', layer: 'managed', shadowed: ['user_env'] }] });

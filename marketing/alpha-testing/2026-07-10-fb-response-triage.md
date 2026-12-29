@@ -1,5 +1,8 @@
 # FB tester-call — triaj lead-uri + kit de răspuns (2026-07-10)
 
+> Dated record of 2026-07-10: the replies below say what was true that week, so do not paste from it. For a
+> new reply use [`FAQ.md`](FAQ.md).
+>
 > Răspunsul la postarea personală de recrutare alpha (varianta „Short Personal Post" din
 > [`INVITE_MESSAGE.md`](INVITE_MESSAGE.md)). Asset **intern al ownerului** — reflectă comentarii
 > publice de la oameni care s-au oferit voluntar să testeze pe postarea proprie a ownerului.

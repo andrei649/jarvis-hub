@@ -91,7 +91,11 @@ def test_the_guest_menu_holds_no_owner_command(registry):
     everyone, owner = _telegram_command_menus(_Orch())
     admin = {c.name for c in registry.commands() if c.tier == ADMIN}
     assert admin and not admin & {m["command"] for m in everyone}
-    assert owner[0] == 4242 and admin <= {m["command"] for m in owner[1]}
+    # A tap sends the bare command, so one that needs an argument has no menu entry:
+    # /deny (which request) and /open (which conversation).
+    needs_argument = {c.name for c in registry.commands() if c.tier == ADMIN and c.requires_args is True}
+    assert needs_argument == {"deny", "open"}
+    assert owner[0] == 4242 and admin - {m["command"] for m in owner[1]} == needs_argument
 
 
 class _Resp:

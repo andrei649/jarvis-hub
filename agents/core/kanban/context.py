@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -19,6 +20,8 @@ class KanbanContext:
     session_id: str | None = None
     can_mutate: bool = False
     delegated: bool = False
+    #: The row that subscribes the chat in which cards are made (``chats.on_create``), if it wants one.
+    notify: Mapping[str, Any] | None = None
 
 
 @dataclass(eq=False)

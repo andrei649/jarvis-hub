@@ -16,7 +16,9 @@ keeps them narrower:
   key, a control or hub name) it says only that the name is reserved, not whether the hub
   has it.
 * **Where it goes.** Only to the skill's **own commands** (``Skill.execute``), as the
-  read-only ``context["skill_env"]`` (:func:`skill_env`). Never into ``os.environ`` and
+  read-only ``context["skill_env"]`` (:func:`skill_env`), and to a script of the skill's own
+  ``scripts/`` folder that the owner lets run in a closed container, as that run's environment
+  (:mod:`.isolated_run`). Never into ``os.environ`` and
   **never into an ``execute_code`` interpreter**: an interpreter runs code the model wrote,
   and the ``skill_view`` that declares names can be the model's own call (G20 review). The
   code tool keeps reading only the hub's environment, as H595 had it. Error text a command
@@ -37,20 +39,22 @@ looks for them narrower too (:func:`file_requirements`):
   (:func:`credential_folder`), inside the hub's credential directory. The owner puts the files
   there; the hub never writes, moves or deletes one (removing a skill leaves them).
 * **What counts.** A regular, non-empty file, with no link or junction anywhere from
-  ``security`` down. Presence only: a file is never opened, and its content goes nowhere.
+  ``security`` down. The check looks at presence only and opens nothing; the content is read
+  (:func:`read_files`) only for one approved run of the skill's own script.
 * **Which paths.** A declared path is third-party text. One that could name anything outside
   the skill's folder (absolute, a drive, ``..``, ``.``, a backslash, ``~``, an empty part, a
   part outside ``[A-Za-z0-9._-]``, more than four levels) is refused and never looked up.
 * **While missing.** :func:`missing_files` lists the declared files not in place (a refused
   path counts); a skill's runnable commands refuse, and the message names a refused path only
-  by count. Nothing yet runs a skill's own scripts out of process, so no file is handed to
-  one.
+  by count.
 """
 
 from __future__ import annotations
 
 import base64
+import json
 import logging
+import os
 import re
 import stat
 import threading
@@ -60,6 +64,8 @@ from types import MappingProxyType
 from typing import Any
 from urllib.parse import quote, quote_plus
 
+from agents.core.env_config import names_secret
+
 logger = logging.getLogger("jarvis.skills.secrets")
 
 PREFIX = "integration.skill."
@@ -68,6 +74,10 @@ MAX_VALUE = 4096
 #: Where a skill's declared credential files are looked for: ``<data>/<these>/<skill>/``.
 FILES_DIR = ("security", "skill-credentials")
 MAX_FILE_DEPTH = 4
+#: What a skill's declared credential files may hold together to be handed to its script.
+MAX_FILES_BYTES = 128 * 1024
+MAX_SKILL_NAME = 200
+#: A name that can also be the folder of the skill's credential files.
 _SKILL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _NAME = re.compile(r"[A-Z_][A-Z0-9_]{0,127}\Z")
 _FILE_PART = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
@@ -82,8 +92,14 @@ class SetupRefused(ValueError):
         super().__init__(reason)
 
 
+def _name_ok(skill: Any) -> bool:
+    """Any name the loader registers a skill under. It is only part of a key of the store,
+    before a dot and a variable's name (which holds no dot), so two never share a key."""
+    return isinstance(skill, str) and 0 < len(skill) <= MAX_SKILL_NAME and skill.isprintable()
+
+
 def _check(skill: str, name: str) -> None:
-    if not isinstance(skill, str) or not _SKILL.fullmatch(skill):
+    if not _name_ok(skill):
         raise SetupRefused("invalid_skill")
     if not isinstance(name, str) or not _NAME.fullmatch(name):
         raise SetupRefused("invalid_name")
@@ -116,9 +132,9 @@ def _store_exists() -> bool:
 
 def passable(name: str) -> bool:
     """True when a skill may be handed *name* at all (``code_env``'s rule)."""
-    from agents.core.code_env import _passable_name
+    from agents.core.code_env import grantable
 
-    return _passable_name(name)
+    return grantable(name)
 
 
 def identity(skill: Any) -> str:
@@ -129,7 +145,8 @@ def identity(skill: Any) -> str:
     try:
         from .loader import install_id_of
 
-        install = install_id_of(Path(path))
+        # H343: a project's skill was not installed, whatever id a file of the project states.
+        install = "" if getattr(skill, "project", "") else install_id_of(Path(path))
     except Exception:  # noqa: BLE001
         install = ""
     if install:
@@ -300,6 +317,38 @@ def missing_files(skill: Any) -> list[str]:
     return [row["path"] for row in file_requirements(skill) if not row["present"]]
 
 
+def read_files(skill: Any) -> dict[str, bytes]:
+    """The content of each declared credential file, for one approved run of the skill's own
+    script. :class:`SetupRefused` when one is not in place, or all together are too large."""
+    skill_name = str(getattr(skill, "name", "") or "")
+    folder = credential_folder(skill_name)
+    out: dict[str, bytes] = {}
+    left = MAX_FILES_BYTES
+    for row in declared_files(skill):
+        parts = _file_parts(row["path"])
+        if folder is None or parts is None or not _in_place(skill_name, parts):
+            raise SetupRefused("credential_file_missing")
+        path = folder.joinpath(*parts)
+        try:
+            handle = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                             | getattr(os, "O_BINARY", 0))
+            with open(handle, "rb") as source:
+                opened, named = os.fstat(source.fileno()), path.lstat()
+                # What was opened is the file the check saw: neither it nor a folder on the way
+                # became a link in between.
+                if (not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino)
+                        or not _in_place(skill_name, parts)):
+                    raise SetupRefused("credential_file_missing")
+                data = source.read(left + 1)
+        except OSError:
+            raise SetupRefused("credential_file_missing") from None
+        if len(data) > left:
+            raise SetupRefused("credential_files_too_large")
+        left -= len(data)
+        out["/".join(parts)] = data
+    return out
+
+
 def setup_message(skill_name: str, names: Iterable[str], files: Iterable[str] = ()) -> str:
     """Why a skill cannot run yet. A credential file is named only when its path is one the
     check looks up; a refused path is third-party text, so it is only counted."""
@@ -310,7 +359,7 @@ def setup_message(skill_name: str, names: Iterable[str], files: Iterable[str] = 
     if listed:
         parts.append(f"missing environment variable(s) {listed}. Set them in Skills → Import → Skill setup "
                      f"(or PUT /api/skills/setup/{skill_name}/<NAME>); the value is stored encrypted and "
-                     "handed only to this skill's own commands.")
+                     "handed only to this skill's own commands and scripts.")
     if shown:
         parts.append(f"missing credential file(s) {', '.join(shown)}: put each one, as a regular file (not a "
                      f"link), in security/skill-credentials/{skill_name}/ under the hub's data folder.")
@@ -335,6 +384,8 @@ def set_value(skill: Any, name: str, value: str) -> dict:
     _require_declared(skill, name)
     value = str(value or "").strip()
     if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
+        raise SetupRefused("invalid_value")
+    if names_secret(value):                 # H272: the skill would get the name, not what it stands for
         raise SetupRefused("invalid_value")
     with _LOCK:
         store = _store()
@@ -362,7 +413,7 @@ def clear_value(skill: Any, name: str) -> dict:
 def forget_skill(skill_name: str, install_id: str | None = None) -> int:
     """A skill was removed for good: drop its stored values. With *install_id*, only the
     values bound to that install (another install of the name keeps its own)."""
-    if not isinstance(skill_name, str) or not _SKILL.fullmatch(skill_name) or not _store_exists():
+    if not _name_ok(skill_name) or not _store_exists():
         return 0
     head, bind_head = f"{PREFIX}{skill_name}.", f"{BIND_PREFIX}{skill_name}."
     dropped = 0
@@ -385,7 +436,7 @@ def forget_skill(skill_name: str, install_id: str | None = None) -> int:
 
 def skill_env(skill: Any) -> Mapping[str, str]:
     """The stored values of *skill*'s own declared, passable names, bound to this install
-    (read-only), for its in-process commands. Empty when none."""
+    (read-only), for its in-process commands and its isolated scripts. Empty when none."""
     found = {}
     for row in declared(skill):
         name = row["name"]
@@ -405,16 +456,42 @@ def _forms(value: str) -> set[str]:
     return {f for f in forms if len(f) >= 4}
 
 
+def _within_base64(raw: bytes) -> set[str]:
+    """What *raw* leaves in the base64 of a longer text (``Basic user:key``): the characters
+    it alone decides, for each of the three places it can begin at."""
+    found = set()
+    for before in range(3):
+        text = base64.b64encode(b"\0" * before + raw).decode("ascii")
+        piece = text[(0, 2, 3)[before]:(before + len(raw)) * 8 // 6]
+        if len(piece) >= 8:
+            found.update({piece, piece.replace("+", "-").replace("/", "_")})
+    return found
+
+
+def written_forms(value: str) -> set[str]:
+    """The ways a program commonly writes *value*: as is, URL-encoded, in JSON or a Python
+    string (also with ``/``, ``+``, ``=``, ``&``, ``<`` and ``>`` escaped), in hex and in base64,
+    alone or inside a longer text. A program that hides a value on purpose has more ways."""
+    raw = value.encode("utf-8")
+    texts = {value, json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1], repr(value)[1:-1]}
+    for text in list(texts):
+        for escaped in ("", "&<>", "&<>+", "&<>+="):
+            once = "".join(f"\\u{ord(ch):04x}" if ch in escaped else ch for ch in text)
+            texts |= {once, once.replace("/", "\\/"), once.replace("/", "\\u002f")}
+    texts |= {re.sub(r"%[0-9A-F]{2}", lambda m: m.group().lower(), quote(value, safe="")), raw.hex(), raw.hex().upper()}
+    return {form for form in texts if len(form) >= 4} | _forms(value) | _within_base64(raw)
+
+
 def scrub(text: str, values: Iterable[str]) -> str:
-    """*text* with each value (as is, URL-encoded, base64) replaced by ``[REDACTED]``."""
+    """*text* with each value, as :func:`written_forms` has it, replaced by ``[REDACTED]``."""
     out = str(text)
-    for value in values:
-        if isinstance(value, str) and value:
-            for form in sorted(_forms(value), key=len, reverse=True):
-                out = out.replace(form, "[REDACTED]")
+    forms = {form for value in values if isinstance(value, str) and value for form in written_forms(value)}
+    for form in sorted(forms, key=len, reverse=True):
+        out = out.replace(form, "[REDACTED]")
     return out
 
 
 __all__ = ["BIND_PREFIX", "FILES_DIR", "PREFIX", "SetupRefused", "clear_value", "credential_folder", "declared",
            "declared_files", "file_requirements", "forget_skill", "identity", "missing", "missing_files",
-           "passable", "requirements", "scrub", "set_value", "setup_message", "skill_env"]
+           "passable", "read_files", "requirements", "scrub", "set_value", "setup_message", "skill_env",
+           "written_forms"]

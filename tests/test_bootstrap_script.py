@@ -1,15 +1,22 @@
-"""scripts/bootstrap.py — the one-step native install (stdlib-only, fakes only).
+"""scripts/bootstrap.py — the one-step native install (stdlib-only).
 
-Hermetic: every subprocess is a recording fake, every HTTP probe a fake opener. The
-only real interpreter call is ``python -c`` for the "parseable by an old interpreter"
-guard.
+Hermetic: every subprocess is a recording fake, every HTTP probe a fake opener. Real are only
+``python -c`` for the "parseable by an old interpreter" guard and, for ``--partner``, the clock
+and partner scripts and one hub on a loopback port, over a data folder of their own.
 """
 
 import io
 import json
+import os
+import re
+import socket
+import sqlite3
 import subprocess
 import sys
+import time
 import urllib.error
+import urllib.request
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import pytest
@@ -18,7 +25,7 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
-from scripts import bootstrap  # noqa: E402
+from scripts import bootstrap, partner_settings  # noqa: E402
 
 
 class FakeProc:
@@ -31,8 +38,9 @@ class FakeProc:
 class FakeRunner:
     """Records argv lists; creates the venv interpreter file when asked to."""
 
-    def __init__(self, *, venv_rc=0, pip_rc=0, smoke_rc=0, smoke_stdout=None, smoke_stderr=""):
+    def __init__(self, *, python_rc=0, venv_rc=0, pip_rc=0, smoke_rc=0, smoke_stdout=None, smoke_stderr=""):
         self.calls = []
+        self.python_rc = python_rc
         self.venv_rc = venv_rc
         self.pip_rc = pip_rc
         self.smoke_rc = smoke_rc
@@ -49,6 +57,8 @@ class FakeRunner:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("#!/bin/sh\n", encoding="utf-8")
             return FakeProc(self.venv_rc)
+        if argv[1:4] == ["-I", "-S", "-c"]:                    # does the venv's own Python start
+            return FakeProc(self.python_rc)
         if argv[1:4] == ["-m", "pip", "install"]:
             return FakeProc(self.pip_rc)
         if argv[1].endswith("install_smoke.py"):
@@ -124,7 +134,39 @@ def test_ensure_venv_is_idempotent(root):
 
     py2, created2 = bootstrap.ensure_venv(root, python="/usr/bin/python3", run=runner)
     assert (py2, created2) == (py, False)
-    assert len(runner.calls) == 1  # second call did not spawn anything
+    # the second call only asks whether that Python starts, with nothing of the venv loaded
+    assert [call["argv"][1:] for call in runner.calls[1:]] == [["-I", "-S", "-c", "pass"]]
+
+
+@pytest.mark.parametrize("how", ["does not start", "is gone"])
+def test_a_venv_whose_python_does_not_start_is_kept_aside_and_made_again(root, capsys, how):
+    """H623 — running the installer again repairs it, as after an upgrade of the system's Python."""
+    py, _ = bootstrap.ensure_venv(root, run=FakeRunner())
+    (root / ".venv" / "mine.txt").write_text("mine", encoding="utf-8")
+    runner = FakeRunner(python_rc=127)
+    if how == "is gone":
+        if os.name == "nt":
+            pytest.skip("windows-lane os-posix-api: a venv holds a link to its Python only on POSIX")
+        py.unlink()
+        py.symlink_to(root / "no" / "python3.12")
+    assert bootstrap.ensure_venv(root, run=runner) == (py, True)
+    (aside,) = root.glob(".venv.damaged-*")
+    assert (aside / "mine.txt").read_text(encoding="utf-8") == "mine" and py.is_file()
+    assert how in capsys.readouterr().err
+    # a Python that is gone is not asked, and nothing in the old venv ran otherwise
+    assert [call["argv"][1:3] for call in runner.calls] == ([] if how == "is gone" else [["-I", "-S"]]) + [["-m", "venv"]]
+
+
+def test_a_broken_venv_that_is_in_use_is_refused_by_name(root, monkeypatch):
+    bootstrap.ensure_venv(root, run=FakeRunner())
+
+    def held(*_args):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(bootstrap.os, "replace", held)
+    with pytest.raises(bootstrap.BootstrapError) as ei:
+        bootstrap.ensure_venv(root, run=FakeRunner(python_rc=1))
+    assert ei.value.reason == "venv_in_use" and "stop Nerva" in ei.value.detail
 
 
 def test_ensure_venv_names_the_failure(root):
@@ -315,7 +357,7 @@ def test_bootstrap_happy_path_ends_inside_the_command_center(root, capsys):
     report = bootstrap.bootstrap(root, python="/usr/bin/python3", run=runner,
                                  opener=_refusing_opener, version_info=(3, 12, 4, "final", 0))
     assert report["ok"] is True
-    assert [s["step"] for s in report["steps"]] == ["python", "venv", "deps", "runtimes", "smoke"]
+    assert [s["step"] for s in report["steps"]] == ["python", "venv", "deps", "clock", "runtimes", "smoke"]
     assert report["venv_created"] is True
     assert report["lock"] == "requirements-beta.lock"
     assert report["smoke"]["agents"] == 17
@@ -414,7 +456,7 @@ def test_cli_json_reports_named_lock_refusal_and_failure_status(root, monkeypatc
     original = bootstrap.bootstrap
 
     def run(root_, **kwargs):
-        return original(root_, **kwargs, run=lambda *a, **k: pytest.fail("pip reached"),
+        return original(root_, **kwargs, run=lambda argv, **k: FakeProc(0) if argv[1] == "-I" else pytest.fail("pip reached"),
                         opener=lambda *a, **k: pytest.fail("network reached"))
 
     monkeypatch.setattr(bootstrap, "bootstrap", run)
@@ -427,3 +469,209 @@ def test_cli_json_reports_named_lock_refusal_and_failure_status(root, monkeypatc
     assert report["reason"].startswith("requirements_missing:")
     assert bootstrap.LOCK_FILE in report["reason"]
     assert report["runtimes"] == [] and report["smoke"] == {}
+
+
+# ── --partner: the stricter settings of a design-partner install (GAP-0) ──────────
+_REPO_ENV = repo_root / ".env"
+
+
+class PartnerInstall:
+    """The installer people run over a throwaway checkout and a fresh data folder. Its network
+    steps are faked; the clock and the partner step are the real scripts in their own process,
+    in a terminal where a person can answer (Windows has none here: ``--grants`` answers)."""
+
+    def __init__(self, tmp: Path):
+        self.root, self.home, self.output = tmp / "checkout", tmp / "nerva-data", ""
+        (self.root / "scripts").mkdir(parents=True)
+        (self.root / "requirements-beta.lock").write_text("fastapi==1\n", encoding="utf-8")
+        for name in ("install_smoke.py", "start_activation_clock.py", "partner_settings.py"):
+            (self.root / "scripts" / name).write_text("# the checkout's own copy\n", encoding="utf-8")
+        self.env = {name: value for name, value in os.environ.items()
+                    if not name.startswith(("JARVIS_", "NERVA_"))}
+        (tmp / "os-home").mkdir()
+        self.env.update(JARVIS_USER_HOME=str(self.home), JARVIS_TESTING="1", JARVIS_LLM_WARMUP="0",
+                        HOME=str(tmp / "os-home"), PYTHONUTF8="1")
+
+    def install(self, *options: str, typed: str = "") -> int:
+        fake, screen = FakeRunner(), self.root / "screen.txt"
+
+        def run(argv, **kwargs):
+            script = Path(str(argv[1])).name
+            if script not in ("start_activation_clock.py", "partner_settings.py"):
+                return fake(argv, **kwargs)
+            assert argv[0] == str(bootstrap.venv_python(self.root))
+            kwargs.update(cwd=str(repo_root), env=self.env)
+            terminal = []
+            if script == "partner_settings.py":
+                kwargs["stderr"] = screen.open("wb")          # where a person reads the question
+                kwargs["stdin"] = subprocess.DEVNULL
+                if typed and os.name != "nt":
+                    terminal = list(os.openpty())
+                    os.write(terminal[0], typed.encode())
+                    kwargs["stdin"] = terminal[1]
+            try:
+                proc = subprocess.run([sys.executable, str(repo_root / "scripts" / script), *argv[2:]], **kwargs)
+            finally:
+                for end in terminal:
+                    os.close(end)
+                if script == "partner_settings.py":
+                    kwargs["stderr"].close()
+            self.output += (proc.stdout or "") + (proc.stderr or "")
+            return proc
+
+        out, err = io.StringIO(), io.StringIO()
+        with pytest.MonkeyPatch.context() as patch, redirect_stdout(out), redirect_stderr(err):
+            patch.setattr(bootstrap, "bootstrap", lambda root_, **kw: _original_bootstrap(
+                root_, run=run, opener=_refusing_opener, version_info=(3, 12, 0, "final", 0), **kw))
+            status = bootstrap.main(["--root", str(self.root), *options])
+        self.output += out.getvalue() + err.getvalue()
+        if screen.exists():
+            self.output += screen.read_text(encoding="utf-8")
+        return status
+
+    @property
+    def key(self) -> str:
+        line = next(line for line in (self.home / ".env").read_text(encoding="utf-8").splitlines()
+                    if line.startswith("NERVA_AUDIT_KEY="))
+        return line.partition("=")[2]
+
+    def content(self) -> dict:
+        """What the owner would miss or find changed: every plain file, every setting, every audit row."""
+        found = {}
+        for path in sorted(self.home.rglob("*")):
+            if path.suffix == ".db":
+                with closing(sqlite3.connect(path)) as conn:
+                    found[path.name] = list(conn.iterdump())
+            elif path.is_file() and not path.name.endswith((".db-wal", ".db-shm", ".lock")):
+                found[str(path.relative_to(self.home))] = path.read_bytes()
+        return found
+
+
+@pytest.fixture(scope="module")
+def partner(tmp_path_factory):
+    """One partner install, asked at the terminal, and what it left behind."""
+    if _REPO_ENV.exists():
+        pytest.skip("this checkout has a .env of its own, which wins over the data folder's")
+    made = PartnerInstall(tmp_path_factory.mktemp("partner"))
+    options = ("--partner", "--grants", "social_x:veronica,writeback_github:stark") if os.name == "nt" else ("--partner",)
+    # a wrong agent and a wrong plugin are asked again; a plugin can be named by its number
+    made.number = list(partner_settings.held_back()).index("writeback_github") + 1    # grows with the catalogue
+    made.status = made.install(*options, typed=f"nobody\nveronica\nsocial_z\nsocial_x\nStark\n{made.number}\n\n")
+    return made
+
+
+def test_partner_option_leaves_the_posture_and_a_key_nobody_was_shown(partner):
+    assert partner.status == 0, partner.output
+    settings = sqlite3.connect(partner.home / "memory" / "settings.db")
+    with closing(settings):
+        stored = {f"{category}.{key}": json.loads(value) for category, key, value in
+                  settings.execute("SELECT category, key, value FROM settings")}
+    assert stored["product.posture"] == "design_partner"
+    assert stored["security.guardrails_mode"] == "REDACT"      # what the hardened default alone does not change
+    env = (partner.home / ".env").read_text(encoding="utf-8")
+    assert "\nNERVA_HARDENED=1 " in env and env.count("NERVA_HARDENED=1\n") == 0      # its own line, comment kept
+    assert "NERVA_PLUGIN_GRANTS=social_x:veronica,writeback_github:stark\n" in env
+    assert re.fullmatch(r"[0-9a-f]{64}", partner.key)
+    assert partner.key not in partner.output
+    assert "Keep a copy away from this computer" in partner.output
+    if os.name != "nt":
+        assert (partner.home / ".env").stat().st_mode & 0o777 == 0o600
+        assert f"  {partner.number:>2}  writeback_github " in partner.output       # the number a person reads there
+        assert "'nobody' is not an agent" in partner.output and "'social_z' is not a plugin" in partner.output
+    for path in partner.home.rglob("*"):                        # and it is in no other file
+        if path.is_file() and path.name != ".env":
+            assert partner.key.encode() not in path.read_bytes(), path
+
+
+def test_a_second_partner_run_changes_nothing(partner):
+    before = partner.content()
+    assert "settings.db" in before and "audit.db" in before
+    partner.output = ""
+    assert partner.install("--partner", typed="friday\n1\n\n") == 0      # not asked again: the answer stands
+    assert "everything was in place, nothing was changed" in partner.output
+    assert "Agents:" not in partner.output
+    assert partner.content() == before
+
+
+def test_a_hub_starts_with_the_partner_settings_and_reports_every_stricter_value(partner):
+    with closing(socket.socket()) as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    log = partner.root / "hub.log"
+    with log.open("wb") as out:
+        hub = subprocess.Popen([sys.executable, str(repo_root / "serve.py")], cwd=str(repo_root),
+                               env={**partner.env, "JARVIS_PORT": str(port)}, stdin=subprocess.DEVNULL,
+                               stdout=out, stderr=subprocess.STDOUT)
+
+    def ask(path):
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=30) as answer:
+            return json.loads(answer.read())
+
+    try:
+        deadline = time.monotonic() + 120
+        while True:
+            try:
+                ask("/readyz")
+                break
+            except (OSError, ValueError):
+                assert hub.poll() is None, log.read_text(encoding="utf-8", errors="replace")[-3000:]
+                assert time.monotonic() < deadline
+                time.sleep(0.1)
+        posture, plugins = ask("/api/security/posture"), ask("/plugins")
+    finally:
+        hub.terminate()
+        hub.wait(30)
+    assert posture["hardened"] == {
+        "enabled": True, "guardrails_mode_default": "REDACT", "audit_key_required": True, "audit_key_present": True,
+        "strict_egress_forced": True, "mutating_mcp_blocked": True, "plugin_least_privilege": True}
+    assert posture["guardrails"]["mode"] == "REDACT"
+    assert posture["product_posture"]["name"] == "design_partner"
+    assert plugins["least_privilege"] is True
+    grants = {row["id"]: row["grants"] for row in plugins["plugins"] if row["grants"]}
+    assert grants == {"social_x": ["veronica"], "writeback_github": ["stark"]}
+    assert partner.key not in log.read_text(encoding="utf-8", errors="replace")
+
+
+def test_without_the_option_only_the_environment_and_the_clock_are_written(tmp_path):
+    plain = PartnerInstall(tmp_path)
+    plain.env["JARVIS_USER_HOME"], plain.env["JARVIS_HOME"] = "", str(plain.home)
+    before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
+    assert plain.install() == 0, plain.output
+    new = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} - before
+    assert {path for path in new if path.parts[:2] != ("checkout", ".venv")} == {
+        Path("nerva-data"), *(Path("nerva-data") / name for name in ("activation.json", "install_id", "install_id.lock"))}
+    assert "partner" not in plain.output
+
+
+def test_a_partner_step_that_was_refused_is_no_successful_install(root, capsys, monkeypatch):
+    (root / "scripts" / "partner_settings.py").write_text("# fake\n", encoding="utf-8")
+    fake = FakeRunner()
+
+    def run(argv, **kwargs):
+        if argv[1].endswith("partner_settings.py"):
+            assert argv[2:] == ["--grants=none"] and kwargs["cwd"] == str(root)
+            assert "timeout" not in kwargs and "env" not in kwargs, "it waits for a person, in their environment"
+            return FakeProc(1, stdout='{"ok": false, "reason": "process_env", "detail": "why"}\n')
+        return fake(argv, **kwargs)
+
+    monkeypatch.setattr(bootstrap, "bootstrap", lambda root_, **kw: _original_bootstrap(
+        root_, run=run, opener=_refusing_opener, version_info=(3, 12, 0, "final", 0), **kw))
+    assert bootstrap.main(["--root", str(root), "--partner", "--grants", "none", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is False and report["reason"] == "partner_process_env: why"
+    assert report["steps"][-1] == {"step": "partner", "ok": False, "reason": "partner_process_env"}
+    assert not any(call["argv"][1].endswith("install_smoke.py") for call in fake.calls)
+
+
+def test_grants_without_partner_is_a_usage_error(root, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        bootstrap.main(["--root", str(root), "--grants", "none"])
+    assert stopped.value.code == 2 and "--grants needs --partner" in capsys.readouterr().err
+
+
+def test_every_wrapper_passes_the_partner_option_on():
+    ps1 = (repo_root / "install.ps1").read_text(encoding="utf-8")
+    assert '$arguments += "--partner"' in ps1 and '"--grants=$Grants"' in ps1
+    for name in ("install.sh", "INSTALL.bat"):      # these forward what they do not know
+        text = (repo_root / name).read_text(encoding="utf-8")
+        assert "--partner" in text and "FORWARD" in text

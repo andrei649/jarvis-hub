@@ -22,6 +22,15 @@ class ErrorKind(StrEnum):
     NETWORK = "network"
     TIMEOUT = "timeout"
     INTERNAL = "internal"
+    MISSING = "missing"
+    EXPIRED = "expired"
+    REVOKED = "revoked"
+    REFUSED = "refused"
+
+
+#: The source could not be asked. Every other kind is its answer, or the owner's: the
+#: value must not be used again.
+UNREACHABLE = frozenset({ErrorKind.NETWORK, ErrorKind.TIMEOUT})
 
 
 @dataclass
@@ -30,6 +39,22 @@ class FetchResult:
     warnings: list[str] = field(default_factory=list)
     error: str | None = None
     error_kind: ErrorKind | None = None
+    #: Why one name has no value, when the rest of the fetch went through.
+    name_errors: dict[str, ErrorKind] = field(default_factory=dict)
+    #: Seconds until the source itself ends a value, for the names it says so about.
+    expires_in: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Resolution:
+    """One name's answer: which source claims it, and its value or why there is none."""
+
+    provider: str
+    value: str | None = field(default=None, repr=False)
+    error: ErrorKind | None = None
+    expires_in: float | None = None
+    #: The owner changed the source while it was asked: this answer counts for nothing.
+    superseded: bool = False
 
 
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -55,7 +80,9 @@ def run_helper(runner: Runner, argv: list[str], *, credential: str,
         env["OP_CACHE"] = "false"
     if extra_env:
         env.update(extra_env)
-    return runner(argv, env=env, capture_output=True, text=True, encoding="utf-8",
+    from agents.core.security import program_door
+
+    return runner(argv, env=program_door.environment(env, "secret-source"), capture_output=True, text=True, encoding="utf-8",
                   errors="replace", timeout=min(max(float(timeout), 0.1), 30.0),
                   stdin=subprocess.DEVNULL)
 

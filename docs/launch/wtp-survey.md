@@ -46,7 +46,7 @@
 - Has a privacy/security concern (or incident) ever changed a tool you use?
 
 **Governance (the wedge)**
-- If an agent could act unattended but every irreversible step waited for your one-tap approval and everything was logged — does that change what you'd let it do? Where's the line?
+- If an agent could act unattended but every irreversible step waited for your approval and everything was logged — does that change what you'd let it do? Where's the line?
 - What would you need to *see* to trust it (audit log? local-only proof? open source?)?
 
 **Regulated-pro track (if applicable)**

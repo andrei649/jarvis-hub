@@ -22,10 +22,6 @@ _cmd_tail = _unbound
 _cmd_watch = _unbound
 
 
-def _kanban_config():
-    return {}
-
-
 def _cmd_repair(args: argparse.Namespace) -> int:
     """Integrity check + narrow index-REINDEX auto-repair. Dispatched BEFORE
     the auto ``kb.init_db()`` (init refuses corrupt DBs). Exit 0 = healthy /

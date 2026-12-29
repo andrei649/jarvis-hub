@@ -1,5 +1,6 @@
 """H20.1 — Governed Tool-RPC surface (allowlist + gating + secret scrub)."""
 import sys, os
+from collections.abc import Mapping
 from types import MappingProxyType
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'agents'))
@@ -26,7 +27,7 @@ class _FakeQueue:
 
 class _Task:
     def __init__(self, payload, agent=None):
-        self.kind = "toolrpc.x"
+        self.kind = f"toolrpc.{payload['tool'] if isinstance(payload, Mapping) else 'x'}"
         self.payload = payload
         if agent is not None:
             self.agent = agent

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from ..media_providers import ProviderBase, ProviderRegistry
 from . import local_providers, provider_store
+from .transcript import Heard
 
 
 @dataclass(frozen=True)
@@ -28,18 +29,22 @@ class CommandProvider(ProviderBase):
             self.side, provider_id=self.provider_id, verify_content=False, expected_revision=self.provider_revision,
         ).ok
 
-    async def synthesize(self, text, language, *, temp_dir, default_lang="en"):
+    async def synthesize(self, text, language, *, temp_dir, default_lang="en", still_allowed=None):
         if self.side != "tts":
             return None
         return await local_providers.speak_command(
             text, language, temp_dir=temp_dir, default_lang=default_lang, provider_id=self.provider_id,
-            expected_revision=self.provider_revision,
+            expected_revision=self.provider_revision, still_allowed=still_allowed,
         )
 
     async def transcribe(self, audio, language, *, temp_dir, default_lang="en"):
+        return (await self.hear(audio, language, temp_dir=temp_dir, default_lang=default_lang)).text
+
+    async def hear(self, audio, language, *, temp_dir, default_lang="en"):
+        """The words with what the command says about times and speakers (H529)."""
         if self.side != "stt":
-            return "[STT unavailable]"
-        return await local_providers.transcribe_command(
+            return Heard("[STT unavailable]")
+        return await local_providers.hear_command(
             audio, language, temp_dir=temp_dir, default_lang=default_lang, provider_id=self.provider_id,
             expected_revision=self.provider_revision,
         )

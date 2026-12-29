@@ -223,8 +223,9 @@ def test_web_lifespan_loads_env_before_the_boot_guards():
     src = inspect.getsource(web.lifespan)
     loaded = src.index("load_hub_env()")
     guards = src.index("enforce_boot_posture()")
-    first_token = src.index('os.environ.get("TELEGRAM_BOT_TOKEN"')
+    first_token = src.index('env_str("TELEGRAM_BOT_TOKEN"')
     assert loaded < guards < first_token
+    assert src.count('"TELEGRAM_BOT_TOKEN"') == 2, "read once, and asked whether a password manager holds it"
 
 
 def test_serve_reexports_stay_importable():

@@ -8,37 +8,42 @@ answered it twice).
 Now the channel persists its read position (Telegram's update offset) in the reliability store and resumes from it. What comes back — after a
 restart, and after an outage while running — is a **backfill**: messages dated before the
 moment the channel was reading again (the *cutoff*, compared at whole-second precision, the
-precision the platforms date messages with). A backfill is bounded and gated:
+precision the platforms date messages with, on Telegram's own clock where its answer carries one).
+A backfill is bounded and gated:
 
 * A plain message goes through exactly the path a live one takes — the channel's own update
   handler, then the gateway (pairing, rate limit, taint) and the orchestrator. There is no
   fast path: a stranger's backfilled message is held by pairing like a live one. It never
   answers a pending question or a decision-reason prompt (it is marked ineligible for pending
   input), so an old message cannot answer a prompt raised after the restart.
-* A typed command (anything starting with ``/``) is **never** dispatched from a backfill: an
-  old ``/resume`` must not lift a newer emergency stop, an old ``/approve`` must not approve.
-  The sender, when it is one Nerva already answers (paired or allowlisted), is told
-  "sent while Nerva was offline — send it again"; anyone else hears nothing.
+* An order (:func:`stale_order`) is **never** run from a backfill: anything starting with ``/``,
+  also behind a mention of the bot in a group, a text of ``sessions.reset_triggers`` ("start
+  over"), typed or spoken, and the plain words that restart the hub. An old ``/resume`` must not
+  lift a newer emergency stop, an old ``/approve`` must not approve, an old "start over" must not
+  put the conversation of now away. The sender, when it is one Nerva already answers (paired or
+  allowlisted), is told "sent while Nerva was offline — send it again"; anyone else hears nothing.
 * A button tap that waited in the queue (Telegram ``callback_query``) is answered "not
   applied" and the owner taps again on a live card.
 * A message older than the window (``JARVIS_CHANNEL_BACKFILL_WINDOW_S``, 6 h by default)
   is skipped; so is everything past the budget (``JARVIS_CHANNEL_BACKFILL_MAX``, 20
   messages per catch-up). Telegram reads the whole backlog first and keeps the **newest**
   20 overall. ``0`` for either turns backfill off: old messages are then all skipped.
-* Inbound is **at most once**: the position is saved as each update is taken, before it is
-  handled. A message whose turn
-  was still queued when the process died is not re-run (an action is never replayed); the
-  owner sends it again.
+* A turn runs **at most once**: the position is saved as each update is taken, before it is
+  handled. A message that was taken and still waited for its turn when the hub stopped is kept
+  (:mod:`.unbegun`) and is part of the next backlog. One whose turn had begun is not run again.
+* A message that cannot be handled is counted and the next one goes on.
 
 What a catch-up did is counted on the channel's status row (``backfill``: processed,
-skipped as too old, skipped over budget, commands and taps refused) — counts only.
+skipped as too old, skipped over budget, commands and taps refused, failed) — counts only.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from ..command_source import plaintext_restart
 from ..env_config import env_int
 
 WINDOW_ENV = "JARVIS_CHANNEL_BACKFILL_WINDOW_S"
@@ -93,6 +98,10 @@ def delivered_late(sent_at, now, threshold: int | None = None) -> bool:
         return False
 
 
+def plausible_date(value) -> bool:
+    return isinstance(value, (int, float)) and math.isfinite(value) and value >= _PLAUSIBLE_EPOCH
+
+
 def is_backlog(sent_at, cutoff) -> bool:
     """Whether a message dated *sent_at* (whole seconds) was sent before *cutoff*."""
     if (not isinstance(sent_at, (int, float)) or isinstance(sent_at, bool)
@@ -103,6 +112,19 @@ def is_backlog(sent_at, cutoff) -> bool:
 
 def looks_like_command(text) -> bool:
     return isinstance(text, str) and text.lstrip().startswith("/")
+
+
+def stale_order(text, *, direct: bool, resets: Callable[[str], bool] | None = None) -> bool:
+    """Whether *text* orders the hub to do something instead of saying something to the model, so an
+    old one must not run: a command, a text of the owner's that starts a new conversation
+    (``sessions.reset_triggers``, asked through *resets*) or, in a *direct* chat, the plain words
+    that restart the hub. *text* is what the turn would be: after a group mention was taken off it,
+    and a voice note was heard."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    if looks_like_command(text) or (direct and plaintext_restart(text.strip())):
+        return True
+    return callable(resets) and resets(text) is True
 
 
 @dataclass
@@ -116,6 +138,7 @@ class BackfillBudget:
     skipped_over_budget: int = 0
     refused_commands: int = 0
     refused_taps: int = 0
+    failed: int = 0
 
     def fresh(self, sent_at, now: float) -> bool:
         """Within the window; counts a stale one."""
@@ -138,10 +161,11 @@ class BackfillBudget:
     def counts(self) -> dict:
         return {"processed": self.processed, "skipped_stale": self.skipped_stale,
                 "skipped_over_budget": self.skipped_over_budget,
-                "refused_commands": self.refused_commands, "refused_taps": self.refused_taps}
+                "refused_commands": self.refused_commands, "refused_taps": self.refused_taps,
+                "failed": self.failed}
 
 
 __all__ = ["BackfillBudget", "COMMAND_REFUSED", "DEFAULT_LATE_S", "DEFAULT_MAX", "DEFAULT_WINDOW_S",
            "LATE_COMMAND_REFUSED", "LATE_ENV", "MAX_ENV", "TAP_REFUSED", "WINDOW_ENV",
            "configured_late_threshold", "configured_max", "configured_window", "delivered_late",
-           "is_backlog", "looks_like_command"]
+           "is_backlog", "looks_like_command", "plausible_date", "stale_order"]

@@ -1,5 +1,5 @@
 import React from 'react';
-import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
 import {CodeReviewPanel} from '../panels/code-review';
@@ -189,5 +189,65 @@ describe('F56 CodeReviewPanel local Git Diff & inline review', () => {
     expect(await screen.findByText(/REVIZUIRE COD/)).toBeTruthy();
     expect(screen.getByRole('button', {name: 'Încarcă diff'})).toBeTruthy();
     expect(screen.getByRole('button', {name: 'Pornește sesiune de revizuire'})).toBeTruthy();
+  });
+
+  const reviewed = {
+    ok: true, repo_path: '/workspace/repo', branch: 'main', base_ref: 'HEAD', staged: false,
+    head_sha: 'a'.repeat(40), stats: {files_changed: 3, additions: 3, deletions: 1},
+    files: [
+      {
+        path: 'shop/cart.py', old_path: 'shop/cart.py', status: 'modified', additions: 1, deletions: 1,
+        hunks: [{header: '@@ -4 +4 @@', old_start: 4, new_start: 4, lines: []}],
+        functions: [
+          {qualname: 'total', kind: 'function', status: 'modified', old_line: 4, new_line: 4},
+          {qualname: 'discount', kind: 'function', status: 'removed', old_line: 9, new_line: null},
+        ],
+        outside_changed: true, unread: null,
+      },
+      {
+        path: 'bad.py', old_path: 'bad.py', status: 'modified', additions: 1, deletions: 0,
+        hunks: [{header: '@@ -1 +1 @@', old_start: 1, new_start: 1, lines: []}],
+        functions: [], outside_changed: false, unread: {reason: 'syntax_error', side: 'new', line: 3},
+      },
+      {
+        path: 'notes.txt', old_path: 'notes.txt', status: 'modified', additions: 1, deletions: 0,
+        hunks: [{header: '@@ -1 +1 @@', old_start: 1, new_start: 1, lines: []}], functions: null,
+      },
+    ],
+    data_flow: [
+      {
+        from: {file: 'shop/cart.py', qualname: 'total'}, to: {file: 'shop/tax.py', qualname: 'tax'}, status: 'added',
+        calls: [{line: 6, passes: ['net', 'rate=rate'], result_used: false}],
+      },
+    ],
+  };
+  const serve = (diff: unknown) =>
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+      new Response(JSON.stringify(String(input).includes('/diff') ? diff : {ok: true, sessions: []}),
+        {status: 200, headers: {'Content-Type': 'application/json'}})));
+
+  it('lists the functions each Python file changed and the calls between them', async () => {
+    serve(reviewed);
+    render(<CodeReviewPanel />);
+    const list = await screen.findByRole('list', {name: 'Changed functions and classes shop/cart.py'});
+    expect(within(list).getAllByRole('listitem').map((row) => row.textContent)).toEqual([
+      'total · function · modified · L4',
+      'discount · function · removed · L9 (old version)',
+    ]);
+    expect(screen.getByText('Lines outside functions and classes changed too.')).toBeTruthy();
+    expect(screen.getByText(/are not listed/).textContent).toContain('it is not valid Python (new version, L3)');
+    const flow = screen.getByRole('region', {name: 'Calls between changed functions'});
+    expect(within(flow).getByRole('img', {name: 'calls'})).toBeTruthy();
+    expect(within(flow).getByRole('listitem').textContent).toBe(
+      'total → tax · added · shop/cart.py → shop/tax.pyL6: passes net, rate=rate · result not used');
+  });
+
+  it('says so in Romanian when no changed function calls another', async () => {
+    document.documentElement.lang = 'ro';
+    serve({...reviewed, data_flow: []});
+    render(<CodeReviewPanel />);
+    const flow = await screen.findByRole('region', {name: 'Apeluri între funcțiile modificate'});
+    expect(flow.textContent).toContain('Nu s-a găsit niciun apel de la o funcție modificată la alta.');
+    expect(screen.getByText(/eliminat/)).toBeTruthy();
   });
 });

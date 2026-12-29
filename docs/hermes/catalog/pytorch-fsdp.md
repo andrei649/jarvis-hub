@@ -21,11 +21,8 @@ instructions and does not establish that the skill is installed or executable in
 
 ## Owner path in Nerva
 
-Open **HUD → Skills Import**, choose the exact name `pytorch-fsdp` from the pinned
-catalog, and request import. Remote import requires current admin, `skill.install`
-and governed network authorization. An allowed import writes a
-`PENDING_REVIEW` copy. The owner must inspect its pending detail and approve the
-matching source fingerprint separately before executable activation. The upstream
-tier above describes the source repository, not Nerva's default skill bundle.
+Nerva leaves this skill out: It holds files of a kind or size Nerva does not copy.
+`POST /skills/import` answers 422 `excluded` for it. How the decisions are made and changed is in
+[the Adopt lane guide](../ADOPT_LANE.md#what-nerva-recommends-offers-and-leaves-out-h337).
 
 [Back to the pinned catalog](README.md).

@@ -7,13 +7,18 @@
    An `installable` row is installed by POST /skills/import with source "hermes-catalog" or,
    from its buttons here, by the owner route POST /api/skills/catalog/install (admin, actA),
    which also repairs; a 409 `local_edits` names the edited files and offers a forced repair
-   that keeps a copy of each on the hub. An `upstream_only` row carries code and is shown with
-   its code files and no install button, an `excluded` row with its reason. A response without
+   that keeps a copy of each on the hub. An `upstream_only` row carries code: it is shown with
+   its code files, can be read before it is installed (POST /api/skills/taps/preview) and lands
+   held for review. One that is not offered shows its reason. A response without
    the key (an older hub) shows no catalog section at all — never an empty catalog. */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 // The panels keep their last answer in a `note` state, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, Btn, actA, inpS, Json } from '../panel-kit';
 import { apiDelete, apiGet, apiPost, apiPut } from '../api/client';
+import { readDemoMode } from '../demo-mode';
+import { PackageScan } from './package-scan';
+import { SourcePreview } from './skill-files';
+import { SkillSites } from './skill-sites';
 import { LABEL, MONO, IDENT } from '../theme/type';
 
 const IMPORTED_PATH = '/skills/imported';
@@ -31,6 +36,7 @@ const SETUP_PATH = '/api/skills/setup';
 const TAPS_PATH = '/api/skills/taps';
 const TAPS_SEARCH_PATH = '/api/skills/taps/search';
 const TAPS_INSTALL_PATH = '/api/skills/taps/install';
+const TAPS_PREVIEW_PATH = '/api/skills/taps/preview';
 const TRUST_COLOR: Record<string, string> = { official: 'var(--green)', trusted: 'var(--accent-light)', community: 'var(--amber)' };
 
 /* A local naming hint; the server validates the complete import request. */
@@ -82,15 +88,88 @@ const Amber = ({ children }) => (
   <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', marginTop: 6, color: 'var(--amber)' }}>{children}</div>
 );
 
+/* H342 — a skill's own scripts, run in the closed sandbox with the values stored for the skill.
+   What is shown is what runs: the hub holds the run to `revision`, so an edit or a new value in
+   between is refused. A skill in use whose files nobody approved can be approved from here. */
+const NOT_GIVEN = {
+  reserved_name: 'a reserved name', only_in_hub_environment: 'set only in the hub’s environment, not for this skill', not_set: 'not set',
+};
+function SkillScripts({ skill, setup }: { skill: string; setup: unknown }) {
+  const [view, setView] = useState<any>(null);
+  const [args, setArgs] = useState('');
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const [result, setResult] = useState<any>(null);
+  const demo = readDemoMode(window.location.search);
+  const path = encodeURIComponent(skill);
+  const load = () => apiGet(`/api/skills/scripts/${path}`, { admin: true })
+    .then((v: any) => { setView(v); }).catch(() => { setView(null); });
+  useEffect(() => { setResult(null); setErr(''); load(); }, [skill, setup]);
+  const refused = (e: any) => setErr(`refused · HTTP ${e?.status || '?'} · ${String(e?.body?.detail || e?.body?.error || e?.message || 'failed')}`);
+  const run = (script: string) => {
+    if (busy) return;
+    setBusy(script); setErr(''); setResult(null);
+    apiPost(`/api/skills/scripts/${path}/run`, { script, args: args.split('\n').filter((line) => line !== ''), revision: view.revision }, { admin: true })
+      .then((r: any) => setResult(r)).catch(refused)
+      .finally(() => { setBusy(''); load(); });
+  };
+  const approve = () => {
+    if (busy) return;
+    setBusy('approve'); setErr('');
+    apiPost(`/api/skills/${path}/approve`, { expected_fingerprint: view.approve_fingerprint }, { admin: true })
+      .catch(refused).finally(() => { setBusy(''); load(); });
+  };
+  if (!view || arr(view, 'scripts').length === 0) return null;
+  const given = [...arr(view, 'values'), ...arr(view, 'credential_files')];
+  return (
+    <div>
+      <H>scripts of this skill</H>
+      <Note>Each runs in a closed container: no network, read-only files. {given.length
+        ? <>It is given <span style={IDENT}>{given.join(', ')}</span> and nothing else of yours.</> : 'It is given none of your values.'}</Note>
+      {arr(view, 'withheld').map((w: any) => (
+        <Note key={`withheld-${w.name}`}><span style={IDENT}>{String(w.name)}</span> is not given: {NOT_GIVEN[w.why] || String(w.why)}</Note>
+      ))}
+      {view.reason && <Amber>{String(view.detail || view.reason)}</Amber>}
+      {view.approve_fingerprint && (
+        <button className="tool-btn" disabled={demo || !!busy} onClick={approve}>approve this skill’s files as they are</button>
+      )}
+      {view.ready && (
+        <textarea aria-label="script arguments, one per line" placeholder="arguments, one per line" value={args} rows={2}
+          onChange={(ev) => setArgs(ev.target.value)} style={{ ...inpS, width: '100%', marginTop: 4 }} />
+      )}
+      {arr(view, 'scripts').map((s: any) => (
+        <Row key={`script-${s.script}`}>
+          <span style={{ ...mono, color: 'var(--accent-light)', flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{String(s.script)}</span>
+          <button className="tool-btn" disabled={demo || !!busy || !view.ready} aria-label={`run ${s.script}`}
+            onClick={() => run(String(s.script))}>{busy === s.script ? 'running…' : 'run'}</button>
+        </Row>
+      ))}
+      {err && <Fail>{err}</Fail>}
+      {result && (
+        <div role="status" aria-label={`result of ${result.script}`}>
+          {result.ok ? <Good>{String(result.script)} finished</Good>
+            : <Fail>{String(result.script)} {result.timed_out ? 'ran out of time' : `ended with exit code ${result.exit_code}`}</Fail>}
+          {['stdout', 'stderr'].map((stream) => result[stream]
+            ? <pre key={stream} aria-label={stream} style={{ ...mono, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 320, overflow: 'auto' }}>{String(result[stream])}</pre>
+            : null)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* H342 — which environment variables a skill declares, which are set (stored for this skill,
    or in the hub's environment) and which are missing. A value is typed into a password field,
    sent once with PUT and cleared from the field; the hub never sends any part of it back. */
-export function SkillSetup({ initial = '' }: { initial?: string }) {
-  const [name, setName] = useState(initial);
+/* H147 — with `skill` (the Skills page's detail view) it is that one skill's setup: it loads
+   itself and has no name field. */
+export function SkillSetup({ skill = '' }: { skill?: string }) {
+  const [name, setName] = useState(skill);
   const [view, setView] = useState<any>(null);
   const [err, setErr] = useState('');
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState('');
+  const demo = readDemoMode(window.location.search);
   const load = (skillName = name) => {
     const target = String(skillName || '').trim();
     if (!target) return;
@@ -99,6 +178,7 @@ export function SkillSetup({ initial = '' }: { initial?: string }) {
       .then((v: any) => setView(v))
       .catch((e: any) => { setView(null); setErr(`HTTP ${e?.status || '?'} · ${String(e?.body?.error || e?.message || 'failed')}`); });
   };
+  useEffect(() => { if (skill) load(skill); }, [skill]);
   const save = (variable: string) => {
     const value = values[variable] || '';
     if (!value || busy) return;
@@ -118,11 +198,11 @@ export function SkillSetup({ initial = '' }: { initial?: string }) {
   };
   return (
     <div>
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      {!skill && <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <input aria-label="skill to set up" placeholder="installed skill name" value={name}
           onChange={(ev) => setName(ev.target.value)} style={{ ...inpS, flex: 1, minWidth: 120 }} />
         <button className="tool-btn" disabled={!name.trim()} onClick={() => load()}>show setup</button>
-      </div>
+      </div>}
       {err && <Fail>{err}</Fail>}
       {view && (
         <>
@@ -145,20 +225,32 @@ export function SkillSetup({ initial = '' }: { initial?: string }) {
                   <input type="password" autoComplete="off" aria-label={`value for ${r.name}`} placeholder="value"
                     value={values[r.name] || ''} onChange={(ev) => setValues((cur) => ({ ...cur, [r.name]: ev.target.value }))}
                     style={{ ...inpS, width: 140 }} />
-                  <button className="tool-btn" disabled={!!busy || !values[r.name]} aria-label={`save ${r.name}`}
+                  <button className="tool-btn" disabled={demo || !!busy || !values[r.name]} aria-label={`save ${r.name}`}
                     onClick={() => save(String(r.name))}>save</button>
                   {r.source === 'skill' && (
-                    <button className="tool-btn" disabled={!!busy} aria-label={`clear ${r.name}`}
+                    <button className="tool-btn" disabled={demo || !!busy} aria-label={`clear ${r.name}`}
                       onClick={() => clear(String(r.name))}>clear</button>
                   )}
                 </>
               )}
             </Row>
           ))}
+          {arr(view, 'credential_files').map((f: any) => (
+            <Row key={`file-${f.path}`}>
+              <span style={{ ...mono, color: 'var(--accent-light)' }}>{String(f.path)}</span>
+              <Tag c={f.present ? 'var(--green)' : 'var(--amber)'}>{f.present ? 'file present' : f.refused ? 'never looked for' : 'file missing'}</Tag>
+              {f.refused && <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{f.refused === 'invalid_skill'
+                ? 'the skill’s name cannot name the folder its files go in (letters, digits, . _ -)' : 'the skill asks for it at an unsafe path'}</span>}
+            </Row>
+          ))}
+          {arr(view, 'credential_files').length > 0 && view.credential_folder && (
+            <Note>put these files in <span style={IDENT}>{String(view.credential_folder)}</span> on the hub’s computer</Note>
+          )}
           <Note>values are stored encrypted on the hub, never shown again (not even in part), and handed only
-            to this skill’s own commands, for this install of it — never to the hub’s environment, to another
+            to this skill’s own commands and scripts, for this install of it — never to the hub’s environment, to another
             skill, or to the code interpreter (it runs code the model writes; it keeps reading only the hub’s
             .env). Removing the skill clears them. A runnable skill refuses while a required one is missing.</Note>
+          <SkillScripts skill={String(view.skill)} setup={view} />
         </>
       )}
     </div>
@@ -180,7 +272,12 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
   const [path, setPath] = useState('skills');
   const [trust, setTrust] = useState('community');
   const [q, setQ] = useState('');
+  const [source, setSource] = useState('');
   const [results, setResults] = useState<any[] | null>(null);
+  const [matched, setMatched] = useState(0);
+  const [asked, setAsked] = useState({ q: '', source: '' });
+  const [preview, setPreview] = useState<{ key: string; view?: any; error?: string } | null>(null);
+  const demo = readDemoMode(window.location.search);
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const addValid = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(repo.trim())
@@ -204,7 +301,7 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
     setBusy(id); setNote(null);
     actA(`/api/skills/taps/${encodeURIComponent(id)}/refresh`, {}, (r: any) => {
       setBusy('');
-      setNote({ ok: true, text: `${id}: index read at its commit · ${Number(r?.tap?.skills) || 0} skills · ${Number(r?.tap?.refused) || 0} refused` });
+      setNote({ ok: true, text: `${id}: read again, as you approved it · ${Number(r?.tap?.skills) || 0} skills · ${Number(r?.tap?.refused) || 0} refused` });
       reload();
     }, fail(`refresh ${id}`));
   };
@@ -215,10 +312,23 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
       .then(() => { setBusy(''); setNote({ ok: true, text: `${id} removed` }); reload(); })
       .catch(fail(`remove ${id}`));
   };
-  const search = () => {
-    apiGet(`${TAPS_SEARCH_PATH}?q=${encodeURIComponent(q.trim())}&limit=40`)
-      .then((r: any) => setResults(arr(r, 'results')))
+  const search = (what = { q: q.trim(), source }, limit = 40) => {
+    const only = what.source ? `&tap=${encodeURIComponent(what.source)}` : '';
+    setPreview(null);
+    apiGet(`${TAPS_SEARCH_PATH}?q=${encodeURIComponent(what.q)}&limit=${limit}${only}`)
+      .then((r: any) => { setResults(arr(r, 'results')); setMatched(Number(r?.matched) || 0); setAsked(what); })
       .catch((err: any) => { setResults(null); setNote({ ok: false, text: `search: HTTP ${err?.status || '?'}` }); });
+  };
+  /* H147 — read one listed skill whole before installing it. Only the answer to the newest
+     request is shown: the row asked for last. */
+  const show = (row: any) => {
+    const key = `${row.tap}/${row.slug}`;
+    if (preview?.key === key) { setPreview(null); return; }
+    setPreview({ key });
+    const land = (next: { view?: any; error?: string }) => setPreview((cur) => (cur?.key === key ? { key, ...next } : cur));
+    apiPost(TAPS_PREVIEW_PATH, { tap: String(row.tap), skill: String(row.slug) }, { admin: true })
+      .then((view: any) => land({ view }))
+      .catch((err: any) => land({ error: `not shown · HTTP ${err?.status || '?'} · ${String(err?.body?.detail || refusal(err).text)}` }));
   };
   const install = (row: any) => {
     if (busy || !row.installable) return;
@@ -250,21 +360,22 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
               <Tag c={TRUST_COLOR[t.trust] || 'var(--ink-2)'}>{String(t.trust)}</Tag>
               <Tag c={t.status === 'active' ? 'var(--green)' : 'var(--amber)'}>{t.status === 'pending' ? 'awaiting approval' : String(t.status)}</Tag>
               {t.release_tag ? <Tag>{String(t.release_tag)}</Tag> : null}
-              {t.commit ? <Tag><span title={String(t.commit)}>@{String(t.commit).slice(0, 8)}</span></Tag> : null}
+              {t.revision || t.commit ? <Tag><span title={String(t.revision || t.commit)}>@{String(t.revision || t.commit).slice(0, 8)}</span></Tag> : null}
+              {t.kind && t.kind !== 'github' && !t.builtin ? <Tag>{String(t.kind)}</Tag> : null}
               {t.skills != null ? <Tag>{Number(t.skills) || 0} skills</Tag> : null}
               {t.refused ? <Tag c="var(--red)">{Number(t.refused)} refused</Tag> : null}
             </div>
             <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 2 }}>
-              {String(t.repo || '')}{t.path ? `/${String(t.path)}` : ''}{t.note ? ` · ${String(t.note)}` : ''}
+              {String(t.address || t.repo || '')}{t.version ? ` · ${String(t.version)}` : ''}{t.path ? `/${String(t.path)}` : ''}{t.note ? ` · ${String(t.note)}` : ''}
             </div>
           </div>
           {!t.builtin && t.status === 'active' && (
-            <button className="tool-btn" disabled={!!busy} aria-label={`refresh ${t.id}`} onClick={() => refresh(String(t.id))}>
+            <button className="tool-btn" disabled={demo || !!busy} aria-label={`refresh ${t.id}`} onClick={() => refresh(String(t.id))}>
               {busy === t.id ? 'reading…' : 'refresh'}
             </button>
           )}
           {!t.builtin && (
-            <button className="tool-btn" disabled={!!busy} aria-label={`remove ${t.id}`} onClick={() => remove(String(t.id))}>remove</button>
+            <button className="tool-btn" disabled={demo || !!busy} aria-label={`remove ${t.id}`} onClick={() => remove(String(t.id))}>remove</button>
           )}
         </Row>
       ))}
@@ -285,20 +396,27 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
             <option value="community">community</option>
             <option value="trusted">trusted</option>
           </select>
-          <button className="tool-btn" disabled={!addValid || !!busy} onClick={add}>{busy === 'add' ? 'asking…' : 'ask to add tap'}</button>
+          <button className="tool-btn" disabled={demo || !addValid || !!busy} onClick={add}>{busy === 'add' ? 'asking…' : 'ask to add tap'}</button>
         </div>
         <Note>a tap is a trust root: this queues an approval card and does nothing else. Only an exact commit is
           accepted (a branch or tag can move). After you accept the card, refresh reads the tap’s index at that
           commit, through the kernel’s egress gate; entries that fail validation are listed as refused.</Note>
       </div>
+      <SkillSites demo={demo} onAsked={reload} />
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
         <input aria-label="search all skill sources" placeholder="search every source" value={q}
-          onChange={(ev) => setQ(ev.target.value)} style={{ ...inpS, flex: 1, minWidth: 120 }} />
-        <button className="tool-btn" onClick={search}>search</button>
+          onChange={(ev) => setQ(ev.target.value)} onKeyDown={(ev) => { if (ev.key === 'Enter') search(); }}
+          style={{ ...inpS, flex: 1, minWidth: 120 }} />
+        <select aria-label="skill source" value={source} onChange={(ev) => setSource(ev.target.value)} style={inpS}>
+          <option value="">every source</option>
+          {rows.filter((t: any) => t.status === 'active').map((t: any) => <option key={t.id} value={String(t.id)}>{String(t.id)}</option>)}
+        </select>
+        <button className="tool-btn" onClick={() => search()}>search</button>
       </div>
       {results && results.length === 0 && <Note>no source lists a match</Note>}
       {results && results.map((r: any) => (
-        <Row key={`res-${r.tap}-${r.slug}`}>
+        <React.Fragment key={`res-${r.tap}-${r.slug}`}>
+        <Row>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ ...mono, color: 'var(--accent-light)' }}>{String(r.slug)}</span>
@@ -306,22 +424,45 @@ export function SkillTaps({ onInstalled }: { onInstalled?: (skill: string) => vo
               <Tag>{String(r.tap)} @{String(r.commit || '').slice(0, 8)}</Tag>
               {arr(r, 'required_env').map((k: any) => <Tag key={`renv-${k}`} c="var(--amber)">needs {String(k)}</Tag>)}
               {arr(r, 'injection_flags').length ? <Tag c="var(--red)">injection-like text</Tag> : null}
-              {r.carries_code ? <Tag c="var(--amber)">has code (not copied)</Tag> : null}
+              {r.carries_code ? <Tag c="var(--amber)">{r.code_copied ? 'has code' : 'has code (not copied)'}</Tag> : null}
             </div>
             {r.description ? <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 2 }}>{String(r.description)}</div> : null}
             {!r.installable && r.reason ? <Note>not installable: {String(r.reason)}</Note> : null}
           </div>
+          <button className="tool-btn" disabled={demo} aria-expanded={preview?.key === `${r.tap}/${r.slug}`}
+            aria-label={`preview ${r.slug} from ${r.tap}`} onClick={() => show(r)}>
+            {preview?.key === `${r.tap}/${r.slug}` ? 'close' : 'preview'}
+          </button>
           {r.installable && (
-            <button className="tool-btn" disabled={!!busy} aria-label={`install ${r.slug} from ${r.tap}`} onClick={() => install(r)}>
+            <button className="tool-btn" disabled={demo || !!busy} aria-label={`install ${r.slug} from ${r.tap}`} onClick={() => install(r)}>
               {busy === `${r.tap}/${r.slug}` ? 'installing…' : 'install'}
             </button>
           )}
         </Row>
+        {preview?.key === `${r.tap}/${r.slug}` && (preview.error ? <Fail>{preview.error}</Fail>
+          : preview.view ? <SourcePreview view={preview.view} /> : <Note>reading and scanning…</Note>)}
+        </React.Fragment>
       ))}
+      {results && matched > results.length && (
+        <Note>
+          {results.length} of {matched} shown ·{' '}
+          {results.length < 100
+            ? <button className="tool-btn" onClick={() => search(asked, 100)}>show more</button>
+            : 'search for a name or pick one source to see the rest'}
+        </Note>
+      )}
       {note && (note.ok ? <Good>{note.text}</Good> : <Fail>{note.text}</Fail>)}
     </div>
   );
 }
+
+/** The views of the vendored catalog: every row is in one of the last three. */
+const CATALOG_VIEWS = {
+  recommended: (r: any) => r.decision === 'recommended',
+  instruction: (r: any) => r.installable === true && r.kind !== 'upstream_only',
+  upstream_only: (r: any) => r.installable === true && r.kind === 'upstream_only',
+  excluded: (r: any) => r.installable !== true,
+};
 
 export function SkillsImportPanel() {
   /* Imported-manifest reads use the existing user token. */
@@ -394,8 +535,8 @@ export function SkillsImportPanel() {
     actA(IMPORT_PATH, { skill, source: sourceValue, ...(pin ? { pin } : {}) },
       (r: any) => {
         setBusy(false);
-        if (source === 'hermes-catalog' && r?.ok === true) {
-          /* The vendored catalog lane installs instruction-only bytes checked against their manifest. */
+        if (source === 'hermes-catalog' && r?.ok === true && r?.quarantined !== true) {
+          /* The vendored catalog lane: bytes checked against their manifest; one with code answers quarantined. */
           setNote({ ok: true, text: `imported · skill=${r.skill ?? '—'} · source=${r.source ?? '—'}` });
         } else if (r?.quarantined !== true || r?.status !== 'installed_review_required') {
           setNote({ ok: false, text: 'unexpected import response — reload the inventory before retrying' });
@@ -414,15 +555,26 @@ export function SkillsImportPanel() {
   /* The vendored Hermes catalog, only when the backend reported one (slice 3). */
   const catalog: any = loaded && d && typeof d === 'object' && (d as any).hermes_catalog
     && typeof (d as any).hermes_catalog === 'object' ? (d as any).hermes_catalog : null;
-  const [catKind, setCatKind] = useState('instruction');
+  const [catKind, setCatKind] = useState<keyof typeof CATALOG_VIEWS>('instruction');
   const [catQ, setCatQ] = useState('');
   const catRows: any[] = catalog ? arr(catalog, 'skills') : [];
-  const catShown = catRows.filter((r) => r && r.kind === catKind && (!catQ
+  const catShown = catRows.filter((r) => r && CATALOG_VIEWS[catKind](r) && (!catQ
     || [r.slug, r.category, r.description].some((v) => String(v || '').toLowerCase().includes(catQ.toLowerCase()))));
   const CAT_LIMIT = 40;
   /* H336 — the owner route; its own answer says what happened. */
   const [catBusy, setCatBusy] = useState('');
   const [catNote, setCatNote] = useState(null);   // {ok, text, edited?: {slug, files}}
+  /* A skill with code, read at the catalog's commit before it is installed. */
+  const [catPreview, setCatPreview] = useState<null | { slug: string; view?: any; error?: string }>(null);
+  const catalogPreview = (slug: string) => {
+    if (catPreview?.slug === slug) { setCatPreview(null); return; }
+    setCatPreview({ slug });
+    const land = (next: { view?: any; error?: string }) =>
+      setCatPreview((cur) => (cur?.slug === slug ? { slug, ...next } : cur));
+    apiPost(TAPS_PREVIEW_PATH, { tap: 'hermes-catalog', skill: slug }, { admin: true })
+      .then((view: any) => land({ view }))
+      .catch((err: any) => land({ error: `not shown · HTTP ${err?.status || '?'} · ${String(err?.body?.detail || refusal(err).text)}` }));
+  };
   const catalogInstall = (slug: string, repair: boolean, force = false) => {
     if (catBusy) return;
     setCatBusy(slug); setCatNote(null);
@@ -433,10 +585,11 @@ export function SkillsImportPanel() {
         const restored = arr(r, 'restored').map(String);
         const replaced = arr(r, 'replaced').map(String);
         const parts = [`${r && r.action === 'install' ? 'installed' : 'repair'} · ${r && r.skill != null ? r.skill : slug} · ${status}`];
+        if (r && r.quarantined) parts.push('nothing of it runs until you read and approve its files in PENDING SKILLS');
         if (restored.length) parts.push(`restored ${restored.join(', ')}`);
         if (replaced.length) parts.push(`replaced ${replaced.join(', ')} (a copy was kept)`);
         if (r && r.audited === false && r.changed) parts.push('not recorded in the intent log');
-        setCatNote({ ok: true, text: parts.join(' · ') });
+        setCatNote({ ok: true, text: parts.join(' · '), scan: r && r.scan });
         reload();
       },
       (err) => {
@@ -444,7 +597,7 @@ export function SkillsImportPanel() {
         setCatBusy('');
         const b: any = err && err.body;
         const edited = b && b.reason === 'local_edits' ? { slug, files: arr(b, 'files').map(String) } : null;
-        setCatNote({ ok: false, text: `refused · HTTP ${x.status || '?'} · ${x.text}`, edited });
+        setCatNote({ ok: false, text: `refused · HTTP ${x.status || '?'} · ${x.text}`, edited, scan: b && b.scan });
       });
   };
 
@@ -580,9 +733,9 @@ export function SkillsImportPanel() {
       {source === 'hermes-catalog' && (
         <Note>
           the vendored Hermes catalog installs offline from the bytes shipped with this hub, checked against
-          their manifest, through the same import gates (name check, provenance), with the same admin token. Only instruction skills
-          install; a skill that carries code is refused. The list is below — its buttons are the owner’s
-          install and repair.
+          their manifest, through the same import gates (name check, provenance), with the same admin token. A skill that
+          carries code is fetched from GitHub at the same commit, checked against the digests shipped with this hub,
+          scanned, and waits for your review. The list is below — its buttons are the owner’s install and repair.
         </Note>
       )}
 
@@ -594,10 +747,12 @@ export function SkillsImportPanel() {
               onChange={(ev) => setCatalogQuery(ev.target.value)} style={{ ...inpS, width: '100%', marginTop: 6 }} />
             {visibleHermes.map((row: any) => (
               <Row key={String(row.slug)}>
-                <span style={{ flex: 1 }}>{String(row.slug)}</span>
+                <span style={{ flex: 1 }}>{String(row.slug)}
+                  {row.why ? <Note>{row.decision === 'excluded' ? 'not offered: ' : ''}{String(row.why)}</Note> : null}</span>
+                {row.decision === 'recommended' ? <Tag c="var(--green)">recommended</Tag> : null}
                 <Tag>{String(row.tier)}</Tag>
                 <Tag>{Number(row.reference_count) || 0} references</Tag>
-                <button className="tool-btn" aria-label={`choose ${String(row.slug)}`}
+                <button className="tool-btn" aria-label={`choose ${String(row.slug)}`} disabled={row.decision === 'excluded'}
                   onClick={() => { setSource('hermes'); setSkill(String(row.slug)); setNote(null); }}>choose</button>
               </Row>
             ))}
@@ -639,20 +794,22 @@ export function SkillsImportPanel() {
             : (
               <>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <select aria-label="catalog kind" value={catKind} onChange={(ev) => setCatKind(ev.target.value)} style={inpS}>
-                    <option value="instruction">installable ({Number((catalog.counts || {}).instruction) || 0})</option>
-                    <option value="upstream_only">carries code ({Number((catalog.counts || {}).upstream_only) || 0})</option>
-                    <option value="excluded">excluded ({Number((catalog.counts || {}).excluded) || 0})</option>
+                  <select aria-label="catalog kind" value={catKind} onChange={(ev) => setCatKind(ev.target.value as keyof typeof CATALOG_VIEWS)} style={inpS}>
+                    {([['recommended', 'recommended'], ['instruction', 'text only'], ['upstream_only', 'carries code'],
+                      ['excluded', 'not offered']] as const).map(([view, words]) =>
+                      <option key={view} value={view}>{words} ({catRows.filter((r) => r && CATALOG_VIEWS[view](r)).length})</option>)}
                   </select>
                   <input style={{ ...inpS, flex: 1, minWidth: 120 }} aria-label="filter catalog" placeholder="filter"
                     value={catQ} onChange={(ev) => setCatQ(ev.target.value)} />
                 </div>
                 {catShown.slice(0, CAT_LIMIT).map((r: any) => (
-                  <Row key={`cat-${r.path || r.slug}`}>
+                  <React.Fragment key={`cat-${r.path || r.slug}`}>
+                  <Row>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
                         <span style={{ ...mono, color: 'var(--accent-light)' }}>{String(r.slug || '—')}</span>
                         {r.category ? <Tag>{String(r.category)}</Tag> : null}
+                        {r.decision === 'recommended' ? <Tag c="var(--green)">recommended</Tag> : null}
                         {r.installed_commit ? <Tag c="var(--green)">installed @{String(r.installed_commit).slice(0, 8)}</Tag> : null}
                         {arr(r, 'required_env').map((k) => <Tag key={`env-${k}`} c="var(--amber)">needs {String(k)}</Tag>)}
                         {arr(r, 'injection_flags').length ? <Tag c="var(--red)">injection-like text</Tag> : null}
@@ -661,9 +818,16 @@ export function SkillsImportPanel() {
                       {r.kind === 'upstream_only' && arr(r, 'code_files').length
                         ? <Note>code it carries: {arr(r, 'code_files').map(String).join(', ')}</Note> : null}
                       {r.kind === 'excluded' && r.reason ? <Note>excluded: {String(r.reason)}</Note> : null}
+                      {r.why ? <Note>{r.decision === 'excluded' ? 'not offered: ' : ''}{String(r.why)}</Note> : null}
                       {arr(r, 'unmapped_keys').length
                         ? <Note>kept in its SKILL.md, not read by Nerva: {arr(r, 'unmapped_keys').map(String).join(', ')}</Note> : null}
                     </div>
+                    {r.installable === true && r.kind === 'upstream_only' && (
+                      <button className="tool-btn" aria-expanded={catPreview?.slug === String(r.slug)}
+                        aria-label={`read ${r.slug} first`} onClick={() => catalogPreview(String(r.slug))}>
+                        {catPreview?.slug === String(r.slug) ? 'close' : 'read it'}
+                      </button>
+                    )}
                     {r.installable === true && !r.installed_commit && (
                       <button className="tool-btn" disabled={!!catBusy}
                         aria-label={`install ${r.slug}`}
@@ -671,7 +835,7 @@ export function SkillsImportPanel() {
                         {catBusy === String(r.slug) ? 'installing…' : 'install'}
                       </button>
                     )}
-                    {r.installable === true && r.installed_commit && (
+                    {r.kind !== 'excluded' && r.installed_commit && (
                       <button className="tool-btn" disabled={!!catBusy}
                         aria-label={`repair ${r.slug}`}
                         onClick={() => catalogInstall(String(r.slug), true)}>
@@ -679,12 +843,16 @@ export function SkillsImportPanel() {
                       </button>
                     )}
                   </Row>
+                  {catPreview?.slug === String(r.slug) && (catPreview.error ? <Fail>{catPreview.error}</Fail>
+                    : catPreview.view ? <SourcePreview view={catPreview.view} /> : <Note>reading and scanning…</Note>)}
+                  </React.Fragment>
                 ))}
                 {catShown.length > CAT_LIMIT && <Note>{catShown.length - CAT_LIMIT} more — narrow the filter</Note>}
                 {catShown.length === 0 && <Note>no catalog row matches</Note>}
                 {catNote && ((catNote as any).ok
                   ? <Good>{(catNote as any).text}</Good>
                   : <Fail>{(catNote as any).text}</Fail>)}
+                {catNote && <PackageScan scan={(catNote as any).scan} installed />}
                 {catNote && (catNote as any).edited && (
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
                     <Note>you edited {(catNote as any).edited.files.join(', ')}. A forced repair replaces them with the
@@ -700,8 +868,9 @@ export function SkillsImportPanel() {
                   installed skills are imports like any other: their text is read as data until you vouch for it, and a
                   key they declare is offered to the code tool only after that. Install and repair are <b>owner</b>
                   actions (admin token, POST {CATALOG_INSTALL_PATH}): the catalog is pinned,
-                  checked byte for byte against its manifest and carries instructions only. Repair restores deleted
-                  files and refuses over your edits unless you choose to replace them.
+                  checked byte for byte. A skill that carries code is not on this machine: installing it fetches its files,
+                  scans them and holds them in PENDING SKILLS.
+                  Repair restores deleted files and refuses over your edits unless you choose to replace them.
                 </Note>
               </>
             )}

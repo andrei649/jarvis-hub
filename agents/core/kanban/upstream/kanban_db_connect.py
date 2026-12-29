@@ -57,11 +57,13 @@ def _sqlite_connect(path: Path) -> sqlite3.Connection:
     byte-level probes of the file are refused because an ``open()``/``close()``
     would cancel this process's POSIX advisory locks (see ``sqlite_safe_read``)."""
     from agents.core.kanban.upstream.sqlite_safe_read import connect_tracked
+    from agents.core.security.store_seal import SealedConnection
 
     busy_timeout_ms = _resolve_busy_timeout_ms()
     conn = connect_tracked(
         path,
         connect_fn=sqlite3.connect,
+        factory=SealedConnection,          # H495: a credential on a card is encrypted in the file
         isolation_level=None,
         timeout=busy_timeout_ms / 1000.0,
     )
@@ -739,6 +741,9 @@ def connect(db_path: Path | None = None, *, board: str | None = None) -> sqlite3
                 _INITIALIZED_PATHS.add(resolved)
 
         conn, _ = _open_configured(path, _init_if_needed)
+    from agents.core.security.store_seal import seal_earlier
+
+    seal_earlier(conn, "kanban.db")
     return conn
 
 

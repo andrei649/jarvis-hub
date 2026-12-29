@@ -301,11 +301,30 @@ def render(report: Breakdown, *, window: int = 0, agent: str = "") -> str:
     return "\n".join(lines)
 
 
+def render_provider_counts(rows: list[dict[str, Any]], floor: int, unread: str | None = None, *, shown: int = 5) -> str:
+    """How far off these estimates are: the floor beside what each model's provider counted for the
+    requests Nerva had estimated (``token_calibration.models``). The *shown* newest models."""
+    from .token_calibration import range_words
+
+    lines = ["Checked against the providers' own counts:"]
+    if unread:
+        lines.append(f"  not possible: {unread}.")
+    elif not rows:
+        lines.append("  no request was compared with a provider's count yet, so how far off the estimate is is not known. "
+                     "A chat request is compared when its provider reports a count; one with images is not.")
+    for row in rows[:shown]:
+        lines += [f"  {line}" for line in range_words(floor, row, "the floor above")]
+    if len(rows) > shown:
+        lines.append(f"  and {len(rows) - shown} more models (--json has them)")
+    return "\n".join(lines)
+
+
 __all__ = [
     "Breakdown",
     "Component",
     "breakdown",
     "render",
+    "render_provider_counts",
     "scaffold_component",
     "skills_index_component",
     "skills_loaded_component",

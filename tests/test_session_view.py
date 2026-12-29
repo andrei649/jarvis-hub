@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.test_session_transcript import client, host, seed  # noqa: F401
+from tests.test_session_transcript import client, host, household, seed  # noqa: F401
 
 OWNER = {"X-Admin-Token": "owner-secret"}
 GUEST = {"X-User-Token": "guest-secret"}
@@ -89,6 +89,7 @@ async def test_view_user_access_and_owner_only_board_sources(host, monkeypatch):
     from agents.core.session_import import import_turns
 
     orch, _ = host
+    household(monkeypatch, orch)
     orch.checkpoints.create_session_record("native")
     await orch.memory.new_session("native")
     expansion = context_refs.attach_editor_content(None, "Question", [{"name": "Board", "text": "reviewed"}])
@@ -172,6 +173,7 @@ async def test_view_owner_only_interrupted_reply_and_tool_outcome(host, monkeypa
     from agents.core.tool_rpc import ToolRPCServer
 
     orch, _ = host
+    household(monkeypatch, orch)
     await seed(orch)
     instance = current_instance(orch.checkpoints, "chosen")
     server = ToolRPCServer()

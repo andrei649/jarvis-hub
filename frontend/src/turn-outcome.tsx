@@ -1,6 +1,7 @@
 import React from 'react';
 import type { PowerState } from './power-chip';
-import type { ReplyUsage } from './model-call-provenance';
+import { shownModel, type ReplyUsage } from './model-call-provenance';
+import { turnFailure, type TurnFailure } from './turn-failure';
 
 export type TurnOutcome = {
   latency_ms?: number;
@@ -17,7 +18,7 @@ export type TurnOutcome = {
     input_tokens: number | null; output_tokens: number | null;
     estimated_cost_usd: number | null;
     usage_basis: 'provider_complete' | 'measured_zero' | 'unknown';
-    cost_basis: 'price_table' | 'local_zero' | 'measured_zero' | 'unknown';
+    cost_basis: 'price_table' | 'owner_price' | 'local_zero' | 'measured_zero' | 'unknown';
   };
   title?: string;
   battery?: true;
@@ -26,8 +27,31 @@ export type TurnOutcome = {
   output?: { tokens: number | null; basis: 'provider_complete' | 'visible_estimate' | 'unknown' };
   file_mutations?: Array<{ attempt: number; operation: 'write' | 'delete'; outcome: 'refused' | 'unknown' | 'applied_unverified' }>;
   file_mutation_attribution?: 'unknown';
+  verification?: TurnVerification;
   recall?: TurnRecall[];
+  failure?: TurnFailure;
 };
+
+// H405: why the code this conversation changed does not count as checked (``verify/stop.py`` standing()).
+const UNVERIFIED = {
+  unverified: 'no check of it ran since', failed: 'this check fails', error: 'this check could not run',
+  targeted: 'only a part of its tests passed since', adhoc: 'only a check that is not the project\u2019s own passed since',
+  stale: 'its last check is older than the change', held: 'your program did not let the answer pass',
+} as const;
+export type TurnVerification = { status: keyof typeof UNVERIFIED; check?: string; exit_code?: number };
+
+function turnVerification(value: unknown): TurnVerification | null {
+  if (!object(value) || typeof value.status !== 'string' || !Object.prototype.hasOwnProperty.call(UNVERIFIED, value.status)) return null;
+  const result: TurnVerification = { status: value.status as TurnVerification['status'] };
+  if (typeof value.check === 'string' && value.check && value.check.length <= 200) result.check = value.check;
+  if (typeof value.exit_code === 'number' && Number.isInteger(value.exit_code)) result.exit_code = value.exit_code;
+  return result;
+}
+
+function verificationText({ status, check, exit_code }: TurnVerification): string {
+  const named = check ? `: ${check}${exit_code === undefined ? '' : ` (exit ${exit_code})`}` : '';
+  return `Code changed in this conversation is not checked: ${UNVERIFIED[status]}${named}`;
+}
 
 /** H430: what one memory provider's last prefetch this turn put in the prompt — counts
  *  and closed words. A turn carries one per provider that prefetched. */
@@ -148,8 +172,7 @@ export function turnOutcome(value: unknown): TurnOutcome | null {
     result.latency_ms = value.latency_ms;
   if (count(value.duration_ms)) result.duration_ms = value.duration_ms;
   if (count(value.prompt_elapsed_ms)) result.prompt_elapsed_ms = value.prompt_elapsed_ms;
-  if (typeof value.model === 'string' && value.model.length <= 120
-      && /^[A-Za-z0-9][A-Za-z0-9._:/+\-]*$/.test(value.model)) result.model = value.model;
+  if (shownModel(value.model)) result.model = value.model;
   if (object(value.context_detail) && count(value.context_detail.prompt_tokens)
       && count(value.context_detail.window_tokens) && value.context_detail.window_tokens > 0
       && value.context_detail.prompt_tokens <= value.context_detail.window_tokens)
@@ -171,8 +194,8 @@ export function turnOutcome(value: unknown): TurnOutcome | null {
         && ['provider_complete', 'measured_zero'].includes(String(usage.usage_basis)));
     const costOkay = (usage.estimated_cost_usd === null && usage.cost_basis === 'unknown')
       || (finitePositive(usage.estimated_cost_usd) && usage.estimated_cost_usd <= 1_000_000_000
-        && ['price_table', 'local_zero', 'measured_zero'].includes(String(usage.cost_basis))
-        && (usage.cost_basis === 'price_table' || usage.estimated_cost_usd === 0));
+        && ['price_table', 'owner_price', 'local_zero', 'measured_zero'].includes(String(usage.cost_basis))
+        && (usage.cost_basis === 'price_table' || usage.cost_basis === 'owner_price' || usage.estimated_cost_usd === 0));
     if (countsOkay && costOkay) result.usage_detail = usage as TurnOutcome['usage_detail'];
   }
   if (typeof value.title === 'string' && value.title.trim() && value.title.length <= 200)
@@ -200,8 +223,12 @@ export function turnOutcome(value: unknown): TurnOutcome | null {
       result.file_mutations = items;
   }
   if (value.file_mutation_attribution === 'unknown') result.file_mutation_attribution = 'unknown';
+  const verification = turnVerification(value.verification);
+  if (verification) result.verification = verification;
   const recall = turnRecalls(value.recall);
   if (recall) result.recall = recall;
+  const failure = turnFailure(value.failure);
+  if (failure) result.failure = failure;
   return Object.keys(result).length ? result : null;
 }
 
@@ -251,6 +278,8 @@ export function StatusStrip({ outcome, power, receipt }: {
       {' · '}{outcome.usage_detail.estimated_cost_usd === null ? 'cost unknown'
         : outcome.usage_detail.cost_basis === 'price_table'
           ? `$${outcome.usage_detail.estimated_cost_usd.toFixed(6)} estimated (price table)`
+          : outcome.usage_detail.cost_basis === 'owner_price'
+          ? `$${outcome.usage_detail.estimated_cost_usd.toFixed(6)} estimated (your price for this endpoint)`
           : outcome.usage_detail.cost_basis === 'local_zero' ? '$0 local route' : '$0 no model calls'}
     </output>}
     {outcome.cache_hit !== undefined && <output aria-label="Prompt cache hit"
@@ -301,6 +330,10 @@ export function StatusStrip({ outcome, power, receipt }: {
     </aside>}
     {outcome.file_mutation_attribution === 'unknown' && <div role="note" aria-label="File mutation attribution">
       A file mutation result could not be linked to this turn.
+    </div>}
+    {outcome.verification && <div role="note" aria-label="Code verification"
+      style={{ color: outcome.verification.status === 'failed' ? 'var(--amber)' : 'var(--ink-2)' }}>
+      {verificationText(outcome.verification)}
     </div>}
   </section>;
 }

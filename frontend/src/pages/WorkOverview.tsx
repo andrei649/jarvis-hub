@@ -22,6 +22,7 @@ import {
   useSkillChangesFeed, useSubagentsFeed,
 } from './sources';
 import './pages.css';
+import { sameDay } from '../clock';
 
 export const WORK_STRINGS = defineStrings({
   en: {
@@ -332,7 +333,7 @@ export function WorkOverview({ hub, lang, demo, navigate, turns, question }: Wor
             {drawable(beats)
               ? nextBeats.length > 0
                 ? <ul className="n-work__plain" data-heartbeats="">
-                  {nextBeats.map((b) => <li key={b.agentId}><b>{nameOf(b.agentId)}</b> · {fmt(s.nextCheck, { when: stamp(b.nextRun as number, now, lang) + (new Date(b.nextRun as number).toDateString() === new Date(now).toDateString() ? '' : ` ${clockTime(b.nextRun as number)}`) })}</li>)}
+                  {nextBeats.map((b) => <li key={b.agentId}><b>{nameOf(b.agentId)}</b> · {fmt(s.nextCheck, { when: stamp(b.nextRun as number, now, lang) + (sameDay(b.nextRun as number, now) ? '' : ` ${clockTime(b.nextRun as number)}`) })}</li>)}
                 </ul>
                 : <p className="n-pgnote">{s.heartbeatsNone}</p>
               : <NoReading reading={beats} lang={lang} />}

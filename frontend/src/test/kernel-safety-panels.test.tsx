@@ -32,6 +32,37 @@ describe('KernelMetricsPanel — the Action-Kernel decision meter is live', () =
     expect(screen.getByText('payment')).toBeTruthy();
   });
 
+  it('shows both switches, what went around the kernel and every whole denial reason', async () => {
+    const reasons = Array.from({ length: 9 }, (_, i) => `${i} ${'the reason that is longer than one line '.repeat(3)}end`);
+    mockFetch({
+      total: 9, by_verdict: { grant: 0, queue: 0, deny: 9 }, by_kind: {}, enabled: true, unified_action_api: false,
+      ungoverned_actions: 2, ungoverned_by_kind: { draft_email: 2 },
+      recent_denials: reasons.map((reason) => ({ kind: 'payment', reason })),
+      evidence: { needed: 28, run: 3, since: '2026-12-21', unreviewed: 9, ready: false },
+    });
+    render(<KernelMetricsPanel />);
+    const around = await screen.findByText('2 around the kernel');
+    expect(around.getAttribute('style')).toContain('--red');
+    expect(screen.getByText('draft_email')).toBeTruthy();
+    expect(screen.getByText('ran without a kernel decision: 2')).toBeTruthy();
+    for (const reason of reasons) expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.getByText('kernel on')).toBeTruthy();
+    expect(screen.getByText('unified API off')).toBeTruthy();
+    expect(screen.getByText('3 of 28 days in a row')).toBeTruthy();
+    expect(screen.getByText(/9 denials not reviewed: nerva kernel evidence/)).toBeTruthy();
+  });
+
+  it('says nothing went around the kernel, and shows no days before the first', async () => {
+    mockFetch({
+      total: 1, by_verdict: { grant: 1, queue: 0, deny: 0 }, by_kind: {}, enabled: true, unified_action_api: true,
+      ungoverned_actions: 0, ungoverned_by_kind: {}, recent_denials: [], evidence: null,
+    });
+    render(<KernelMetricsPanel />);
+    expect((await screen.findByText('0 around the kernel')).getAttribute('style')).not.toContain('--red');
+    expect(screen.getByText('unified API on')).toBeTruthy();
+    expect(screen.queryByText(/days in a row/)).toBeNull();
+  });
+
   it('shows the default-off hint when the meter is empty', async () => {
     mockFetch({ total: 0, by_verdict: { grant: 0, queue: 0, deny: 0 }, deny_rate: 0, by_kind: {}, recent_denials: [] });
     render(<KernelMetricsPanel />);

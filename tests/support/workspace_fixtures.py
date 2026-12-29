@@ -32,7 +32,9 @@ Usage — a slice test needs three imports and one fixture::
 
 What ``ws`` gives you (a :class:`WsEnv`): a private data root and key directory under
 ``tmp_path`` (``JARVIS_HOME``, ``JARVIS_KEY_DIR``), ``NERVA_WORKSPACE=1``, the setup code
-``test-setup-code``, scrypt at ``2**10`` (≈4 ms per hash instead of ≈260 ms), every
+``test-setup-code``, the owner's plain-HTTP opt-in (``JARVIS_ALLOW_INSECURE_SIGNIN=1``:
+the test client is a network peer on ``http://testserver``, which the default refuses —
+``tests/test_h509_signin_capabilities.py`` proves that), scrypt at ``2**10`` (≈4 ms per hash instead of ≈260 ms), every
 other workspace variable cleared, and a :class:`FakeEngine` as the model.
 
 The model engine. When ``agents.core.workspace.llm`` (S3) is importable, ``ws`` installs
@@ -306,6 +308,7 @@ def ws_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> WsEnv:
     monkeypatch.setenv("JARVIS_KEY_DIR", str(key_dir))
     monkeypatch.setenv("NERVA_WORKSPACE", "1")
     monkeypatch.setenv("NERVA_WORKSPACE_SETUP_CODE", SETUP_CODE)
+    monkeypatch.setenv("JARVIS_ALLOW_INSECURE_SIGNIN", "1")
     for name in _CLEARED_ENV:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(identity, "SCRYPT_N", TEST_SCRYPT_N)

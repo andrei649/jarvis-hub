@@ -56,6 +56,22 @@ describe('SubAgentsPanel — the H20.6 spawn register is reachable', () => {
     expect(screen.getByText('depth ≤ 2')).toBeTruthy();
   });
 
+  it('shows a sub-agent that waits for an approval, by its request, and lets the owner end the wait (H491)', async () => {
+    const waiting = { ok: false, id: 'sub-jarvis-4', status: 'waiting', result: { pending_approvals: [{ task_id: 12, title: 'x' }] } };
+    const listed = { spawns: [{ id: 'sub-jarvis-4', task: 'Pay the rent', agent: 'jarvis', status: 'waiting',
+      pending_approvals: [{ task_id: 12, title: 'x' }] }], stats: { active: 0, cap: 2, total: 1 } };
+    const fn = vi.fn((url, init) => ok(init?.method !== 'POST' ? listed
+      : String(url).endsWith('/spawn') ? waiting : { ok: true, id: 'sub-jarvis-4', status: 'stopped' }));
+    global.fetch = fn;
+    render(<SubAgentsPanel />);
+    expect(await screen.findByText(/waits for your answer to #12 in Decisions/)).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText('task for the sub-agent'), { target: { value: 'pay' } });
+    fireEvent.click(screen.getByTitle(/^spawn/));
+    expect(await screen.findByText('sub-jarvis-4 waits for your answer to #12')).toBeTruthy();
+    fireEvent.click(screen.getByTitle(/do not let this sub-agent go on/));
+    await waitFor(() => expect(fn.mock.calls.some((c) => String(c[0]) === '/api/subagents/sub-jarvis-4/stop')).toBe(true));
+  });
+
   it('POSTs the task + agent and locks the button while the turn runs', async () => {
     let release;
     const fn = mockApi(() => new Promise((res) => { release = () => res({ ok: true, status: 200, json: async () => ({ ok: true, id: 'sub-jarvis-3', status: 'done' }) }); }));
@@ -559,6 +575,29 @@ describe('SubAgentsPanel — retained child jobs', () => {
     expect(screen.queryByText('old-2')).toBeNull();
     expect(screen.queryByText(/"error": "lost"/)).toBeNull();
     expect(screen.getByText('0/2 active')).toBeTruthy();
+  });
+
+  it('lets the owner continue a lost child once, and then says which one continues it', async () => {
+    let continued = false, asked = 0;
+    global.fetch = vi.fn().mockImplementation((url, init = {}) => {
+      const path = String(url);
+      if (path === '/api/subagents') return ok(emptyLive);
+      if (path === '/api/subagents/history') {
+        return ok({ items: jobs.items.map((job) => (continued && job.status === 'lost' ? { ...job, continued_by: 'new-9' } : job)) });
+      }
+      if (path === '/api/subagents/old-2/resume' && init.method === 'POST') {
+        asked += 1; continued = true;
+        return Promise.resolve({ ok: true, status: 202, json: async () => ({ ok: true, id: 'sub-jarvis-1-abc', delegation_id: 'new-9' }) });
+      }
+      throw new Error(`unexpected request: ${path}`);
+    });
+    render(<SubAgentsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'show retained jobs' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'resume once' }));   // the finished one has no such button
+    await waitFor(() => expect(screen.getByText('lost · it went on once, as new-9')).toBeTruthy());
+    expect(screen.getByRole('alert').textContent).toBe('old-2 goes on as sub-jarvis-1-abc');
+    expect(screen.queryByRole('button', { name: 'resume once' })).toBeNull();
+    expect(asked).toBe(1);
   });
 
   it('shows loading, empty and refusal states for the on-demand read', async () => {

@@ -23,6 +23,18 @@ from .vlm import VLMConfig, VLMNotConfigured
 from .xai import XAIBackend
 
 
+def _key(backend: object) -> object:
+    """The key an image request of this backend takes: of its pool the first that does not
+    rest (H372), read without spending a turn of the pool's strategy, because one request
+    resolves its route several times and must find the same key."""
+    from .key_pools import ready_key
+
+    pool = getattr(backend, "auth_pool", None)
+    if getattr(pool, "size", 0):
+        return ready_key(pool.provider, pool)
+    return getattr(backend, "api_key", None)
+
+
 def _model(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         raise VLMNotConfigured("vlm_model_unset")
@@ -59,7 +71,7 @@ def selected_main_config(backend: object, model: str, route: str) -> VLMConfig |
         profile = DEFAULT_REGISTRY.get("xai")
         if selected_model not in profile.fallback_models:
             raise VLMNotConfigured("vlm_model_unsupported")
-        key = backend.api_key
+        key = _key(backend)
         if (not isinstance(key, str) or not key or len(key) > 4096
                 or any(ord(char) < 33 or ord(char) > 126 for char in key)
                 or backend.endpoint != XAI_ENDPOINT
@@ -83,7 +95,7 @@ def selected_main_config(backend: object, model: str, route: str) -> VLMConfig |
         selected_model = _model(model)
         if selected_model not in RESPONSES_MODELS:
             raise VLMNotConfigured("vlm_model_unsupported")
-        key = backend.api_key
+        key = _key(backend)
         if (not isinstance(key, str) or not key or len(key) > 4096
                 or any(ord(char) < 33 or ord(char) > 126 for char in key)
                 or backend.endpoint != RESPONSES_ENDPOINT
@@ -95,10 +107,12 @@ def selected_main_config(backend: object, model: str, route: str) -> VLMConfig |
             prompt_cache_retention=backend.retention, route_source="auto:main",
         )
     if isinstance(backend, ClaudeBackend):
+        if backend.provider != "anthropic":      # another vendor's endpoint of the same wire (H680)
+            return None
         if route != "claude":
             raise VLMNotConfigured("vlm_route_invalid")
         selected_model = _model(model)
-        key = backend._active_key()
+        key = _key(backend)
         if not isinstance(key, str) or not key:
             raise VLMNotConfigured("vlm_key_unset")
         if len(key) > 4096 or any(ord(char) < 33 or ord(char) > 126 for char in key):
@@ -115,9 +129,11 @@ def selected_main_config(backend: object, model: str, route: str) -> VLMConfig |
         from .video_native import VideoNativeRefused, gemini_request_url
         try:
             gemini_request_url(GEMINI_API_BASE, selected_model)
-            key = backend.acquire_lease().api_key
-        except (VideoNativeRefused, RuntimeError):
+        except VideoNativeRefused:
             raise VLMNotConfigured("vlm_gemini_authority_invalid") from None
+        key = _key(backend)
+        if not isinstance(key, str) or not key:
+            raise VLMNotConfigured("vlm_gemini_authority_invalid")
         if len(key) > 4096 or any(ord(char) < 33 or ord(char) > 126 for char in key):
             raise VLMNotConfigured("vlm_key_invalid")
         return VLMConfig(
@@ -158,7 +174,7 @@ def selected_main_config(backend: object, model: str, route: str) -> VLMConfig |
             raise VLMNotConfigured("vlm_url_invalid") from None
         if getattr(getattr(backend, "profile", None), "id", None) != "deepinfra":
             raise VLMNotConfigured("vlm_profile_unsupported")
-        key = getattr(backend, "api_key", None)
+        key = _key(backend)
         if not isinstance(key, str) or not key:
             raise VLMNotConfigured("vlm_key_unset")
         if len(key) > 4096 or any(ord(char) < 33 or ord(char) > 126 for char in key):
@@ -178,7 +194,7 @@ def selected_main_config(backend: object, model: str, route: str) -> VLMConfig |
             # A compatible profile can be a remote proxy behind that URL;
             # do not issue a contradictory config before that is modeled.
             raise VLMNotConfigured("vlm_proxy_locality_unproven")
-        key = getattr(backend, "api_key", None)
+        key = _key(backend)
         if not isinstance(key, str) or not key:
             raise VLMNotConfigured("vlm_key_unset")
         if len(key) > 4096 or any(ord(char) < 33 or ord(char) > 126 for char in key):

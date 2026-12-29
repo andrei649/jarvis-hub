@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api, query, request, setCsrfToken, setSessionHooks, WorkspaceApiError } from './client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { READ_LIMIT_MS } from '../../api/read-limit';
+import { api, openDownload, query, request, setCsrfToken, setSessionHooks, WorkspaceApiError } from './client';
 import { apiError, json, mockFetch } from '../test/mockApi';
 
 afterEach(() => {
@@ -133,5 +134,74 @@ describe('query()', () => {
   it('drops empty values and encodes booleans as 1/0', () => {
     expect(query({ a: 1, b: undefined, c: '', d: null, e: true, f: 'x y' })).toBe('?a=1&e=1&f=x+y');
     expect(query({ a: undefined })).toBe('');
+  });
+});
+
+describe('a server that stops answering (AUD-15)', () => {
+  /** What a browser does with a request it stops: it fails as an abort, also in the middle of the answer. */
+  const stopped = (signal?: AbortSignal | null) => new Promise<never>((_, reject) => {
+    signal?.addEventListener('abort', () => reject(new DOMException('BodyStreamBuffer was aborted', 'AbortError')));
+  });
+  const silent = (_url: string, init: RequestInit = {}) => stopped(init.signal);
+  const half = async (_url: string, init: RequestInit = {}) => ({ ok: true, status: 200, headers: new Headers(),
+    text: () => stopped(init.signal), blob: () => stopped(init.signal) });
+  const outcome = (work: Promise<unknown>) => {
+    let how = 'open';
+    work.then(() => { how = 'answered'; }, (err) => { how = err instanceof WorkspaceApiError ? err.code : err?.name; });
+    return async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); return how; };
+  };
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each([['without an answer', silent], ['whose answer never ends', half]])('gives a read %s up after 30 seconds', async (_, answer) => {
+    vi.stubGlobal('fetch', vi.fn(answer));
+    const after = outcome(api.get('/api/workspace/reports'));
+    expect(await after(READ_LIMIT_MS - 1)).toBe('open');
+    expect(await after(1)).toBe('timeout');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('gives a refusal that never ends up too', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit = {}) => ({ ok: false, status: 503,
+      headers: new Headers({ 'Content-Type': 'application/json' }), json: () => new Promise(() => {}), clone() { return this; }, signal: init.signal })));
+    expect(await outcome(api.get('/api/workspace/reports'))(READ_LIMIT_MS)).toBe('timeout');
+  });
+
+  it('lets the audit check go through the whole trail', async () => {
+    vi.stubGlobal('fetch', vi.fn(silent));
+    const after = outcome(api.get('/nerva/api/workspace/admin/audit/verify'));
+    expect(await after(READ_LIMIT_MS * 5)).toBe('open');
+    expect(await after(READ_LIMIT_MS)).toBe('timeout');
+  });
+
+  it('waits for a write: it may be done already', async () => {
+    const fetcher = vi.fn(silent);
+    vi.stubGlobal('fetch', fetcher);
+    for (const write of [() => api.post('/x'), () => api.put('/x'), () => api.patch('/x'), () => api.del('/x')]) {
+      expect(await outcome(write())(READ_LIMIT_MS * 100)).toBe('open');
+    }
+    expect(fetcher.mock.calls.map(([, init]) => init?.signal)).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it('still stops a read when its caller does, and that is not a failure to show', async () => {
+    for (const answer of [silent, half]) {
+      vi.stubGlobal('fetch', vi.fn(answer));
+      const own = new AbortController();
+      const after = outcome(api.get('/api/workspace/reports', { signal: own.signal }));
+      expect(await after(1000)).toBe('open');
+      own.abort();
+      expect(await after(0)).toBe('AbortError');
+      expect(vi.getTimerCount()).toBe(0);
+    }
+  });
+
+  it('asks only that a download begins in time', async () => {
+    vi.stubGlobal('fetch', vi.fn(silent));
+    const mute = outcome(openDownload('/api/workspace/workshop-publications/3/download'));
+    expect(await mute(READ_LIMIT_MS - 1)).toBe('open');
+    expect(await mute(1)).toBe('timeout');
+    vi.stubGlobal('fetch', vi.fn(half));
+    const begun = outcome(openDownload('/api/workspace/workshop-publications/3/download').then((response) => response.blob()));
+    expect(await begun(READ_LIMIT_MS * 100)).toBe('open');
   });
 });

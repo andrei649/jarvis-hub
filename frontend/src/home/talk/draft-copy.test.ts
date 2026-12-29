@@ -46,6 +46,15 @@ describe('encrypted draft copies', () => {
     await expect(seal({...copy, held:[live]})).rejects.toThrow();
   });
 
+  it('keeps the names of attachments and refuses anything else about them', async () => {
+    const seal = await createDraftCipher(passphrase);
+    const saved = { ...copy, attached: ['costuri.txt', 'photo.png'] };
+    expect(await openDraftCopy(passphrase, await seal(saved))).toEqual(saved);
+    for (const attached of [[], 'costuri.txt', [{ name: 'costuri.txt', text: 'rent: 1200' }], Array(101).fill('x')]) {
+      await expect(seal({ ...copy, attached } as DraftCopy)).rejects.toThrow();
+    }
+  });
+
   it('validates primitive types and sizes before sealing', async () => {
     const seal = await createDraftCipher(passphrase);
     for (const bad of [null, 42, { ...copy, draft: null }, { ...copy, held: 'not an array' },

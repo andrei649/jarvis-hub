@@ -1,0 +1,962 @@
+{
+ "after": {
+  "first_actions": [
+   {
+    "ask": "Summarise this note in one sentence, then list what I still have to do.",
+    "key": "first_task",
+    "kind": "chat",
+    "note": "The bookshelf arrives on Thursday between 9 and 12. The old one has to be out of the room before that. The screws are missing, so buy a pack of 4 mm ones. Ask the neighbour to lend the drill.",
+    "path": "/chat",
+    "ready": true,
+    "reason": null,
+    "title": "Your first task: summarise a short note"
+   },
+   {
+    "admin": true,
+    "key": "first_yes",
+    "kind": "decision",
+    "path": "/api/onboarding/first-yes",
+    "ready": true,
+    "reason": null,
+    "state": "offered",
+    "title": "Say yes to one harmless action"
+   },
+   {
+    "key": "say_hello",
+    "kind": "chat",
+    "path": "/chat",
+    "ready": false,
+    "reason": "model not loaded",
+    "title": "Say hello"
+   },
+   {
+    "admin": true,
+    "key": "morning_brief",
+    "kind": "get",
+    "path": "/autonomy/brief",
+    "ready": true,
+    "reason": null,
+    "title": "Get your morning brief"
+   },
+   {
+    "folders": [],
+    "key": "index_docs",
+    "kind": "post",
+    "path": "/api/local-docs/index",
+    "ready": false,
+    "reason": "no folder configured: add one on Memory \u2192 Local documents",
+    "title": "Chat with a folder of your docs"
+   },
+   {
+    "key": "connect_telegram",
+    "kind": "page",
+    "path": "/v2/console/channels-config",
+    "ready": false,
+    "reason": "no bot yet: set one up in Channels",
+    "title": "Talk to Nerva from your phone (Telegram)"
+   }
+  ],
+  "install": {
+   "checks": {
+    "agents_loaded": 16,
+    "channels": 2,
+    "orchestrator": true
+   },
+   "llm": {
+    "configured_backend": "ollama+ollama-howard",
+    "measured": {
+     "age_seconds": 10.5,
+     "local_backend_reachable": true,
+     "stale": false
+    }
+   },
+   "ready": true,
+   "safe_mode": {
+    "enabled": false,
+    "skipped": []
+   },
+   "version": "1.0.0",
+   "warmup": {
+    "gate_expired": false,
+    "phase": "cold",
+    "seconds": 0.0,
+    "warming": false
+   }
+  },
+  "model": {
+   "active_model": null,
+   "active_provider": null,
+   "backend": "ollama",
+   "cloud_configured": false,
+   "cloud_probe": null,
+   "configured_model": "pocket:1b",
+   "loads_on_use": true,
+   "ready": false,
+   "reason": "configured_not_resident",
+   "residency_state": "known",
+   "resident_models": [],
+   "route": "local",
+   "selected_model": "pocket:1b",
+   "selected_provider": "ollama"
+  },
+  "optional_integrations": [
+   {
+    "id": "cloud-model",
+    "name": "A cloud model provider",
+    "page": "/v2/console/integrations",
+    "reason": "no provider key; a model on this computer needs none",
+    "state": "disconnected"
+   },
+   {
+    "id": "telegram",
+    "name": "Telegram Bot",
+    "page": "/v2/console/channels-config",
+    "reason": "no bot yet: set one up in Channels",
+    "state": "disconnected"
+   },
+   {
+    "id": "gmail",
+    "name": "Gmail API",
+    "page": "/v2/console/integrations",
+    "reason": "needs Google OAuth (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)",
+    "state": "disconnected"
+   },
+   {
+    "id": "google-calendar",
+    "name": "Google Calendar API",
+    "page": "/v2/console/integrations",
+    "reason": "needs Google OAuth (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)",
+    "state": "disconnected"
+   },
+   {
+    "id": "spotify",
+    "name": "Spotify Control",
+    "page": "/v2/console/integrations",
+    "reason": "needs Spotify OAuth (SPOTIFY_CLIENT_ID / SPOTIFY_ACCESS_TOKEN)",
+    "state": "disconnected"
+   },
+   {
+    "id": "a2a",
+    "name": "A2A Peers (outbound)",
+    "page": "/v2/console/integrations",
+    "reason": "needs JARVIS_A2A_ENABLED=1; a peer with an outbound address (PUT /api/a2a/peers/{peer_id}/outbound)",
+    "state": "disconnected"
+   },
+   {
+    "id": "apple-health",
+    "name": "Apple Health Sync",
+    "page": "/v2/console/integrations",
+    "reason": "needs APPLE_HEALTH_BRIDGE_URL",
+    "state": "disconnected"
+   },
+   {
+    "id": "balance",
+    "name": "Bank Balance Reader",
+    "page": "/v2/console/settings",
+    "reason": "needs plugins.gecko_ing_client_id; plugins.gecko_libra_token; plugins.gecko_csv_path",
+    "state": "disconnected"
+   },
+   {
+    "id": "homebridge",
+    "name": "Homebridge Smart Home",
+    "page": "/v2/console/integrations",
+    "reason": "needs HOMEBRIDGE_URL; HOMEBRIDGE_TOKEN",
+    "state": "disconnected"
+   },
+   {
+    "id": "meta-ads",
+    "name": "Meta Ads Insights",
+    "page": "/v2/console/integrations",
+    "reason": "needs META_ADS_ACCESS_TOKEN",
+    "state": "disconnected"
+   },
+   {
+    "id": "crm-sync",
+    "name": "Notion CRM Sync",
+    "page": "/v2/console/settings",
+    "reason": "needs plugins.notion_integration_token; plugins.notion_database_id",
+    "state": "disconnected"
+   },
+   {
+    "id": "postiz",
+    "name": "Postiz Social Scheduler",
+    "page": "/v2/console/integrations",
+    "reason": "needs POSTIZ_API_KEY",
+    "state": "disconnected"
+   },
+   {
+    "id": "revenuecat",
+    "name": "RevenueCat Revenue Metrics",
+    "page": "/v2/console/integrations",
+    "reason": "needs REVENUECAT_API_KEY",
+    "state": "disconnected"
+   },
+   {
+    "id": "iot-control",
+    "name": "Tuya SmartHome IoT Controller",
+    "page": "/v2/console/settings",
+    "reason": "needs plugins.tuya_client_id; plugins.tuya_secret; plugins.tuya_device_id",
+    "state": "disconnected"
+   },
+   {
+    "id": "n8n",
+    "name": "n8n Workflow Designer",
+    "page": "/v2/console/integrations",
+    "reason": "needs N8N_BASE_URL; N8N_API_KEY",
+    "state": "disconnected"
+   }
+  ],
+  "starter_outcomes": [
+   {
+    "changes": "none",
+    "key": "plan_my_day",
+    "privacy": "third_party_account",
+    "reason": "Connect Google in Settings.",
+    "setup": "Connect Google in Settings.",
+    "status": "needs_setup",
+    "title": "Plan my day"
+   },
+   {
+    "changes": "none",
+    "key": "private_documents",
+    "privacy": "local_only",
+    "reason": "Choose a local folder in Settings.",
+    "setup": "Choose a local folder in Settings.",
+    "status": "needs_setup",
+    "title": "Use my private documents"
+   },
+   {
+    "changes": "none",
+    "key": "research_web",
+    "privacy": "public_web",
+    "reason": "Enable web research in Settings.",
+    "setup": "Enable web research in Settings.",
+    "status": "needs_setup",
+    "title": "Research the web"
+   }
+  ],
+  "wizard": {
+   "complete": false,
+   "completed": [
+    "test_chat"
+   ],
+   "hint": "pocket:1b is on this computer and not loaded: it loads with the first message.",
+   "steps": [
+    {
+     "key": "intro",
+     "title": "Welcome to Nerva"
+    },
+    {
+     "key": "model",
+     "title": "Connect a model"
+    },
+    {
+     "key": "test_chat",
+     "title": "Say hello"
+    },
+    {
+     "key": "autonomy",
+     "title": "Set your autonomy budget"
+    },
+    {
+     "key": "product_posture",
+     "title": "Choose product posture"
+    }
+   ]
+  }
+ },
+ "before": {
+  "first_actions": [
+   {
+    "ask": "Summarise this note in one sentence, then list what I still have to do.",
+    "key": "first_task",
+    "kind": "chat",
+    "note": "The bookshelf arrives on Thursday between 9 and 12. The old one has to be out of the room before that. The screws are missing, so buy a pack of 4 mm ones. Ask the neighbour to lend the drill.",
+    "path": "/chat",
+    "ready": false,
+    "reason": "model not loaded",
+    "title": "Your first task: summarise a short note"
+   },
+   {
+    "admin": true,
+    "key": "first_yes",
+    "kind": "decision",
+    "path": "/api/onboarding/first-yes",
+    "ready": true,
+    "reason": null,
+    "state": "offered",
+    "title": "Say yes to one harmless action"
+   },
+   {
+    "key": "say_hello",
+    "kind": "chat",
+    "path": "/chat",
+    "ready": false,
+    "reason": "model not loaded",
+    "title": "Say hello"
+   },
+   {
+    "admin": true,
+    "key": "morning_brief",
+    "kind": "get",
+    "path": "/autonomy/brief",
+    "ready": true,
+    "reason": null,
+    "title": "Get your morning brief"
+   },
+   {
+    "folders": [],
+    "key": "index_docs",
+    "kind": "post",
+    "path": "/api/local-docs/index",
+    "ready": false,
+    "reason": "no folder configured: add one on Memory \u2192 Local documents",
+    "title": "Chat with a folder of your docs"
+   },
+   {
+    "key": "connect_telegram",
+    "kind": "page",
+    "path": "/v2/console/channels-config",
+    "ready": false,
+    "reason": "no bot yet: set one up in Channels",
+    "title": "Talk to Nerva from your phone (Telegram)"
+   }
+  ],
+  "install": {
+   "checks": {
+    "agents_loaded": 16,
+    "channels": 2,
+    "orchestrator": true
+   },
+   "llm": {
+    "configured_backend": "ollama+ollama-howard",
+    "measured": {
+     "age_seconds": 1.4,
+     "local_backend_reachable": true,
+     "stale": false
+    }
+   },
+   "ready": true,
+   "safe_mode": {
+    "enabled": false,
+    "skipped": []
+   },
+   "version": "1.0.0",
+   "warmup": {
+    "gate_expired": false,
+    "phase": "cold",
+    "seconds": 0.0,
+    "warming": false
+   }
+  },
+  "model": {
+   "active_model": null,
+   "active_provider": null,
+   "backend": "ollama",
+   "cloud_configured": false,
+   "cloud_probe": null,
+   "configured_model": null,
+   "loads_on_use": false,
+   "ready": false,
+   "reason": "configured_not_resident",
+   "residency_state": "known",
+   "resident_models": [],
+   "route": "local",
+   "selected_model": "google/gemma-4-12b",
+   "selected_provider": "ollama"
+  },
+  "optional_integrations": [
+   {
+    "id": "cloud-model",
+    "name": "A cloud model provider",
+    "page": "/v2/console/integrations",
+    "reason": "no provider key; a model on this computer needs none",
+    "state": "disconnected"
+   },
+   {
+    "id": "telegram",
+    "name": "Telegram Bot",
+    "page": "/v2/console/channels-config",
+    "reason": "no bot yet: set one up in Channels",
+    "state": "disconnected"
+   },
+   {
+    "id": "gmail",
+    "name": "Gmail API",
+    "page": "/v2/console/integrations",
+    "reason": "needs Google OAuth (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)",
+    "state": "disconnected"
+   },
+   {
+    "id": "google-calendar",
+    "name": "Google Calendar API",
+    "page": "/v2/console/integrations",
+    "reason": "needs Google OAuth (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)",
+    "state": "disconnected"
+   },
+   {
+    "id": "spotify",
+    "name": "Spotify Control",
+    "page": "/v2/console/integrations",
+    "reason": "needs Spotify OAuth (SPOTIFY_CLIENT_ID / SPOTIFY_ACCESS_TOKEN)",
+    "state": "disconnected"
+   },
+   {
+    "id": "a2a",
+    "name": "A2A Peers (outbound)",
+    "page": "/v2/console/integrations",
+    "reason": "needs JARVIS_A2A_ENABLED=1; a peer with an outbound address (PUT /api/a2a/peers/{peer_id}/outbound)",
+    "state": "disconnected"
+   },
+   {
+    "id": "apple-health",
+    "name": "Apple Health Sync",
+    "page": "/v2/console/integrations",
+    "reason": "needs APPLE_HEALTH_BRIDGE_URL",
+    "state": "disconnected"
+   },
+   {
+    "id": "balance",
+    "name": "Bank Balance Reader",
+    "page": "/v2/console/settings",
+    "reason": "needs plugins.gecko_ing_client_id; plugins.gecko_libra_token; plugins.gecko_csv_path",
+    "state": "disconnected"
+   },
+   {
+    "id": "homebridge",
+    "name": "Homebridge Smart Home",
+    "page": "/v2/console/integrations",
+    "reason": "needs HOMEBRIDGE_URL; HOMEBRIDGE_TOKEN",
+    "state": "disconnected"
+   },
+   {
+    "id": "meta-ads",
+    "name": "Meta Ads Insights",
+    "page": "/v2/console/integrations",
+    "reason": "needs META_ADS_ACCESS_TOKEN",
+    "state": "disconnected"
+   },
+   {
+    "id": "crm-sync",
+    "name": "Notion CRM Sync",
+    "page": "/v2/console/settings",
+    "reason": "needs plugins.notion_integration_token; plugins.notion_database_id",
+    "state": "disconnected"
+   },
+   {
+    "id": "postiz",
+    "name": "Postiz Social Scheduler",
+    "page": "/v2/console/integrations",
+    "reason": "needs POSTIZ_API_KEY",
+    "state": "disconnected"
+   },
+   {
+    "id": "revenuecat",
+    "name": "RevenueCat Revenue Metrics",
+    "page": "/v2/console/integrations",
+    "reason": "needs REVENUECAT_API_KEY",
+    "state": "disconnected"
+   },
+   {
+    "id": "iot-control",
+    "name": "Tuya SmartHome IoT Controller",
+    "page": "/v2/console/settings",
+    "reason": "needs plugins.tuya_client_id; plugins.tuya_secret; plugins.tuya_device_id",
+    "state": "disconnected"
+   },
+   {
+    "id": "n8n",
+    "name": "n8n Workflow Designer",
+    "page": "/v2/console/integrations",
+    "reason": "needs N8N_BASE_URL; N8N_API_KEY",
+    "state": "disconnected"
+   }
+  ],
+  "starter_outcomes": [
+   {
+    "changes": "none",
+    "key": "plan_my_day",
+    "privacy": "third_party_account",
+    "reason": "Start a local model, connect an API account, or sign in with a ChatGPT Plus or Pro plan. Anthropic does not let other apps use a Claude plan: Claude needs an API key.",
+    "setup": "Start a local model, connect an API account, or sign in with a ChatGPT Plus or Pro plan. Anthropic does not let other apps use a Claude plan: Claude needs an API key.",
+    "status": "needs_setup",
+    "title": "Plan my day"
+   },
+   {
+    "changes": "none",
+    "key": "private_documents",
+    "privacy": "local_only",
+    "reason": "Start a local model, connect an API account, or sign in with a ChatGPT Plus or Pro plan. Anthropic does not let other apps use a Claude plan: Claude needs an API key.",
+    "setup": "Start a local model, connect an API account, or sign in with a ChatGPT Plus or Pro plan. Anthropic does not let other apps use a Claude plan: Claude needs an API key.",
+    "status": "needs_setup",
+    "title": "Use my private documents"
+   },
+   {
+    "changes": "none",
+    "key": "research_web",
+    "privacy": "public_web",
+    "reason": "Start a local model, connect an API account, or sign in with a ChatGPT Plus or Pro plan. Anthropic does not let other apps use a Claude plan: Claude needs an API key.",
+    "setup": "Start a local model, connect an API account, or sign in with a ChatGPT Plus or Pro plan. Anthropic does not let other apps use a Claude plan: Claude needs an API key.",
+    "status": "needs_setup",
+    "title": "Research the web"
+   }
+  ],
+  "wizard": {
+   "complete": false,
+   "completed": [],
+   "hint": "No conversational model is loaded \u2014 load one in LM Studio or Ollama, or add a cloud API key in Admin \u2192 settings.",
+   "steps": [
+    {
+     "key": "intro",
+     "title": "Welcome to Nerva"
+    },
+    {
+     "key": "model",
+     "title": "Connect a model"
+    },
+    {
+     "key": "test_chat",
+     "title": "Say hello"
+    },
+    {
+     "key": "autonomy",
+     "title": "Set your autonomy budget"
+    },
+    {
+     "key": "product_posture",
+     "title": "Choose product posture"
+    }
+   ]
+  }
+ },
+ "chosen": {
+  "first_actions": [
+   {
+    "ask": "Summarise this note in one sentence, then list what I still have to do.",
+    "key": "first_task",
+    "kind": "chat",
+    "note": "The bookshelf arrives on Thursday between 9 and 12. The old one has to be out of the room before that. The screws are missing, so buy a pack of 4 mm ones. Ask the neighbour to lend the drill.",
+    "path": "/chat",
+    "ready": true,
+    "reason": null,
+    "title": "Your first task: summarise a short note"
+   },
+   {
+    "admin": true,
+    "key": "first_yes",
+    "kind": "decision",
+    "path": "/api/onboarding/first-yes",
+    "ready": true,
+    "reason": null,
+    "state": "offered",
+    "title": "Say yes to one harmless action"
+   },
+   {
+    "key": "say_hello",
+    "kind": "chat",
+    "path": "/chat",
+    "ready": false,
+    "reason": "model not loaded",
+    "title": "Say hello"
+   },
+   {
+    "admin": true,
+    "key": "morning_brief",
+    "kind": "get",
+    "path": "/autonomy/brief",
+    "ready": true,
+    "reason": null,
+    "title": "Get your morning brief"
+   },
+   {
+    "folders": [],
+    "key": "index_docs",
+    "kind": "post",
+    "path": "/api/local-docs/index",
+    "ready": false,
+    "reason": "no folder configured: add one on Memory \u2192 Local documents",
+    "title": "Chat with a folder of your docs"
+   },
+   {
+    "key": "connect_telegram",
+    "kind": "page",
+    "path": "/v2/console/channels-config",
+    "ready": false,
+    "reason": "no bot yet: set one up in Channels",
+    "title": "Talk to Nerva from your phone (Telegram)"
+   }
+  ],
+  "install": {
+   "checks": {
+    "agents_loaded": 16,
+    "channels": 2,
+    "orchestrator": true
+   },
+   "llm": {
+    "configured_backend": "ollama+ollama-howard",
+    "measured": {
+     "age_seconds": 9.6,
+     "local_backend_reachable": true,
+     "stale": false
+    }
+   },
+   "ready": true,
+   "safe_mode": {
+    "enabled": false,
+    "skipped": []
+   },
+   "version": "1.0.0",
+   "warmup": {
+    "gate_expired": false,
+    "phase": "cold",
+    "seconds": 0.0,
+    "warming": false
+   }
+  },
+  "model": {
+   "active_model": null,
+   "active_provider": null,
+   "backend": "ollama",
+   "cloud_configured": false,
+   "cloud_probe": null,
+   "configured_model": "pocket:1b",
+   "loads_on_use": true,
+   "ready": false,
+   "reason": "configured_not_resident",
+   "residency_state": "known",
+   "resident_models": [],
+   "route": "local",
+   "selected_model": "pocket:1b",
+   "selected_provider": "ollama"
+  },
+  "optional_integrations": [
+   {
+    "id": "cloud-model",
+    "name": "A cloud model provider",
+    "page": "/v2/console/integrations",
+    "reason": "no provider key; a model on this computer needs none",
+    "state": "disconnected"
+   },
+   {
+    "id": "telegram",
+    "name": "Telegram Bot",
+    "page": "/v2/console/channels-config",
+    "reason": "no bot yet: set one up in Channels",
+    "state": "disconnected"
+   },
+   {
+    "id": "gmail",
+    "name": "Gmail API",
+    "page": "/v2/console/integrations",
+    "reason": "needs Google OAuth (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)",
+    "state": "disconnected"
+   },
+   {
+    "id": "google-calendar",
+    "name": "Google Calendar API",
+    "page": "/v2/console/integrations",
+    "reason": "needs Google OAuth (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)",
+    "state": "disconnected"
+   },
+   {
+    "id": "spotify",
+    "name": "Spotify Control",
+    "page": "/v2/console/integrations",
+    "reason": "needs Spotify OAuth (SPOTIFY_CLIENT_ID / SPOTIFY_ACCESS_TOKEN)",
+    "state": "disconnected"
+   },
+   {
+    "id": "a2a",
+    "name": "A2A Peers (outbound)",
+    "page": "/v2/console/integrations",
+    "reason": "needs JARVIS_A2A_ENABLED=1; a peer with an outbound address (PUT /api/a2a/peers/{peer_id}/outbound)",
+    "state": "disconnected"
+   },
+   {
+    "id": "apple-health",
+    "name": "Apple Health Sync",
+    "page": "/v2/console/integrations",
+    "reason": "needs APPLE_HEALTH_BRIDGE_URL",
+    "state": "disconnected"
+   },
+   {
+    "id": "balance",
+    "name": "Bank Balance Reader",
+    "page": "/v2/console/settings",
+    "reason": "needs plugins.gecko_ing_client_id; plugins.gecko_libra_token; plugins.gecko_csv_path",
+    "state": "disconnected"
+   },
+   {
+    "id": "homebridge",
+    "name": "Homebridge Smart Home",
+    "page": "/v2/console/integrations",
+    "reason": "needs HOMEBRIDGE_URL; HOMEBRIDGE_TOKEN",
+    "state": "disconnected"
+   },
+   {
+    "id": "meta-ads",
+    "name": "Meta Ads Insights",
+    "page": "/v2/console/integrations",
+    "reason": "needs META_ADS_ACCESS_TOKEN",
+    "state": "disconnected"
+   },
+   {
+    "id": "crm-sync",
+    "name": "Notion CRM Sync",
+    "page": "/v2/console/settings",
+    "reason": "needs plugins.notion_integration_token; plugins.notion_database_id",
+    "state": "disconnected"
+   },
+   {
+    "id": "postiz",
+    "name": "Postiz Social Scheduler",
+    "page": "/v2/console/integrations",
+    "reason": "needs POSTIZ_API_KEY",
+    "state": "disconnected"
+   },
+   {
+    "id": "revenuecat",
+    "name": "RevenueCat Revenue Metrics",
+    "page": "/v2/console/integrations",
+    "reason": "needs REVENUECAT_API_KEY",
+    "state": "disconnected"
+   },
+   {
+    "id": "iot-control",
+    "name": "Tuya SmartHome IoT Controller",
+    "page": "/v2/console/settings",
+    "reason": "needs plugins.tuya_client_id; plugins.tuya_secret; plugins.tuya_device_id",
+    "state": "disconnected"
+   },
+   {
+    "id": "n8n",
+    "name": "n8n Workflow Designer",
+    "page": "/v2/console/integrations",
+    "reason": "needs N8N_BASE_URL; N8N_API_KEY",
+    "state": "disconnected"
+   }
+  ],
+  "starter_outcomes": [
+   {
+    "changes": "none",
+    "key": "plan_my_day",
+    "privacy": "third_party_account",
+    "reason": "Connect Google in Settings.",
+    "setup": "Connect Google in Settings.",
+    "status": "needs_setup",
+    "title": "Plan my day"
+   },
+   {
+    "changes": "none",
+    "key": "private_documents",
+    "privacy": "local_only",
+    "reason": "Choose a local folder in Settings.",
+    "setup": "Choose a local folder in Settings.",
+    "status": "needs_setup",
+    "title": "Use my private documents"
+   },
+   {
+    "changes": "none",
+    "key": "research_web",
+    "privacy": "public_web",
+    "reason": "Enable web research in Settings.",
+    "setup": "Enable web research in Settings.",
+    "status": "needs_setup",
+    "title": "Research the web"
+   }
+  ],
+  "wizard": {
+   "complete": false,
+   "completed": [],
+   "hint": "pocket:1b is on this computer and not loaded: it loads with the first message.",
+   "steps": [
+    {
+     "key": "intro",
+     "title": "Welcome to Nerva"
+    },
+    {
+     "key": "model",
+     "title": "Connect a model"
+    },
+    {
+     "key": "test_chat",
+     "title": "Say hello"
+    },
+    {
+     "key": "autonomy",
+     "title": "Set your autonomy budget"
+    },
+    {
+     "key": "product_posture",
+     "title": "Choose product posture"
+    }
+   ]
+  }
+ },
+ "models": {
+  "active": null,
+  "backend": "ollama",
+  "configured_model": null,
+  "memory": {
+   "card": "none",
+   "card_free_bytes": null,
+   "card_total_bytes": null,
+   "memory_free_bytes": 11064035737,
+   "memory_total_bytes": 16868573184,
+   "room_bytes": 11064035737
+  },
+  "models": [
+   {
+    "active": false,
+    "available": true,
+    "configured": false,
+    "controls": {
+     "can_configure": true,
+     "can_load": false,
+     "can_unload": false
+    },
+    "fitness": {
+     "code": "not_measured",
+     "minimum_tokens": 16384,
+     "reason": "It has not been measured on this computer",
+     "remedy": "Measure it in Local Models, or run nerva model --measure",
+     "stale": [],
+     "verdict": "unknown",
+     "window_source": "not_reported",
+     "window_tokens": null
+    },
+    "id": "harbor:7b",
+    "provider": "ollama",
+    "resident": false
+   },
+   {
+    "active": false,
+    "available": true,
+    "configured": false,
+    "controls": {
+     "can_configure": true,
+     "can_load": false,
+     "can_unload": false
+    },
+    "embedding": true,
+    "id": "nomic-embed-text:latest",
+    "provider": "ollama",
+    "resident": false
+   },
+   {
+    "active": false,
+    "available": true,
+    "configured": false,
+    "controls": {
+     "can_configure": true,
+     "can_load": false,
+     "can_unload": false
+    },
+    "fitness": {
+     "code": "not_measured",
+     "minimum_tokens": 16384,
+     "reason": "It has not been measured on this computer",
+     "remedy": "Measure it in Local Models, or run nerva model --measure",
+     "stale": [],
+     "verdict": "unknown",
+     "window_source": "not_reported",
+     "window_tokens": null
+    },
+    "id": "pocket:1b",
+    "provider": "ollama",
+    "resident": false
+   }
+  ],
+  "providers": [
+   {
+    "catalog_state": "offline",
+    "name": "lm-studio",
+    "online": false,
+    "residency_state": "offline"
+   },
+   {
+    "catalog_state": "known",
+    "name": "ollama",
+    "online": true,
+    "residency_state": "known"
+   }
+  ],
+  "residency_state": "known",
+  "resident_models": []
+ },
+ "reply": {
+  "model_calls": [
+   {
+    "model": "pocket:1b",
+    "provider": "ollama"
+   }
+  ],
+  "notices": [],
+  "outcome": {
+   "completion": {
+    "explanation": "A model answer was returned; the requested objective was not verified.",
+    "kind": "answered",
+    "severity": "info",
+    "unanswered_tool_results": 0
+   },
+   "latency_ms": 382,
+   "output": {
+    "basis": "provider_complete",
+    "tokens": 5
+   },
+   "tools": {
+    "basis": "observed",
+    "executed": 0,
+    "failures": 0,
+    "proposed": 0,
+    "queued": 0
+   },
+   "usage_detail": {
+    "cost_basis": "local_zero",
+    "estimated_cost_usd": 0.0,
+    "input_tokens": 20,
+    "output_tokens": 5,
+    "usage_basis": "provider_complete"
+   }
+  },
+  "pending_approvals": [],
+  "reply": "pocket:1b answers.",
+  "reply_usage": {
+   "api_calls": 1,
+   "cache_read_tokens": null,
+   "cost_basis": "local_zero",
+   "estimated_cost_usd": 0.0,
+   "input_tokens": 20,
+   "output_tokens": 5,
+   "price_verified_at": null
+  },
+  "runtime_stops": [],
+  "session_id": "session_a76953895b19420badca22949416c8ba",
+  "session_instance": "258fced578acbd5918623b361b7f7c74",
+  "usage": {
+   "api_calls": 1,
+   "breakdown": [
+    {
+     "api_calls": 1,
+     "cost_basis": "local_zero",
+     "estimated_cost_usd": 0.0,
+     "input_tokens": 20,
+     "model": "pocket:1b",
+     "output_tokens": 5,
+     "provider": "ollama",
+     "usage_basis": "provider_complete"
+    }
+   ],
+   "breakdown_truncated": false,
+   "cost_basis": "local_zero",
+   "estimated_cost_usd": 0.0,
+   "input_tokens": 20,
+   "model": "pocket:1b",
+   "output_tokens": 5,
+   "provider": "ollama",
+   "schema": "nerva.turn.usage.v1",
+   "usage_basis": "provider_complete"
+  },
+  "warming": false
+ }
+}

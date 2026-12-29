@@ -39,9 +39,19 @@ export interface StatusResp {
   resident_models?: LocalModelRef[];
   residency_state?: 'known' | 'unknown' | 'offline';
   /** H133: which channels the gateway runs (the chrome's gateway badge and rail dot). */
-  gateway?: { state?: 'running' | 'stopped' | 'none'; running?: string[]; running_count?: number; total?: number };
+  gateway?: { state?: 'running' | 'stopped' | 'none'; running?: string[]; running_count?: number; total?: number;
+    /** H100: each channel that lost its connection, with why and when it tries again; absent when there is none. */
+    trouble?: { id?: string; state?: string; error?: string | null; retry_in_s?: number | null }[] };
   /** H133: unarchived sessions active in the last `window_s`; `active: null` when unknown. */
   sessions?: { active?: number | null; window_s?: number; state?: 'known' | 'unknown' };
+}
+
+/** D12: whether an agent can answer now, and the page of this desktop that fixes it. */
+export interface AgentReadiness {
+  state: string;
+  reason: string;
+  detail: string;
+  fix: { path: string; label: string } | null;
 }
 
 export interface AgentResp {
@@ -51,9 +61,17 @@ export interface AgentResp {
   model?: string;
   enabled?: boolean;
   chat_routing?: 'orchestrated' | 'local' | 'cloud_only' | 'cloud_preferred' | 'claude_preferred' | 'auto' | null;
+  readiness?: AgentReadiness;
   has_heartbeat?: boolean;
   tier?: string;
   role?: string;
+  /** What the registry says of it (agents/core/agent_card.py); null where the hub does not know. */
+  channel?: string | null;
+  heartbeat?: string | null;
+  /** Its HEARTBEAT file, which runs in place of that interval: "cron:…", "interval:…", "off", "refused" or "unusable". */
+  heartbeat_file?: string | null;
+  policy?: string | null;
+  plugins?: string[] | null;
 }
 export interface AgentsResp { agents: AgentResp[]; }
 
@@ -66,6 +84,8 @@ export interface DashboardResp {
   weather?: WeatherResp;
   calendar?: Record<string, unknown>[];
   notifications?: Record<string, unknown>[];
+  /** The owner's time zone, an IANA name (H284). */
+  timezone?: string;
 }
 
 export interface TickerItem {

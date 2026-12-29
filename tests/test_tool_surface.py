@@ -56,6 +56,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -80,8 +81,11 @@ UPDATE_HINT = ("If the change is intended, run `python tests/test_tool_surface.p
 #: Every default-off tool switched on: the snapshot pins every tool a host can register.
 #: A tool that is off on a fresh install is not a tool whose schema may drift.
 ENV = {"JARVIS_FILE_TOOLS": "1", "JARVIS_MEDIA_DIRECTOR": "1", "JARVIS_VIDEO_ANALYSIS": "1",
-       "JARVIS_A2A_ENABLED": "1"}
-SETTINGS = {"llm.execute_code": True, "channels.pending_inputs_enabled": True, "llm.delegate_task": True}
+       "JARVIS_A2A_ENABLED": "1", "JARVIS_TERMINAL_TARGETS": "1", "JARVIS_TERMINAL_LOCAL_HOST": "1",
+       # An image model that is not on this computer: only then is vision_analyze_cloud offered (H311).
+       "JARVIS_VLM_BACKEND": "custom", "JARVIS_VLM_URL": "https://vision.example/v1", "JARVIS_VLM_MODEL": "example"}
+SETTINGS = {"llm.execute_code": True, "channels.pending_inputs_enabled": True, "llm.delegate_task": True,
+            "channels.directory": {"dev": {"channel": "telegram", "chat_id": 1}}}
 #: Host settings that make an already-registered tool offer another description or schema
 #: (H325 review r1). Each is pinned as the rows it changes against the base registry.
 #: ``session_kernels``: an image pinned by digest composes the K2 kernel manager
@@ -145,7 +149,6 @@ NO_BUILTIN_TOOL_DOCS = {
 #: making no claim: the first claim one makes takes it off this list.
 IN_PASSING_DOCS = {
     "docs/LOCAL_IMAGE_SETUP.md": "the proposal `image_generate` makes and the approval payload that binds it",
-    "docs/PLAYWRIGHT_OPERATOR.md": "the exact `browser_run` plan the Operator submits",
     "docs/automations-operations.md": "the tools scheduled model work never gets (`clarify`)",
     "docs/hermes/code-execution-guide.md": "when to reach for `execute_code`, and the tools a script imports",
     "docs/hermes/openrouter-krea-image-guide.md": "the existing surfaces (`image_generate`) a provider plugs into",
@@ -189,6 +192,9 @@ NON_CODE_NAMES = {
     "last_run_max_instances": "a jobs doctor code composed at run time: \"last_run_\" + the run's status "
                               "(agents/core/autonomy/jobs_health.py)",
     "evil_key": "a made-up settings key the test manual sends to show an out-of-spec key is skipped",
+    **dict.fromkeys(("openrouter_zdr", "openrouter_max_price"),
+                    "a settings key the hub refuses to save: TROUBLESHOOTING.md names OpenRouter's options that Nerva "
+                    "cannot apply (H583)"),
     # H325 review r6: what the guides and manual-test books added to CLAIM_DOCS write that
     # is not code. Fields composed at run time:
     **dict.fromkeys(("stdout_file", "stdout_bytes", "stdout_sha256"),
@@ -203,7 +209,6 @@ NON_CODE_NAMES = {
                "(03 test manual, SHL-178)",
     "vundefined": "the broken rendering of `v{x.version}` the manual tells the tester to look for "
                   "(05 test manual)",
-    "qa": "a source label the manual types into the transcript intake form (05 test manual, PNB-068)",
     "nonexistent_agent": "an agent id the manual types to provoke the learning panel's 404 (05 test manual)",
     # …and example task kinds the governance book submits to the autonomy policy, which
     # classifies a kind by its verb: no code defines them.
@@ -228,9 +233,9 @@ def widest_orchestrator(root: str, extra_settings: dict | None = None):
     ``browser_run`` also needs Playwright, a Chromium and the enforcing kernel on this
     host; what is pinned here is its registration, so the readiness probe answers yes.
     A composed kernel manager takes an owner directory under ``code_sessions`` and sweeps
-    that root on construction, so here that root is under ``root``, never the real data
-    root (``--update`` runs outside pytest's temporary ``JARVIS_HOME``). No interpreter
-    is started: composition launches nothing.
+    that root on construction, and the terminal keeps its audit chain there, so here those are
+    under ``root``, never the real data root (``--update`` runs outside pytest's temporary
+    ``JARVIS_HOME``). No interpreter is started: composition launches nothing.
 
     ``orch.registrars`` maps each file that called ``register_tool`` during the wiring to
     the tools it registered (the last registration of a name wins), which is what a
@@ -248,8 +253,8 @@ def widest_orchestrator(root: str, extra_settings: dict | None = None):
     os.environ.update(ENV)
     os.environ["JARVIS_FILE_ROOTS"] = root
     browser_runtime.local_browser_ready = lambda **_kw: True
-    paths.data_path = lambda *parts: (Path(root) / ".data" / Path(*parts) if parts == ("code_sessions",)
-                                      else data_path(*parts))
+    paths.data_path = lambda *parts: (Path(root) / ".data" / Path(*parts)
+                                      if parts[:1] and parts[0] in {"code_sessions", "environments", "processes"} else data_path(*parts))
     settings = {**SETTINGS, **(extra_settings or {})}
     try:
         orch = SimpleNamespace(agents={}, jobs=SimpleNamespace(propose=lambda *a, **k: None), settings=settings,
@@ -525,8 +530,10 @@ def test_both_execute_code_shapes_are_pinned(widest, variants):
         k: v for k, v in oneshot.items() if k not in {"description", "input_schema"}}
 
 
+@functools.lru_cache(maxsize=1)
 def _register_tool_calls():
     """Every ``register_tool`` call in ``agents/`` (the web bundle aside), with its keywords."""
+    calls = []
     for path in sorted((REPO / "agents").rglob("*.py")):
         rel = path.relative_to(REPO)
         if rel.parts[:2] == ("agents", "web"):
@@ -536,10 +543,15 @@ def _register_tool_calls():
             # plugin context and is never called here; Nerva registers the adopted tools
             # itself (e.g. ``agents/core/a2a_outbound.py``), and those calls are walked.
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        # An identifier is compared after NFKC, so a file that calls it spells it in this text.
+        text = path.read_text(encoding="utf-8")
+        if "register_tool" not in unicodedata.normalize("NFKC", text):
+            continue
+        for node in ast.walk(ast.parse(text)):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "register_tool"):
-                yield rel.as_posix(), node, {kw.arg: kw.value for kw in node.keywords}
+                calls.append((rel.as_posix(), node, {kw.arg: kw.value for kw in node.keywords}))
+    return tuple(calls)
 
 
 def test_every_host_chosen_surface_is_pinned(variants):
@@ -1629,7 +1641,7 @@ def test_the_vocabulary_is_the_code_not_the_tests():
     assert not {"file_open", "skill_show", "shell_run", "browser_exec", "video_analyse"} & vocabulary
     # Defined only by tests: frontend test modules (sessions-recap / hermes-runtime-panel
     # tests mock `web_fetch`) and the pytest fixtures under tests/support (`make_app`).
-    assert not {"web_fetch", "approval_expired", "tool_denied", "kernel_granted", "workspace_unavailable",
+    assert not {"web_fetch", "tool_denied", "kernel_granted", "workspace_unavailable",
                 "make_app", "greeting_gate"} & vocabulary
     read = [path.relative_to(REPO).as_posix() for path in _vocabulary_paths()]
     assert read and not [rel for rel in read if is_test_path(rel)]
@@ -1798,7 +1810,7 @@ def test_a_tool_renamed_in_code_turns_the_guides_naming_it_red(widest, variants,
         properties=tool_properties(left, changed))
     flagged = {(rel, int(e.split(":")[1])) for rel in CLAIM_DOCS for e in claim_errors(_doc(rel), gone, rel)
                if "`image_generate` is a removed tool" in e}
-    assert {("docs/LOCAL_IMAGE_SETUP.md", 3), ("docs/LOCAL_IMAGE_SETUP.md", 53), ("docs/hermes/fal-image-guide.md", 9),
+    assert {("docs/LOCAL_IMAGE_SETUP.md", 3), ("docs/LOCAL_IMAGE_SETUP.md", 88), ("docs/hermes/fal-image-guide.md", 9),
             ("docs/hermes/openai-codex-image-guide.md", 3),
             ("docs/hermes/openrouter-krea-image-guide.md", 3)} <= flagged
 

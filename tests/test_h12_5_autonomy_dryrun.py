@@ -87,6 +87,7 @@ def test_preview_high_risk_requires_approval_even_if_reversible():
                       "payload": {}, "risk_tier": 3})
     assert p["irreversible"] is False
     assert p["requires_approval"] is True          # tier 3 (money/irreversible) → approval
+    assert "reversible" not in p["summary"]        # H065: the text never denies the tier beside it
     assert p["would_execute"] is False
 
 
@@ -190,3 +191,14 @@ def test_preview_reports_cmd_and_service_for_a_restart_proposal():
 def test_preview_leaves_out_cmd_and_service_when_the_payload_has_none():
     p = preview_task({"kind": "summarize", "title": "Summarize", "payload": {"query": "x"}, "risk_tier": 1})
     assert {e["field"] for e in p["effects"]} == {"query"}
+
+
+def test_the_card_of_a_reply_names_the_chat_and_the_topic_it_goes_to():
+    from agents.core.autonomy.dry_run import outgoing_message
+
+    def card(reply):
+        return outgoing_message({"kind": "channel.reply", "payload": {"channel": "telegram", "reply": reply, "text": "Yes."}})
+
+    assert card({"chat_id": 9, "message_thread_id": 4}) == ("telegram (9:topic:4)", "Yes.")
+    assert card({"chat_id": -1001}) == ("telegram (-1001)", "Yes.")
+    assert card(None) == card({}) == ("telegram", "Yes.")

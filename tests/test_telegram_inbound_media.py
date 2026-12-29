@@ -117,7 +117,8 @@ def test_a_non_file_item_is_recognised_without_inventing_a_handle(kind):
     att = classify({kind: {"latitude": 44.4, "longitude": 26.1, "phone_number": "x"}})
     assert att.kind == kind
     assert att.file_id == ""
-    assert att.reason == REASON_NOT_READABLE
+    assert att.reason == (REASON_NOT_READABLE if kind == "contact" else "")
+    assert "44.4" not in repr(att) + str(att.to_dict())
 
 
 # ── bounds ──────────────────────────────────────────────────────────────────
@@ -178,19 +179,19 @@ def test_the_sentence_sent_back_never_carries_the_handle_or_the_caption():
 
 
 def test_only_kinds_with_a_reading_path_report_readable():
-    """Photos, voice notes, documents, static stickers, and videos have guarded readers.
+    """Everything but a contact has a guarded reader; animated stickers are refused by name.
 
     This is the honesty invariant, not a snapshot of today's set: a kind belongs
     in READABLE_KINDS only once code exists that turns it into model input. Voice
     needs a local speech engine; documents need matching bytes, stickers WebP, and
     videos a proven-local VLM + ffmpeg.
     """
-    assert set(READABLE_KINDS) == {"photo", "voice", "document", "sticker", "video"}
+    assert set(RECOGNISED_KINDS) - set(READABLE_KINDS) == {"contact"}
     for kind in RECOGNISED_KINDS:
-        att = classify({kind: {"file_id": "x"} if kind not in ("photo",)
-                        else [{"file_id": "x"}]})
+        att = classify({kind: [{"file_id": "x"}] if kind == "photo"
+                        else {"file_id": "x", "latitude": 1, "longitude": 2}})
         assert att is not None
-        assert att.readable is (kind in ("photo", "voice", "document", "sticker", "video")), kind
+        assert att.readable is (kind != "contact"), kind
 
 
 def test_a_photo_says_it_was_received_rather_than_that_nothing_can_read_it():
@@ -198,7 +199,7 @@ def test_a_photo_says_it_was_received_rather_than_that_nothing_can_read_it():
 
 
 def test_a_kind_with_no_reading_path_still_says_so():
-    assert "not wired up yet" in describe(classify({"animation": {"file_id": "d"}}))
+    assert "not wired up yet" in describe(classify({"contact": {"phone_number": "1"}}))
 
 
 def test_a_read_failure_beats_the_pipeline_answer(monkeypatch):
@@ -219,12 +220,13 @@ def test_a_read_failure_beats_the_pipeline_answer(monkeypatch):
 
 
 @pytest.mark.parametrize("kind,expected", [
-    ("audio", "I can see you sent an audio file, but reading audio files is not wired up yet."),
-    ("animation", "I can see you sent a GIF, but reading GIFs is not wired up yet."),
-    ("video_note", "I can see you sent a video note, but reading video notes is not wired up yet."),
+    ("audio", "I can see you sent an audio file, but it arrived without a usable file reference."),
+    ("animation", "I can see you sent a GIF, but it arrived without a usable file reference."),
+    ("video_note", "I can see you sent a video note, but it arrived without a usable file reference."),
+    ("contact", "I can see you sent a contact, but reading contacts is not wired up yet."),
 ])
 def test_each_kind_is_named_the_way_a_person_would_name_it(kind, expected):
-    assert describe(classify({kind: {"file_id": "x"}})) == expected
+    assert describe(classify({kind: {"length": 1}})) == expected
 
 
 def test_every_recognised_kind_has_a_human_name():
@@ -413,9 +415,10 @@ def test_the_channel_declares_what_it_now_recognises():
 
 def test_the_descriptor_separates_recognising_from_reading():
     d = TelegramChannel.descriptor
-    assert d.reads_media == ("document", "photo", "sticker", "video", "voice")
+    assert d.reads_media == ("animation", "audio", "document", "location", "photo", "sticker",
+                             "video", "video_note", "voice")
     assert set(d.reads_media) < set(d.recognises_media)
-    assert "animation" in d.recognises_media and "animation" not in d.reads_media
+    assert "contact" in d.recognises_media and "contact" not in d.reads_media
 
 
 def test_a_descriptor_cannot_claim_to_read_what_it_never_recognised():

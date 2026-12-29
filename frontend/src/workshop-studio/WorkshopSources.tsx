@@ -1,6 +1,7 @@
 import React from 'react';
 import { readNote, type GalaxyNote } from './GalaxySource';
 import { type SourceRange, type WorkshopContextRef, type WorkshopVersion } from './types';
+import { defineStrings, pick } from '../frame/strings';
 
 export type GalaxyRefreshRequest = {
   boardId: string; expectedBoardUpdatedAt: number; sourceId: string; sourceSha256: string;
@@ -202,11 +203,15 @@ function AttachedPassage({ source, cite, ro }: {
   </div>;
 }
 
+const SOURCE_STATES = defineStrings({
+  en: { current: 'current', changed: 'changed', detached: 'detached' },
+  ro: { current: 'actuală', changed: 'modificată', detached: 'detașată' },
+});
+
 export function RevisionSources({ versions, refs, ro }: { versions: WorkshopVersion[]; refs: WorkshopContextRef[]; ro: boolean }) {
   const receipts = versions.filter(version => version.source_receipt).slice().reverse();
   if (!receipts.length) return null;
-  const statuses = ro ? { current: 'actuală', changed: 'modificată', detached: 'detașată' }
-    : { current: 'current', changed: 'changed', detached: 'detached' };
+  const statuses = pick(SOURCE_STATES, ro ? 'ro' : 'en');
   const latest = receipts[0];
   const needsReview = latest.source_receipt?.sources?.some(cite => cite.status === 'changed' || cite.status === 'detached');
   return <details className="n-ws-receipts"><summary>

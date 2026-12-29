@@ -10,6 +10,8 @@
 
      cloud         the receipt's provider is a cloud adapter          measured (first hop)
      localRunner   Ollama or LM Studio, nothing more known            measured (first hop), not verified
+                   an owner's named endpoint (`custom:<key>`) keeps this kind, but may be on this
+                   computer: the line names the endpoint and does not say cloud
      cloudName     a local runner whose model id says cloud (:cloud, -cloud): a warning, derived by name
      noModelCall   the turn's usage basis is `measured_zero`          measured
      notReported   no receipt                                         unknown
@@ -23,6 +25,7 @@ import type { Basis, ReplyMarker, ReplyMarkerKind } from './types';
 export const PROVENANCE_STRINGS = defineStrings({
   en: {
     cloud: 'Sent to {provider} (cloud) · {model}',
+    endpoint: 'Sent to your endpoint {provider} · {model}',
     localRunner: 'Sent to {provider} on this computer · {model} · where it ran is not verified',
     cloudNameLine: 'Sent to {provider} on this computer · {model}',
     cloudNameWarning: '⚠ {model} names a cloud model',
@@ -33,6 +36,7 @@ export const PROVENANCE_STRINGS = defineStrings({
   },
   ro: {
     cloud: 'Trimis către {provider} (cloud) · {model}',
+    endpoint: 'Trimis către endpointul tău {provider} · {model}',
     localRunner: 'Trimis către {provider} pe acest calculator · {model} · unde a rulat nu este verificat',
     cloudNameLine: 'Trimis către {provider} pe acest calculator · {model}',
     cloudNameWarning: '⚠ {model} este un model cloud după nume',
@@ -117,7 +121,7 @@ export function replyMarkerWords(marker: ReplyMarker, langIn: Lang | string = 'e
   const more = marker.more > 0 ? fmt(s.more, { n: marker.more }) : null;
   const values = { provider: marker.provider ? providerName(marker.provider) : '', model: marker.model ?? '' };
   switch (marker.kind) {
-    case 'cloud': return { text: fmt(s.cloud, values), warning: null, warningWhy: null, more };
+    case 'cloud': return { text: fmt(values.provider.startsWith('custom:') ? s.endpoint : s.cloud, values), warning: null, warningWhy: null, more };
     case 'localRunner': return { text: fmt(s.localRunner, values), warning: null, warningWhy: null, more };
     case 'cloudName':
       return { text: fmt(s.cloudNameLine, values), warning: fmt(s.cloudNameWarning, values), warningWhy: s.cloudNameWhy, more };

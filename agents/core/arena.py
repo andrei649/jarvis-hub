@@ -56,9 +56,9 @@ class Arena(JsonStore):
     # ── create (blind) ───────────────────────────────────────────────────────
 
     def create_match(self, query: str, candidates: dict[str, str],
-                     rng: Optional[random.Random] = None) -> dict:
+                     rng: Optional[random.Random] = None, *, guest: bool = False) -> dict:
         """Create a blind match. *candidates* = {model: response}. Labels are
-        shuffled so the displayed A/B order doesn't reveal the model."""
+        shuffled so the displayed A/B order doesn't reveal the model. *guest*: a guest asked."""
         if len(candidates) < 2:
             raise ValueError("need at least 2 candidates")
         rng = rng or random.Random()
@@ -73,7 +73,7 @@ class Arena(JsonStore):
         with self._lock:
             self._matches[match_id] = {
                 "id": match_id, "query": query, "entries": entries,
-                "_mapping": mapping, "voted": False, "winner_label": None,
+                "_mapping": mapping, "_guest": guest, "voted": False, "winner_label": None,
                 "winner_model": None, "created_at": time.time(),
             }
             self._save()
@@ -85,11 +85,16 @@ class Arena(JsonStore):
             m = self._matches.get(match_id)
             if not m:
                 return None
-            out = {k: v for k, v in m.items() if k != "_mapping"}
+            out = {k: v for k, v in m.items() if k not in ("_mapping", "_guest")}
             out = json.loads(json.dumps(out))           # deep copy
             if m["voted"]:
                 out["mapping"] = dict(m["_mapping"])     # revealed after vote
         return out
+
+    def by_guest(self, match_id: str) -> bool:
+        """Whether a guest started this match (H435)."""
+        with self._lock:
+            return (self._matches.get(match_id) or {}).get("_guest") is True
 
     # ── vote → ELO ───────────────────────────────────────────────────────────
 

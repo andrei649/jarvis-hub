@@ -1,7 +1,8 @@
 """The owner's two verify switches, kept in ``<data>/verify/config.json``.
 
-* ``verify_on_stop`` — ``off`` (default, as in Hermes) or ``on``: the turn-end nudge of
-  :mod:`.stop`.
+* ``verify_on_stop`` — the turn-end gate of :mod:`.stop`: ``failed`` (default) holds an
+  answer over a check that failed after this conversation changed code; ``on`` also when no
+  check passed since; ``off`` never.
 * ``coding_context`` — ``auto`` (default), ``on`` or ``off``: the coding posture of
   :mod:`.coding`. ``auto``: the turn's working folder is a project and the turn can edit
   or run code; ``on``: whenever the working folder is a project; ``off``: never.
@@ -10,8 +11,7 @@ Changed only by the owner (``/verify on-stop``, ``/verify coding``), audited. Th
 configuration: in managed mode (an administrator's ``.managed`` marker, or a managed
 configuration that cannot be read) a change is refused like every other configuration
 write (``managed_scope.check_writable``). They are not settings-store keys, so an
-administrator cannot pin them one by one. An unreadable file reads as the defaults, so a
-damaged file can only switch the nudge off.
+administrator cannot pin them one by one. An unreadable file reads as the defaults.
 """
 from __future__ import annotations
 
@@ -23,9 +23,9 @@ from pathlib import Path
 
 logger = logging.getLogger("jarvis.verify.config")
 
-VERIFY_ON_STOP = ("off", "on")
+VERIFY_ON_STOP = ("off", "failed", "on")
 CODING_CONTEXT = ("auto", "on", "off")
-DEFAULTS = {"verify_on_stop": "off", "coding_context": "auto"}
+DEFAULTS = {"verify_on_stop": "failed", "coding_context": "auto"}
 _ALIASES = {"true": "on", "yes": "on", "1": "on", "false": "off", "no": "off", "0": "off"}
 _lock = threading.Lock()
 

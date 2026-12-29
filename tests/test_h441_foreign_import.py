@@ -194,7 +194,7 @@ async def test_corrupt_foreign_parent_refuses_continuation_with_route_error(stor
         store._conn.execute("UPDATE sessions SET metadata='{}' WHERE id=?", (sid,))
 
     @asynccontextmanager
-    async def turn_lease(_sid):
+    async def turn_lease(_sid, **_):
         yield True
 
     memory = MemoryManager(graph_backend="memory")

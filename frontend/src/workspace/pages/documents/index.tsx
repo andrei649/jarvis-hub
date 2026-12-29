@@ -43,7 +43,7 @@ export function DocumentsPage({ params }: PageProps) {
   useDocumentTitle(t('nav.documents'));
   const isAdmin = useUser().role === 'admin';
   const { refresh: refreshSession } = useSession();
-  const { departments, currentDepartment, setCurrentDepartmentId, refreshDepartments } = useWorkspace();
+  const { departments, departmentsError, currentDepartment, setCurrentDepartmentId, refreshDepartments } = useWorkspace();
   const departmentId = currentDepartment?.id ?? null;
   const [scope, setScope] = useState<Scope>('department');
   const [search, setSearch] = useState('');
@@ -63,8 +63,11 @@ export function DocumentsPage({ params }: PageProps) {
     return listDocuments({ departmentId: scope === 'company' ? 'company' : departmentId ?? undefined, q, status: status || undefined });
   }, [scope, departmentId, q, status]);
 
+  // Without a department nothing was asked, so an empty list would claim what nobody knows.
+  const unread = scope === 'department' && departmentId === null ? departmentsError : null;
+  const problem = documents.error ?? unread;
   const processing = (documents.data ?? []).some((d) => d.status === 'processing');
-  usePolling(() => documents.reload(), PROCESSING_POLL_MS, processing);
+  usePolling(() => documents.reload(true), PROCESSING_POLL_MS, processing);
 
   // A department picked in the sidebar always wins over the company-wide view.
   const previousDepartment = useRef(departmentId);
@@ -140,6 +143,7 @@ export function DocumentsPage({ params }: PageProps) {
         <span className="ws-cell-stack">
           <button type="button" className="ws-linklike ws-strong ws-clamp" title={doc.title} onClick={() => openDrawer(doc)}>{doc.title}</button>
           <span className="ws-muted ws-small ws-truncate" title={doc.filename}><span className="ws-mono">{doc.filename}</span> · <span className="ws-nowrap">{fmt.bytes(doc.size_bytes)}</span></span>
+          {doc.ocr && <span className="ws-muted ws-small">{t('source.scan')}</span>}
         </span>
       ),
     },
@@ -221,9 +225,9 @@ export function DocumentsPage({ params }: PageProps) {
           options={[...departments.map((d) => ({ value: String(d.id), label: d.name })), { value: 'company', label: t('documents.scope.company') }]}
         />
       </div>
-      {documents.error ? (
-        <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void documents.reload()}>{t('common.retry')}</Button>}>
-          {describeError(i18n, documents.error)}
+      {problem ? (
+        <Notice tone="danger" live="assertive" action={<Button size="sm" icon="refresh" onClick={() => void (unread ? refreshDepartments() : documents.reload())}>{t('common.retry')}</Button>}>
+          {describeError(i18n, problem)}
         </Notice>
       ) : (
         <Table

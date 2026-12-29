@@ -44,7 +44,7 @@ class Scheduler:
         self.jobs = {}
 
     def add_job(self, func, trigger, **kwargs):
-        self.jobs[kwargs["id"]] = {"trigger": trigger, **kwargs}
+        self.jobs[kwargs["id"]] = {"trigger": trigger, "timezone": trigger.timezone, **kwargs}
 
 
 def make_runner(tmp_path):

@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CONSOLE_PANELS } from '../console-routes';
 import { PanelPage } from '../frame/PanelPage';
@@ -32,6 +32,10 @@ function hub(handler) {
   return calls;
 }
 
+// PanelPage loads the gap chunk lazily: have it loaded first, so that a test waits for the panel only.
+// Transforming that chunk on a busy machine can take longer than one test may.
+beforeAll(async () => { await import('../gap'); }, 120_000);
+
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem('hud.user_token', 'test-user');
@@ -49,8 +53,14 @@ describe('Extension inspection panel', () => {
     expect(extensions).toBe(acquisition + 1);
   });
 
+  it('names the messenger that an extension adds, and says where it is turned on', async () => {
+    hub(() => response({ ...active, extensions: [{ ...active.extensions[0], declared_channels: ['ext-boats-main'] }] }));
+    render(<ExtensionInspectionPanel />);
+    expect(await screen.findByText('ext-boats-main')).toBeTruthy();
+    expect(screen.getByLabelText('Messengers (turned on under Channels)')).toBeTruthy();
+  });
+
   it('mounts the panel through the Console component registry, as a page of Build', async () => {
-    await import('../gap');   // PanelPage loads the gap chunk lazily: have it loaded, so the wait is for the panel
     hub(() => response(active));
     render(<PanelPage panelId="extensions" page={pageForRoute({ mode: 'console', panel: 'extensions' })} lang="en"
       attention={{}} navigate={() => {}} onFind={() => {}} />);

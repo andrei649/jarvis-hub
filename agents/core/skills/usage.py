@@ -969,11 +969,7 @@ class SkillUsageStore(JsonStore):
                 raise ValueError("usage origin changed")
             before = dict(rec)
             if state is not None:
-                rec["state"] = state
-                # The H349 row keeps when it was archived (set_state stamps it); a restored
-                # state carries no archive time.
-                if "archived_at" in rec:
-                    rec["archived_at"] = (rec.get("archived_at") or _now_iso()) if state == STATE_ARCHIVED else None
+                self._set_state(rec, state)
             if pinned is not None:
                 rec["pinned"] = bool(pinned)
             try:
@@ -982,6 +978,31 @@ class SkillUsageStore(JsonStore):
                 self._items[name] = before
                 raise
             return dict(rec)
+
+    def restore_states(self, states: dict[str, str]) -> None:
+        """:meth:`reconcile_controls` of the lifecycle state for many skills, saved once: all of
+        them, or none when the save fails. A skill without a row is passed over."""
+        if any(state not in _VALID_STATES for state in states.values()):
+            raise ValueError("invalid usage state")
+        with self._lock:
+            before = {name: dict(self._items[name]) for name in states if self._items.get(name) is not None}
+            if not before:
+                return
+            for name in before:
+                self._set_state(self._items[name], states[name])
+            try:
+                self._save()
+            except Exception:
+                self._items.update(before)
+                raise
+
+    @staticmethod
+    def _set_state(rec: dict, state: str) -> None:
+        rec["state"] = state
+        # The H349 row keeps when it was archived (set_state stamps it); a restored
+        # state carries no archive time.
+        if "archived_at" in rec:
+            rec["archived_at"] = (rec.get("archived_at") or _now_iso()) if state == STATE_ARCHIVED else None
 
     def list(self) -> dict:
         return {k: dict(v) for k, v in list(self._items.items()) if isinstance(v, dict)}

@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.mocked(api.fetchAssignees).mockResolvedValue({ assignees: [] });
   vi.mocked(api.fetchOrchestration).mockRejectedValue(new Error('503 adapter unavailable'));
   vi.mocked(api.fetchActiveWorkers).mockResolvedValue({ workers: [], count: 0, checked_at: 1 });
-  vi.mocked(api.createKanbanSocket).mockReturnValue({ close: vi.fn(), socket: {} as WebSocket });
+  vi.mocked(api.createKanbanSocket).mockReturnValue({ close: vi.fn() });
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
@@ -109,7 +109,7 @@ describe('Kanban board', () => {
     expect(await screen.findByText('Registered profiles')).toBeTruthy();
     resolveOld({ profiles: [{ name: 'legacy', is_default: true, description: '', description_auto: false }] });
     await waitFor(() => expect(screen.queryByLabelText('Profile description legacy')).toBeNull());
-    expect(screen.getByText('ultron')).toBeTruthy();
+    expect(screen.getByText('ultron', { selector: 'strong' })).toBeTruthy();
   });
   it('uses the donor heartbeat threshold and queued Triage state', () => {
     const now = Date.now() / 1000;
@@ -306,9 +306,10 @@ describe('Kanban board', () => {
     vi.mocked(api.dispatch).mockResolvedValueOnce({ ok: true, status: 'busy', queued: [] });
     fireEvent.click(screen.getByRole('button', { name: 'Request dispatch' }));
     expect(await screen.findByText(/Dispatch is busy; no new request was queued/)).toBeTruthy();
-    vi.mocked(api.dispatch).mockResolvedValueOnce({ ok: true, status: 'queued', queued: [] });
+    vi.mocked(api.dispatch).mockResolvedValueOnce({ ok: true, status: 'queued', queued: [],
+      skipped: [{ task_id: 't_9', reason: 'unassigned', detail: 'Nobody has this card.' }] });
     fireEvent.click(screen.getByRole('button', { name: 'Request dispatch' }));
-    expect(await screen.findByText(/No queue items returned/)).toBeTruthy();
+    expect((await screen.findByText(/No queue items returned/)).textContent).toContain('Card t_9 was not started: Nobody has this card.');
     vi.mocked(api.dispatch).mockResolvedValueOnce({ ok: false, status: 'refused', reason: 'owner_required', queued: [] });
     fireEvent.click(screen.getByRole('button', { name: 'Request dispatch' }));
     expect((await screen.findByRole('alert')).textContent).toContain('owner_required');

@@ -3,8 +3,8 @@
 Covers two address spaces that together form the LLM-control surface:
 
 * `/api/llm/*` — GBNF grammar generation (H13.2), the OpenRouter `/model`
-  hot-swap parser (H20.2), the MoE thinking-routing preview (H13.4), masked
-  cloud auth-profile pools (H12.20), and the LM Studio lifecycle controls
+  hot-swap parser (H20.2), the MoE thinking-routing preview (H13.4), the
+  cloud key pools (``routers/key_pools``, H12.20/H033/H372), and the LM Studio lifecycle controls
   (start server / load / unload).
 * `/api/models/*` — local-model browse + switch (H12.9): list models from the
   live local backends (LM Studio + Ollama) and activate one on the router.
@@ -25,19 +25,22 @@ import sys
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from core.settings_db import defer_model_epoch_invalidation, get_value, put_category
 
 from agents.core.app_state import get_orch
-from agents.core.env_config import env_flag, env_str
+from agents.core.env_config import env_flag
+from agents.core.llm import local_fitness
 from agents.core.llm.local_model_inventory import invalidate_local_model_inventory_cache
+from agents.core.routers import key_pools
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import logger, nocache_json
 
 router = APIRouter(tags=["models"])
+router.include_router(key_pools.router)     # the key pools and their management (H12.20, H033, H372)
 _model_switch_lock = asyncio.Lock()
 
 
@@ -58,6 +61,59 @@ def _web():
     # `_list_local_models` is monkeypatched on `agents.web` by the local-models
     # test suite, so it must be resolved here on each call.
     return sys.modules.get("agents.web")
+
+
+@router.get("/api/llm/catalog", dependencies=[Depends(admin_guard)])
+async def llm_catalog(find: str = Query("", max_length=200), provider: str = Query("", max_length=128),
+                      name: str = Query("", max_length=256)):
+    """The model list on this hub (H359): its date; with ``find``, the models with that name and
+    the providers that serve each; with ``provider`` and ``name``, the exact model they mean.
+    No provider and no public list is contacted."""
+    view = await asyncio.to_thread(_catalog_view, find)
+    if provider:
+        view["means"] = await asyncio.to_thread(_catalog_name, provider, name)
+    return nocache_json(view)
+
+
+def _catalog_name(provider: str, name: str) -> dict:
+    """What a provider's and a model's name stand for; empty ``provider`` when no provider has it."""
+    from agents.core.llm import catalog_identity, model_catalog
+
+    exact = catalog_identity.provider_id(provider)
+    out: dict = {"provider": exact or "", "model": name.strip(), "candidates": [], "about": None}
+    if exact and out["model"]:
+        try:
+            out["model"] = model_catalog.choice(exact, out["model"])
+        except model_catalog.AmbiguousModel as exc:
+            out["candidates"] = list(exc.candidates)
+        else:
+            out["about"] = model_catalog.about(exact, out["model"])
+    return out
+
+
+def _catalog_view(find: str) -> dict:
+    from agents.core.llm import model_catalog
+    from agents.core.llm.catalog_identity import group_of
+    from agents.core.llm.fallback_settings import cloud_fallback_providers
+    from agents.core.llm.providers import get_profile, provider_catalog
+
+    keyed = [row["id"] for row in provider_catalog() if row["configured"] and row["id"] in cloud_fallback_providers()]
+    found = model_catalog.find(find, keyed=keyed) if find.strip() else {"models": [], "more": 0, "provider": None}
+    for model in found["models"]:
+        for offer in model["offers"]:
+            offer.update(provider_name=get_profile(offer["provider"]).display_name, group=group_of(offer["provider"]))
+    return {**model_catalog.summary(), "find": found}
+
+
+@router.post("/api/llm/catalog/refresh", dependencies=[Depends(admin_guard)])
+async def llm_catalog_refresh():
+    """Read https://models.dev once, because the owner asked. The request holds nothing of the
+    hub or its owner; when it fails, the list in use stays."""
+    from agents.core.llm import model_catalog
+
+    done = await model_catalog.refresh()
+    return nocache_json({**done, **await asyncio.to_thread(model_catalog.summary)},
+                        status_code=200 if done["ok"] else 502)
 
 
 @router.post("/api/llm/grammar", dependencies=[Depends(user_guard)])
@@ -82,12 +138,13 @@ class ModelSwapBody(BaseModel):
 @router.post("/api/llm/openrouter", dependencies=[Depends(admin_guard)])
 async def llm_openrouter_swap(body: ModelSwapBody):
     """H20.2 — parse a `/model` hot-swap command; report OpenRouter availability."""
+    from agents.core.llm.key_pools import pool_for
     from agents.core.llm.openrouter import parse_model_command, OPENROUTER_BASE
     parsed = parse_model_command(body.command)
     if parsed is None:
         return nocache_json({"ok": False, "reason": "not_a_model_command"}, status_code=422)
     return nocache_json({"ok": True, "parsed": parsed, "base": OPENROUTER_BASE,
-                         "configured": bool(env_str("OPENROUTER_API_KEY"))})
+                         "configured": pool_for("openrouter").size > 0})
 
 
 class MoERouteBody(BaseModel):
@@ -128,7 +185,49 @@ async def models_local_list():
             reg.ingest_listing(catalog)
         except Exception:
             logger.debug("model_info ingest_listing failed", exc_info=True)
+    try:
+        await local_fitness.annotate(catalog)       # H634: each model with what was measured of it
+    except Exception:
+        logger.warning("the local model measurements could not be read", exc_info=True)
+    try:
+        from agents.core.llm.local_capacity import read_memory
+
+        catalog["memory"] = (await asyncio.to_thread(read_memory)).public()     # H382: what is free now
+    except Exception:
+        logger.warning("the free memory could not be measured", exc_info=True)
     return nocache_json(catalog)
+
+
+class LocalModelMeasure(BaseModel):
+    model: str = Field(..., min_length=1, max_length=256)
+    provider: Literal["lm-studio", "ollama"]
+
+
+@router.get("/api/models/local/measure", dependencies=[Depends(admin_guard)])
+async def models_local_measure_state():
+    """H634: the measurement that runs now or ran last on this hub; null before the first."""
+    return nocache_json({"run": local_fitness.MEASURER.state,
+                         "minimum_tokens": await asyncio.to_thread(local_fitness.floor_tokens)})
+
+
+@router.post("/api/models/local/measure", dependencies=[Depends(admin_guard)])
+async def models_local_measure(body: LocalModelMeasure):
+    """H634: measure one installed local model on this computer: the context that really works,
+    the memory it takes and its speed. It sends made-up text to that model only, loads the model
+    (which can unload another) and keeps the computer busy for minutes. One at a time."""
+    if getattr(get_orch(), "llm_router", None) is None:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    if not local_fitness.MEASURER.start(body.provider, body.model):
+        return nocache_json({"error": "measurement_running", "detail": "Another model is being measured. "
+                             "Wait for it or stop it."}, status_code=409)
+    return nocache_json({"run": local_fitness.MEASURER.state}, status_code=202)
+
+
+@router.delete("/api/models/local/measure", dependencies=[Depends(admin_guard)])
+async def models_local_measure_stop():
+    """H634: stop the running measurement. Nothing is saved from it."""
+    stopped = await local_fitness.MEASURER.cancel()
+    return nocache_json({"stopped": stopped, "run": local_fitness.MEASURER.state})
 
 
 @router.get("/api/models/info", dependencies=[Depends(admin_guard)])
@@ -145,6 +244,15 @@ async def models_info():
         return nocache_json({"enabled": False, "models": [],
                              "stats": {"total": 0, "with_sha256": 0, "with_quant": 0}})
     return nocache_json({"enabled": True, "models": reg.all(), "stats": reg.stats()})
+
+
+@router.get("/api/models/pace", dependencies=[Depends(admin_guard)])
+async def models_pace():
+    """H414: how long each model took to begin and how fast it wrote, over its newest answers in the chats.
+    Measured by the ``reply-pace`` plugin; empty while that is switched off."""
+    orch = get_orch()
+    plugin = orch.plugins.get("reply-pace") if orch is not None else None
+    return nocache_json({"enabled": plugin is not None, "models": plugin.summary() if plugin is not None else []})
 
 
 class LocalModelSwitch(BaseModel):
@@ -349,6 +457,13 @@ async def _switch_local_model_locked(
         from . import admin
 
         return await admin._managed_refusal(exc, "llm")
+    # H634: the model in use now is not refused, only a change to an unsafe one.
+    if (target_provider, model_id) != (current_provider, previous_model):
+        unsafe = await local_fitness.refusal(target_provider, model_id)
+        if unsafe is not None:
+            return nocache_json({"error": "local_model_unsafe", "detail": local_fitness.refusal_text(model_id, unsafe),
+                                 "reason": unsafe["code"], "remedy": unsafe["remedy"], "model": model_id,
+                                 "provider": target_provider}, status_code=409)
     if target_provider != current_provider:
         if target_provider not in {"lm-studio", "ollama"}:
             return nocache_json(
@@ -395,6 +510,8 @@ async def _switch_local_model_locked(
         EPOCHS.invalidate_selection()
     try:
         put_category("llm", {"default_model": model_id})
+        if callable(settled := getattr(router_, "settings_moved", None)):
+            settled()                   # H208: the router notes that it holds this choice
     except Exception:
         # Persistence is best-effort; the live switch already took effect.
         logger.warning("active model switched but settings persistence failed")
@@ -429,6 +546,8 @@ async def models_local_switch(body: LocalModelSwitch):
 
 class LMLoad(BaseModel):
     model: str = Field(..., min_length=1, max_length=200)
+    #: H382: unload loaded models for it when it does not fit beside them, as few as it takes.
+    make_room: StrictBool = False
 
 
 class LMUnload(BaseModel):
@@ -445,7 +564,7 @@ def _lmstudio_or_503():
 def _llm_status_code(result: dict) -> int:
     """Map a controller result status to an HTTP code (disabled/blocked → 403)."""
     return {"ok": 200, "disabled": 403, "blocked": 403, "rejected": 400,
-            "ambiguous": 409}.get(result.get("status"), 502)
+            "ambiguous": 409, "no_room": 409}.get(result.get("status"), 502)
 
 
 def _restore_lifecycle_router_pair(
@@ -469,8 +588,8 @@ def _restore_lifecycle_router_pair(
 @router.get("/api/llm/daily-spend", dependencies=[Depends(admin_guard)])
 async def daily_spend(day: str | None = None):
     """Local estimates for one UTC day and the limit in effect today."""
-    from agents.core import cost_tracker
     from agents.core.llm.cloud_spend import effective_cap
+    from agents.core.llm.spend_report import spend_day
 
     if day is not None:
         try:
@@ -479,12 +598,25 @@ async def daily_spend(day: str | None = None):
         except ValueError:
             return nocache_json({"ok": False, "reason": "invalid_utc_day"}, status_code=422)
     try:
-        report = await asyncio.to_thread(cost_tracker.daily_report, day)
+        report = await asyncio.to_thread(spend_day, day)
         cap = await asyncio.to_thread(effective_cap, getattr(get_orch(), "llm_router", None))
         return nocache_json({"ok": True, **report, "cap_usd": cap,
                              "cap_reached": bool(cap and report["today_usd"] >= cap)})
     except Exception:
         return nocache_json({"ok": False, "reason": "cost_meter_unavailable"}, status_code=503)
+
+
+@router.post("/api/llm/daily-spend/check", dependencies=[Depends(admin_guard)])
+async def check_daily_spend():
+    """H370 — ask OpenRouter what it charged this key today and set it against the hub's own total."""
+    from agents.core.llm.spend_report import check_openrouter
+
+    try:
+        return nocache_json(await check_openrouter(getattr(get_orch(), "llm_router", None)))
+    except Exception:
+        logger.warning("the day's cloud cost could not be checked", exc_info=True)
+        return nocache_json({"ok": False, "reason": "cost_meter_unavailable",
+                             "message": "Nerva's own record of today could not be read."}, status_code=503)
 
 
 @router.get("/api/llm/quota", dependencies=[Depends(admin_guard)])
@@ -500,19 +632,6 @@ async def llm_quota():
         return nocache_json({"ok": True, "providers": rows})   # built here: a row JSON cannot carry is a 503 too
     except Exception:
         return nocache_json({"ok": False, "reason": "quota_unavailable", "providers": []}, status_code=503)
-
-
-@router.get("/api/llm/auth-profiles", dependencies=[Depends(admin_guard)])
-async def llm_auth_profiles():
-    """H12.20 — masked status of the cloud auth-profile pools (rotation/failover)."""
-    orch = get_orch()
-    router_ = getattr(orch, "llm_router", None) if orch else None
-    pools = {}
-    for name in ("_anthropic_pool", "_gemini_pool"):
-        pool = getattr(router_, name, None) if router_ else None
-        if pool is not None:
-            pools[pool.provider or name] = pool.status()
-    return nocache_json({"pools": pools})
 
 
 @router.get("/api/llm/status", dependencies=[Depends(admin_guard)])
@@ -557,14 +676,15 @@ async def llm_load(body: LMLoad):
         live_router = getattr(orch, "llm_router", None) if orch else None
         previous_provider = _local_provider_name(live_router)
         previous_model = getattr(live_router, "active_model", None)
-        result = await ctrl.load_model(body.model, agent="jarvis")
+        result = await ctrl.load_model(body.model, agent="jarvis", **({"make_room": True} if body.make_room else {}))
+        # After a refusal too: models may have been unloaded for a load that then failed (H382).
+        coherent = _restore_lifecycle_router_pair(
+            live_router,
+            provider=previous_provider,
+            runtime_model=previous_model,
+        )
+        invalidate_local_model_inventory_cache()
         if result.get("status") == "ok":
-            coherent = _restore_lifecycle_router_pair(
-                live_router,
-                provider=previous_provider,
-                runtime_model=previous_model,
-            )
-            invalidate_local_model_inventory_cache()
             if not coherent:
                 logger.error("local model load left router state incoherent")
                 return nocache_json(
@@ -606,7 +726,7 @@ async def llm_unload(body: LMUnload):
 class ProviderPackageStage(BaseModel):
     model_config = {"extra": "forbid"}
     candidate: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9._-]*$")
-    source: Literal["user", "legacy", "bundled"] = "user"
+    source: Literal["user", "legacy", "bundled", "pip"] = "user"
     profile: dict = Field(max_length=64)
     hooks: list[str] = Field(min_length=1, max_length=16)
     replacement_target: str | None = Field(default=None, max_length=128)
@@ -659,7 +779,16 @@ async def _provider_install_worker(fn, *args):
 
 
 #: Provider-package steps that change what the hub can run (G1: refused in managed mode).
-_PACKAGE_MUTATIONS = frozenset({"stage", "propose", "decide"})
+_PACKAGE_MUTATIONS = frozenset({"stage", "propose", "decide", "discard", "create_signing_key"})
+
+
+def _provider_install_refusal(exc: Exception, code: str = "provider_install_refused", *, field: str = "detail"):
+    """The refusal with its reason. Only the package code's own fixed sentences are repeated:
+    another exception can quote a path or a value of the request."""
+    from agents.core.llm.providers.packages import ProviderPackageError
+
+    said = {"message": str(exc)} if type(exc) is ProviderPackageError else {}
+    return nocache_json({field: code, **said}, status_code=409)
 
 
 def _refuse_package_change_when_managed() -> None:
@@ -680,8 +809,8 @@ async def _provider_install_call(request: Request, method: str, *args, **kwargs)
         return nocache_json(result)
     except HTTPException:
         raise
-    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError):
-        raise HTTPException(status_code=409, detail="provider_install_refused") from None
+    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc)
 
 
 @router.get("/api/llm/provider-packages/status", dependencies=[Depends(admin_guard)])
@@ -691,13 +820,40 @@ async def provider_packages_status():
                          "selects_model": False})
 
 
+@router.get("/api/llm/provider-packages", dependencies=[Depends(admin_guard)])
+async def provider_packages_overview(request: Request):
+    """What is ready, what waits for the owner and what is installed. With the switch off it
+    names the switch and creates nothing."""
+    from agents.core.llm.providers import install_service
+    from agents.core.llm.providers.packages import ProviderPackageError
+
+    listed: dict = {"drop_directories": {}, "candidates": [], "packages": []}
+    try:
+        checks = await _provider_install_worker(install_service.readiness, get_orch())
+        if checks[0]["ok"]:
+            listed = await _provider_install_worker(_provider_install_sync, request, "overview", (), {})
+        return nocache_json({"checks": checks, "ready": all(row["ok"] for row in checks), **listed})
+    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc)
+
+
+@router.post("/api/llm/provider-packages/signing-key", dependencies=[Depends(admin_guard)])
+async def provider_packages_signing_key(request: Request):
+    """Create this hub's first package-signing key; it stays in the hub, and one that exists is
+    never replaced."""
+    return await _provider_install_call(request, "create_signing_key")
+
+
 @router.post("/api/llm/provider-packages/stage", dependencies=[Depends(admin_guard)])
 async def provider_packages_stage(body: ProviderPackageStage, request: Request):
     from agents.core.llm.providers import ProviderProfile
 
     try:
-        profile = ProviderProfile(**body.profile)
-    except (TypeError, ValueError, KeyError):
+        # A package is always the owner's own provider, never one of Nerva's.
+        profile = ProviderProfile(**{"is_user_defined": True, **body.profile})
+    except ValueError as exc:
+        return nocache_json({"detail": "invalid_provider_profile", "message": str(exc)[:300]}, status_code=422)
+    except (TypeError, KeyError):
         raise HTTPException(status_code=422, detail="invalid_provider_profile") from None
     return await _provider_install_call(request, "stage", body.candidate, profile=profile,
                                         hooks=body.hooks, source=body.source,
@@ -707,6 +863,12 @@ async def provider_packages_stage(body: ProviderPackageStage, request: Request):
 @router.get("/api/llm/provider-packages/{artifact_id}", dependencies=[Depends(admin_guard)])
 async def provider_packages_inspect(artifact_id: str, request: Request):
     return await _provider_install_call(request, "inspect", artifact_id)
+
+
+@router.delete("/api/llm/provider-packages/{artifact_id}", dependencies=[Depends(admin_guard)])
+async def provider_packages_discard(artifact_id: str, request: Request):
+    """Forget a signed copy that is not active, with the key saved for it."""
+    return await _provider_install_call(request, "discard", artifact_id)
 
 
 @router.post("/api/llm/provider-packages/{artifact_id}/propose", dependencies=[Depends(admin_guard)])
@@ -742,8 +904,8 @@ async def provider_packages_promote(proposal_id: str, request: Request):
         return nocache_json(result)
     except HTTPException:
         raise
-    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError):
-        raise HTTPException(status_code=409, detail="provider_install_refused") from None
+    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc)
 
 
 @router.post("/api/llm/provider-packages/{provider_id}/revoke",
@@ -759,5 +921,5 @@ async def provider_packages_revoke(provider_id: str, request: Request):
         return nocache_json(result)
     except HTTPException:
         raise
-    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError):
-        raise HTTPException(status_code=409, detail="provider_install_refused") from None
+    except (ProviderPackageError, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc)

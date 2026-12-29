@@ -28,8 +28,8 @@ const POLICY_TITLE = 'Declared policy before sending; actual model use appears a
 const policy = () => document.querySelector(`[data-register="talk"] header [title="${POLICY_TITLE}"]`)?.textContent ?? null;
 const chosen = (picker: HTMLElement) => (picker as HTMLSelectElement).selectedOptions[0]?.textContent ?? null;
 /* The hands-free voice loop: App hands useVoice its `onTurn` (a spoken turn); the latest one is kept. */
-const voiceLoop = vi.hoisted(() => ({ onTurn: null as null | ((text: string) => Promise<string>) }));
-vi.mock('../voice', () => ({ useVoice: ({ onTurn }: any) => { voiceLoop.onTurn = onTurn; return { active: false, toggle: () => {} }; } }));
+const voiceLoop = vi.hoisted(() => ({ onTurn: null as null | ((text: string) => Promise<string>), refused: [] as string[] }));
+vi.mock('../voice', () => ({ useVoice: ({ onTurn }: any) => { voiceLoop.onTurn = onTurn; return { active: false, toggle: () => {}, refuse: (why: string) => { voiceLoop.refused.push(why); } }; } }));
 vi.mock('../mesh', () => ({ NeuralMesh: () => null, isExecutingAgent: () => false }));
 vi.mock('../analytics', () => ({ initAnalytics: () => {}, trackPageview: () => {} }));
 vi.mock('../gap', () => ({ FirstRunGate: () => null }));
@@ -48,12 +48,7 @@ vi.mock('../api/loaders', () => ({
 }));
 vi.mock('../api/client', async importOriginal => {
   const actual = await importOriginal<typeof import('../api/client')>();
-  return { ...actual, apiGet: async (path: string, options: any) => path === '/memory' ? { turns: historyTurns } : path.startsWith('/api/kanban') ? actual.apiGet(path, options) : {},
-    apiFetchOnce: (path: string, options: any) => {
-      if (path === '/chat/interrupt') { interrupts.calls.push({ body: options.body, admin: options.admin });
-        return interrupts.hang ? new Promise<Response>(resolve=>{interrupts.resolve=resolve;}) : Promise.resolve(Response.json({ ok: true, interrupted: interrupts.result })); }
-      return actual.apiFetchOnce(path, options);
-    }, postStream: async (_url: string, body: any, event: (frame: any) => void, options: any) => {
+  const postStream = async (_url: string, body: any, event: (frame: any) => void, options: any) => {
     sent.push({ ...body, _admin: options?.admin });
     if (refusal.attachmentLimit) throw { body: { detail: 'attachment_limit' }, status: 413 };
     if (refusal.enabled) throw { body: { detail: 'chat_agent_unavailable' }, status: 409 };
@@ -70,7 +65,14 @@ vi.mock('../api/client', async importOriginal => {
     }
     event({ type: 'end', text: 'Done', agent: body.agent, outcome: { latency_ms: 0, completion: { kind: 'answered' } },
       ...(body.board_references ? { board_sources: body.board_references.map(({ board, task_id, source, sha256 }: any) => ({ board, task_id, source, sha256 })) } : {}) });
-  } };
+  };
+  return { ...actual, apiGet: async (path: string, options: any) => path === '/memory' ? { turns: historyTurns } : path.startsWith('/api/kanban') ? actual.apiGet(path, options) : {},
+    apiFetchOnce: (path: string, options: any) => {
+      if (path === '/chat/interrupt') { interrupts.calls.push({ body: options.body, admin: options.admin });
+        return interrupts.hang ? new Promise<Response>(resolve=>{interrupts.resolve=resolve;}) : Promise.resolve(Response.json({ ok: true, interrupted: interrupts.result })); }
+      return actual.apiFetchOnce(path, options);
+    }, postStream, postReconnectStream: (url: string, body: any, event: (frame: any) => void, options: any) =>
+      postStream(url, body, event, { ...options, headers: { 'X-Nerva-Turn-Id': options.turnId } }) };
 });
 
 beforeEach(() => {
@@ -94,6 +96,7 @@ beforeEach(() => {
   interrupts.hang = false;
   interrupts.resolve = null;
   voiceLoop.onTurn = null;
+  voiceLoop.refused = [];
 });
 
 /** The line over the composer that Send's description points at while no recipient is ready. */
@@ -130,7 +133,7 @@ it('keeps a reviewed Office passage and the question after a size refusal and se
   await waitFor(() => expect(input.value).toBe(''));
   expect(sent).toHaveLength(2);
   expect(sent[1]).toEqual(sent[0]);
-});
+}, 20_000);
 
 it('only offers to teach from restored assistant turns with a recorded author', async () => {
   sessionStorage.removeItem('nerva.chat.session_id');
@@ -187,7 +190,7 @@ it('sends two reviewed board references as structured owner input and renders th
   expect(sent[0].allow_board_cloud).toBeUndefined();
   expect(await screen.findByRole('button', { name: 'Recorded result · alpha/t_one' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Latest summary · alpha/t_two' })).toBeTruthy();
-});
+}, 20_000);
 
 it('shows the specific unavailable-agent refusal with a next action', async () => {
   refusal.enabled = true;
@@ -459,7 +462,7 @@ it('stops only the selected text reply using its exact wire turn id, preserving 
   fireEvent.click(within(first).getByRole('button', { name: 'Stop this reply' }));
   await waitFor(() => expect(stream.signals[0].aborted).toBe(true), { timeout: 3500 });
   expect(stream.signals[1].aborted).toBe(false);
-  expect(interrupts.calls).toEqual([{ body: { turn_id: stream.headers[0]['X-Nerva-Turn-Id'] }, admin: false }]);
+  expect(interrupts.calls).toEqual([{ body: { turn_id: stream.headers[0]['X-Nerva-Turn-Id'], hold: true }, admin: false }]);
   expect(composerField().value).toBe('My next draft');
   expect(document.querySelectorAll('[data-turn="reply"][data-working]')).toHaveLength(1);
   expect(document.querySelector('[data-turn="reply"] [data-turn-body]')?.textContent).toContain('Partial result');
@@ -1090,6 +1093,7 @@ it('ends the line about a dropped question on a hands-free voice turn that is se
   expect(droppedLine()).not.toBeNull();
   // spoken while the reply is still being written: refused, nothing is sent, the line stays
   expect(await speak('Too early')).toBe('');
+  expect(voiceLoop.refused).toEqual([expect.stringContaining('what you said was not sent')]);
   expect(sent).toHaveLength(1);
   expect(droppedLine()).not.toBeNull();
   // the reply ending is not a send either
@@ -1099,6 +1103,7 @@ it('ends the line about a dropped question on a hands-free voice turn that is se
   // a voice turn that is sent goes to the recipient kept, and ends the line
   stream.hold = false;
   expect(await speak('Spoken to Jarvis')).toBe('Done');
+  expect(voiceLoop.refused).toHaveLength(1);
   expect(sent).toHaveLength(2);
   expect(sent[1]).toMatchObject({ message: 'Spoken to Jarvis', agent: 'jarvis' });
   expect(droppedLine()).toBeNull();

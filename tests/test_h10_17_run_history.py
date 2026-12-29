@@ -41,6 +41,16 @@ def test_agents_rollup(tmp_path):
     assert rollup["b"]["ok_rate"] == 1.0
 
 
+def test_rollup_says_how_many_runs_its_cost_leaves_out(tmp_path):
+    h = RunHistory(path=tmp_path / "rh.json")
+    h.record("a", cost=0.25, priced=True)
+    h.record("a", cost=0.0, priced=True)      # a local model: measured, and free
+    h.record("a")                             # no price is known for the model
+    h._runs["a"].append({"ts": 1.0, "ok": True, "cost": 0.0})   # written before runs kept a price
+    row, = h.agents()
+    assert (row["runs"], row["total_cost"], row["unpriced_runs"]) == (4, 0.25, 2)
+
+
 def test_persistence_and_clear(tmp_path):
     p = tmp_path / "rh.json"
     h = RunHistory(path=p)
@@ -80,6 +90,16 @@ def test_locality_classifies_routes(tmp_path):
     loc = rh.locality()
     assert loc["local"] == 3 and loc["cloud"] == 2 and loc["unknown"] == 1
     assert loc["local_pct"] == 60  # 3 of 5 decided
+
+
+def test_an_answer_that_a_cloud_model_took_part_in_is_not_local(tmp_path):
+    """ADV-067: `hybrid-moa` is a committee with a cloud member. The meter billed it as cloud while
+    this counted it as answered on this computer."""
+    from agents.core.run_history import RunHistory
+    rh = RunHistory(path=tmp_path / "rh.json")
+    for route in ("local", "hybrid-moa"):
+        rh.record(agent_id="jarvis", input_text="x", output_text="y", route=route)
+    assert rh.locality() == {"local": 1, "cloud": 1, "unknown": 0, "total": 2, "local_pct": 50}
 
 
 def test_locality_empty_is_none(tmp_path):

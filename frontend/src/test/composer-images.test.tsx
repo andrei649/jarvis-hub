@@ -280,6 +280,16 @@ it('shows selected Responses prompt-cache retention before remote consent',async
   expect(disclosure.compareDocumentPosition(screen.getByRole('checkbox',{name:/leave this host/}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getByRole('button',{name:'Send'}).hasAttribute('disabled')).toBe(true);
 });
+it('says before remote consent that the Nous Portal ignores the OpenRouter provider limits',async()=>{
+  const note='The Portal picks the upstream provider itself, so the llm.openrouter_* limits do not apply to it';
+  const chosen={...status,backend:'nous',model:'vendor/vision',local:false,
+    destination:'https://inference-api.nousresearch.com/v1',selection_source:'auto:nous',data_policy_note:note};
+  vi.stubGlobal('fetch',vi.fn().mockImplementation(async()=>new Response(JSON.stringify(chosen))));
+  render(<InputBar onSubmit={()=>{}} t={t}/>);
+  fireEvent.change(screen.getByLabelText('Attach images'),{target:{files:[file()]}});
+  const disclosure=await screen.findByText(note);
+  expect(disclosure.compareDocumentPosition(screen.getByRole('checkbox',{name:/leave this host/}))&Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
 it('blocks xAI image formats outside PNG and JPEG before sending',async()=>{
   const chosen={...status,backend:'xai',model:'grok-4.6',local:false,
     destination:'https://api.x.ai/v1',selection_source:'auto:main'};

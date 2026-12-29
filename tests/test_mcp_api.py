@@ -128,7 +128,7 @@ def test_mcp_add_new_server_returns_ok(monkeypatch):
     client = TestClient(web.app)
     resp = client.post(
         "/api/admin/mcp",
-        json={"name": "git", "transport": "stdio", "command": "git-mcp"},
+        json={"name": "git", "transport": "stdio", "command": "git-mcp", "unchecked": True},
         headers=_HDR,
     )
     assert resp.status_code == 200

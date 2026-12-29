@@ -60,7 +60,7 @@ def no_estop(monkeypatch):
 
 def _runner(store, telegram, settings):
     settings.setdefault("autonomy.owner_chat_id", "777")
-    orch = SimpleNamespace(channels={"telegram": telegram},
+    orch = SimpleNamespace(channels={"telegram": telegram}, autonomy_queue=object(),
                            get_setting=lambda key, default=None: settings.get(key, default))
     scheduler = _Scheduler()
     runner = JobRunner(store, orch=orch, scheduler=lambda: scheduler, now=lambda: 1000.0,

@@ -16,6 +16,8 @@
    counts as a real caller exactly like an inline one. */
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { apiGet, apiPost } from './api/client';
+import { repeats } from './api/repeats';
+import { pageIsRomanian } from './page-lang';
 
 /** One GET, reloadable. An answer is shown unless a newer one already is: a slow
     answer to an earlier read never overwrites a newer one (H153 review: a stale "on"),
@@ -121,9 +123,9 @@ export function Card({ title, sub, live, onReload, children }: { title?: any; su
 // An error shows even while a newer request is out: a poller slower than its interval is
 // always loading, and hid every failed poll behind "loading…" (review-H153e NIT-5).
 // Each line carries a mark as well as its words (kit.css `.n-state`): ■ error, ▶ loading, ○ empty.
-export const State = ({ e, loading, n }) => (e ? <div className="n-state n-state--error">offline · {e}</div>
-  : loading ? <div className="n-state n-state--loading">loading…</div>
-  : n === 0 ? <div className="n-state n-state--empty">nothing yet</div> : null);
+export const State = ({ e, loading, n }) => (e ? <div className="n-state n-state--error">{pageIsRomanian() ? 'hub-ul nu răspunde' : 'offline'} · {e}</div>
+  : loading ? <div className="n-state n-state--loading">{pageIsRomanian() ? 'se încarcă…' : 'loading…'}</div>
+  : n === 0 ? <div className="n-state n-state--empty">{pageIsRomanian() ? 'nimic încă' : 'nothing yet'}</div> : null);
 export const Row = ({ children }) => <div className="n-row">{children}</div>;
 
 /** The kit tone a colour stands for. `<Tag c>` callers pass HUD v2 tokens (`var(--green)`,
@@ -181,6 +183,20 @@ export const act = (p, body, then?, onErr?) => apiPost(p, body)
 export const actA = (p, body, then, onErr?) => apiPost(p, body, { admin: true })
   .then(then || (() => {}))
   .catch((err) => { if (onErr) onErr(err); });
+/** H634 — the hub's words for a local model it refuses (409 `local_model_unsafe`): why, and the way
+ *  out. There is nothing to confirm. Empty for any other failure. */
+export function localModelRefusal(err: any): string {
+  const body = err && err.body;
+  return err?.status === 409 && body?.error === 'local_model_unsafe' && typeof body.detail === 'string' ? body.detail : '';
+}
+
+/** The reasons of a refusal that lists them (`details`: one sentence for each value). Empty for any other. */
+export function listedReasons(err: any): string {
+  const listed = err?.body?.details;
+  return Array.isArray(listed) && listed.every((line) => typeof line === 'string')
+    ? listed.map((line) => line.trim()).filter(Boolean).join('; ') : '';
+}
+
 /* DRA-52 / DRA-36 / DRA-38 residual, call-site half. `failMutation` now reads the error
    body and attaches it to the thrown error, so the backend's OWN refusal reason is finally
    reachable — but every call site still rendered `refused · 400` or, worse,
@@ -188,8 +204,10 @@ export const actA = (p, body, then, onErr?) => apiPost(p, body, { admin: true })
    something was refused; it never tells you WHY, and a caller left guessing writes a
    plausible-looking cause of its own, which is the fabrication this HUD exists to remove.
 
-   The backend speaks THREE refusal dialects and all three are its own words, so all three
-   are read: `{"error": …}` is the routers' agreed shape (`error_json`,
+   The backend speaks FOUR refusal dialects and all four are its own words, so all four
+   are read: `{"error": …, "details": ["…"]}` is the settings routes' shape, where the error
+   only says that something is wrong and the list says what (`listedReasons`);
+   `{"error": …}` is the routers' agreed shape (`error_json`,
    `component_unavailable`); `{"ok": false, "reason": …}` is what the component layer
    returns and the router passes through with a status (sub-agent spawn/steer/stop, media
    actions); `detail` is FastAPI's validation shape, which can be a list of objects —
@@ -201,6 +219,8 @@ export const actA = (p, body, then, onErr?) => apiPost(p, body, { admin: true })
    front of operators as the explanation of why their spawn was refused. */
 export function refusalReason(err: any, fallback = ''): string {
   const body = err && err.body;
+  const unsafe = localModelRefusal(err) || listedReasons(err);
+  if (unsafe) return unsafe;
   if (body && typeof body === 'object') {
     for (const key of ['error', 'reason'] as const) {
       const v = (body as any)[key];
@@ -212,6 +232,29 @@ export function refusalReason(err: any, fallback = ''): string {
   }
   if (fallback) return fallback;
   return err && err.status ? String(err.status) : 'error';
+}
+
+/** The sentence a form shows when its request did not go through: what was not done, the hub's
+    own reason and the status. With no status no answer came back, so a write may or may not have
+    happened and the sentence says that. *hide* is a value that must never be printed (a secret
+    just typed): a reason that repeats it is replaced by the status alone. */
+export function notDone(what: string, err: any, { read = false, hide = '' } = {}): string {
+  const status = Number(err?.status) || 0;
+  if (!status) return read ? `${what} · no answer from the hub` : 'no answer from the hub · reload to see whether it went through';
+  const { error, detail } = (err.body && typeof err.body === 'object' ? err.body : {}) as any;
+  // FastAPI's validation list repeats the input; only its messages are for a person.
+  const said = Array.isArray(detail) ? detail.map((d) => d?.msg).filter((m) => typeof m === 'string').join('; ')
+    : error === 'managed' && typeof detail === 'string' ? detail
+    : refusalReason(err, 'refused by the hub');
+  const reason = !said || repeats(said, hide) ? 'refused by the hub' : said;
+  return `${what} · ${reason} (${status})`;
+}
+
+/** What a form last did, in its card: a refusal is an alert, a success a status. */
+export type Said = { text: string; bad?: boolean; of?: string } | null;
+export function SaidLine({ said }: { said: Said }) {
+  if (!said) return null;
+  return <div role={said.bad ? 'alert' : 'status'} style={{ ...note, marginTop: 6, overflowWrap: 'anywhere', color: said.bad ? 'var(--red)' : 'var(--green)' }}>{said.text}</div>;
 }
 /* Inputs, selects and textareas: the same values as kit.css `.n-field` (`.n-input`,
    `.n-textarea`), as objects because over 300 call sites spread them (`{ ...inpS, width: 70 }`).

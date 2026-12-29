@@ -10,7 +10,6 @@ import asyncio
 import base64
 import json
 import math
-import os
 import secrets
 import time
 from collections.abc import Mapping
@@ -20,6 +19,9 @@ from typing import Any
 from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
 import httpx
+
+from agents.core import outbound
+from agents.core.env_config import process_env
 
 from .nous_credentials import NousAuthStore, usable_inference_token
 
@@ -199,9 +201,7 @@ def _nonempty(value: Any, *, limit: int = 4096) -> str | None:
 
 def _transport_factory() -> httpx.AsyncBaseTransport:
     """Native default; tests may replace this with a synthetic MockTransport."""
-    from agents.core.tls_trust import tls_verify
-
-    return httpx.AsyncHTTPTransport(verify=tls_verify(), trust_env=False, retries=0)
+    return outbound.transport(public=True)
 
 
 class _GuardedTransport(httpx.AsyncBaseTransport):
@@ -229,7 +229,7 @@ class NousAuthService:
         clock=None,
     ):
         self.store = store if store is not None else NousAuthStore()
-        self.env = os.environ if env is None else env
+        self.env = process_env if env is None else env
         self._default_client_factory = client_factory is None
         if client_factory is None:
             from .egress import llm_async_client
@@ -391,6 +391,7 @@ class NousAuthService:
     def poll_login(self, profile: str, login_id: str) -> dict[str, Any]:
         outcome: dict[str, Any] | None = None
         error: NousAuthError | None = None
+        searched: str | None = None               # who searched before an account that is now replaced
         with self.store.transaction(profile) as state:
             pending = state.get("pending")
             if not isinstance(pending, dict) or not secrets.compare_digest(str(pending.get("login_id", "")), str(login_id)):
@@ -427,7 +428,12 @@ class NousAuthService:
                         if not token or usable_inference_token(candidate, now=now) != token:
                             error = NousAuthError("unusable_token")
                         else:
+                            from . import nous_gateway
+
+                            before = nous_gateway.searched_through(state)
                             self._replace_tokens(state, payload, portal, client_id, now)
+                            if nous_gateway.searched_through(state) is None:
+                                searched = before
                             state.pop("pending", None)
                             outcome = {"state": "complete"}
                     else:
@@ -451,12 +457,18 @@ class NousAuthService:
             raise error
         if outcome is None:
             raise NousAuthError("temporarily_unavailable")
+        if searched is not None:                  # H041: another account does not inherit the web search
+            nous_gateway.give_back_search(searched)
         return outcome
 
     def _replace_tokens(
         self, state: dict[str, Any], payload: dict[str, Any], portal: str,
         client_id: str, now: float, *, preserve_scope: bool = False,
     ) -> None:
+        if not preserve_scope:                    # a new device login, not a renewal
+            from .nous_portal import signed_in_again
+
+            signed_in_again(state, payload["access_token"])
         # Only this service's configured Portal may receive a refresh token later.
         state.update({
             "access_token": payload["access_token"],

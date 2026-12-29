@@ -262,7 +262,9 @@ def test_an_unreadable_approval_mode_fails_closed(kernel, orch, hook_files):
     verdict = _before(orch)
 
     assert _started(hook_files) == []
-    assert verdict["blocked"] is True and "gate_unavailable" in verdict["message"]
+    # The kernel leaves a mode it cannot read to the owner, so the run is not granted; without it the gate fails.
+    reason = "kernel_queued" if kernel == "on" else "gate_unavailable"
+    assert verdict["blocked"] is True and reason in verdict["message"]
 
 
 def test_a_run_on_an_event_the_owner_did_not_approve_is_refused(kernel, orch, hook_files):

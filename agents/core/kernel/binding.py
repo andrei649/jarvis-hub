@@ -26,6 +26,8 @@ from copy import deepcopy
 
 from ..action_origin import current_action_origin
 from .budget import BudgetLedger, BudgetLimits
+from .unattended import SETTING as UNATTENDED_POLICY_SETTING
+from .unattended import check_only
 
 _BUDGET_ENV = {
     "max_tokens": "JARVIS_BUDGET_MAX_TOKENS",
@@ -185,6 +187,13 @@ def make_budget_ledger(config: dict | None = None, *, env=None) -> BudgetLedger 
     )
 
 
+def unattended_policy(orch):
+    """How the kernel and the governed intake read the owner's choice per unattended door
+    (H676), live at every request; ``None`` for a host without settings."""
+    get_setting = getattr(orch, "get_setting", None)
+    return functools.partial(get_setting, UNATTENDED_POLICY_SETTING, None) if callable(get_setting) else None
+
+
 def make_action_kernel(orch, *, loop_detector=None, budget_ledger=None):
     """Return a bound ``kernel.authorize`` (a ``functools.partial``) for *orch*, or
     ``None`` if no autonomy policy is reachable (brokers then run kernel-less).
@@ -217,6 +226,7 @@ def make_action_kernel(orch, *, loop_detector=None, budget_ledger=None):
         "audit": getattr(orch, "intent_log", None),
         "loop_detector": loop_detector,
         "budget_ledger": budget_ledger,
+        "unattended_policy": unattended_policy(orch),
     }
     kernel = functools.partial(_authorize_action, **bound)
 
@@ -259,15 +269,16 @@ def make_egress_kernel_hook(get_kernel):
         k = get_kernel() if callable(get_kernel) else get_kernel
         if k is None:
             return None
-        decision = k(
-            Action(
-                kind="plugin.egress",
-                agent=plugin or "plugin",
-                title=f"egress {method} {host}",
-                payload={"plugin": plugin, "method": method, "host": host, "url": url},
-                origin=current_action_origin(),
+        with check_only():      # it never files a card: a verdict of queue lets the request pass
+            decision = k(
+                Action(
+                    kind="plugin.egress",
+                    agent=plugin or "plugin",
+                    title=f"egress {method} {host}",
+                    payload={"plugin": plugin, "method": method, "host": host, "url": url},
+                    origin=current_action_origin(),
+                )
             )
-        )
         return decision.reason if decision.verdict is Verdict.DENY else None
 
     return _hook

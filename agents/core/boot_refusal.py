@@ -119,7 +119,7 @@ def exit_status(refused: BaseException, *, path: Path | None = None, now: float 
 
             print("Nerva: the configuration is refused permanently (status 78); exiting 0 so "
                   "launchd does not restart the agent. Fix the setting above, then "
-                  "`launchctl kickstart gui/$UID/ai.nerva.hub`.", file=sys.stderr)
+                  "`nerva service start`.", file=sys.stderr)
             return 0
     return status
 

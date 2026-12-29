@@ -6,9 +6,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'agents'))
 import base64
 import pytest
 
+from agents.core.image_source import ImageRefused
 from agents.core.llm.vlm import (
     to_data_uri, encode_image_block, build_vision_messages, VLMBackend,
 )
+from tests.test_composer_vision import PICTURE
 
 
 class _Resp:
@@ -38,14 +40,13 @@ def test_to_data_uri():
     assert base64.b64decode(uri.split(",", 1)[1]) == b"abc"
 
 
-def test_encode_image_block_bytes_and_url():
-    # raw bytes (not a real image → Pillow passthrough) → data URI block
-    block = encode_image_block(b"rawbytes")
-    assert block["type"] == "image_url" and block["image_url"]["url"].startswith("data:")
-    # http url → passed through verbatim
-    assert encode_image_block("https://x/i.png")["image_url"]["url"] == "https://x/i.png"
-    # data uri → passed through
-    assert encode_image_block("data:image/png;base64,AAA")["image_url"]["url"].startswith("data:")
+def test_encode_image_block_bytes_and_data_uri():
+    block = encode_image_block(PICTURE)
+    assert block == {"type": "image_url", "image_url": {"url": to_data_uri(PICTURE)}}
+    assert encode_image_block(to_data_uri(PICTURE)) == block
+    # H520: bytes that are no picture never reach a model under a picture's name
+    with pytest.raises(ImageRefused):
+        encode_image_block(b"rawbytes")
 
 
 def test_encode_image_block_bad_path_returns_none():
@@ -53,15 +54,15 @@ def test_encode_image_block_bad_path_returns_none():
 
 
 def test_file_paths_are_never_opened():
-    # path injection guard: a filesystem path is never read — only URLs / data-URIs
+    # path injection guard: a filesystem path is never read, and an address is never handed to
+    # a model server to fetch (H520: image_source.resolve reads it first)
     assert encode_image_block("/etc/hostname") is None
     assert encode_image_block("relative/path.png") is None
-    assert encode_image_block("https://x/i.png")["image_url"]["url"] == "https://x/i.png"
-    assert encode_image_block("data:image/png;base64,AAA") is not None
+    assert encode_image_block("https://x/i.png") is None
 
 
 def test_build_vision_messages():
-    msgs = build_vision_messages("what is this?", images=[b"img"], system="be terse")
+    msgs = build_vision_messages("what is this?", images=[PICTURE], system="be terse")
     assert msgs[0] == {"role": "system", "content": "be terse"}
     user = msgs[1]
     assert user["role"] == "user"
@@ -73,7 +74,7 @@ def test_build_vision_messages():
 async def test_generate_vision_sends_images_and_strips_thinking():
     client = _Client({"choices": [{"message": {"content": "a receipt <think>hmm</think>"}}]})
     vlm = VLMBackend(api_key="sk-vlm", client=client)
-    out = await vlm.generate_vision("qwen3-vl", "describe", images=[b"img"])
+    out = await vlm.generate_vision("qwen3-vl", "describe", images=[PICTURE])
     assert out == "a receipt"                          # thinking stripped
     call = client.calls[0]
     assert call["url"] == "/chat/completions"
@@ -97,7 +98,7 @@ async def test_error_is_caught():
         async def post(self, *a, **k):
             raise RuntimeError("vlm down")
 
-    out = await VLMBackend(client=_Boom()).generate_vision("m", "p", images=[b"x"])
+    out = await VLMBackend(client=_Boom()).generate_vision("m", "p", images=[PICTURE])
     assert out.startswith("[VLM error")
 
 

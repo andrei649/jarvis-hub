@@ -6,9 +6,9 @@
 
 ## North-star positioning
 
-> **"The governed OpenClaw."** A local-first, multi-agent personal AI that runs on your own hardware and **acts** for you — but every autonomous action passes through an approval queue and a tamper-evident audit log, with full observability, and a family agent that never touches the internet.
+> **"The governed OpenClaw."** A local-first, multi-agent personal AI that runs on your own hardware and **acts** for you — but every autonomous action is checked against a risk policy and logged in a hash-chained audit log, what cannot be undone waits in an approval queue, and the family agent never uses a cloud model.
 
-The market proved the demand (OpenClaw ~377k★ in 6 months) and proved the gap (the Feb-2026 OpenClaw infostealer; 65% of orgs hit by an AI-agent incident). Jarvis owns the intersection nobody else does: **local + multi-agent + persistent memory + governed autonomy + observability + family privacy.**
+The market proved the demand (OpenClaw ~377k★ in 6 months) and proved the gap (the Feb-2026 OpenClaw infostealer; 65% of orgs hit by an AI-agent incident). Nerva owns the intersection nobody else does: **local + multi-agent + persistent memory + governed autonomy + observability + family privacy.**
 
 ## ICP (sequence — do not try to serve all four at once)
 
@@ -28,12 +28,12 @@ The market proved the demand (OpenClaw ~377k★ in 6 months) and proved the gap 
 
 ## Messaging to test
 
-- **Proof-points to lead with (ranked):** (1) *runs on your GPU; nothing leaves by default; the family agent never touches the internet* (architectural, not a promise); (2) *open-source + every tool call in a tamper-evident audit log* (auditable trust); (3) *governed autonomy — approval queue + kill-switch* (the post-incident differentiator); (4) *$0/month, no data business*.
+- **Proof-points to lead with (ranked):** (1) *runs on your GPU; no cloud model until you connect one; the family agent never uses one* (architectural, not a promise); (2) *open-source + every autonomous action in a hash-chained audit log* (auditable trust); (3) *governed autonomy — approval queue + kill-switch* (the post-incident differentiator); (4) *$0/month, no data business*.
 - **Endorse hybrid** explicitly (local default + optional cloud escalation) — kills the "is local good enough?" objection.
 - **Lead with "it just works"** — friction is the #1 adoption killer; the one-command/one-click install is existential, not cosmetic.
 - **Taglines to A/B** (specific vs emotional — the one trade-off the research couldn't resolve for our ICP):
   - B (spine): *"16 agents. One system. Your data stays home."*
-  - A (hook, governance-qualified): *"16 agents working while you sleep — one system, every action logged, your data never leaves home."*
+  - A (hook, governance-qualified): *"16 agents working while you sleep — one system, every autonomous action logged, your data stays home."*
 
 ## Launch checklist (top 3 channels, fired together for GitHub star velocity)
 

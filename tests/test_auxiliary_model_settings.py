@@ -18,6 +18,7 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False)
     monkeypatch.setattr(settings_db, "_wal_set", False)
+    monkeypatch.setattr(settings_db, "_LAST_VALID_PIN", {})      # the last valid pin outlives a test
     settings_db.init_db(force=True)
     return settings_db
 
@@ -42,7 +43,7 @@ def test_saved_choice_is_used_and_remaining_tasks_keep_prior_fallbacks(store):
     store.put_category("llm", {"auxiliary_models": {"review": "small-local"}})
     rows = {row["task"]: row for row in auxiliary_choices(lookup=lambda _: "")}
     assert rows["review"] == {
-        "task": "review", "model": "small-local", "source": "profile",
+        "task": "review", "provider": None, "model": "small-local", "source": "profile",
         "fallback": "google/gemma-4-31b-a4b", "env_name": "JARVIS_AUX_REVIEW_MODEL",
     }
     assert rows["session_title"]["model"] == DEFAULT_LOCAL_MODEL

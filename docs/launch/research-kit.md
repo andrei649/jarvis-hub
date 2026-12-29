@@ -33,7 +33,7 @@ Intro: *"Building a local-first, governed personal AI. 8 quick questions; result
 **Title:** `[Survey] 2 min: how much autonomy + privacy do you actually want from a local AI? (results shared back)`
 
 **Body:**
-> I'm building a local-first, governed personal AI (runs on your own GPU; every autonomous action goes through an approval queue + audit log) and I want to design it around what this community actually wants, not my assumptions.
+> I'm building a local-first, governed personal AI (runs on your own GPU; every autonomous action is risk-checked and logged, and what cannot be undone waits for you) and I want to design it around what this community actually wants, not my assumptions.
 >
 > 8 questions, ~2 minutes, anonymous: **<FORM_URL>**
 >
@@ -48,7 +48,7 @@ Intro: *"Building a local-first, governed personal AI. 8 quick questions; result
 
 **Email template (regulated pro):**
 > Subject: local, auditable AI — 30 min to pressure-test it with you?
-> Hi <name> — I'm building a personal AI that runs entirely on your own hardware (nothing leaves the device by default) with an approval queue + tamper-evident audit log, aimed at people with real confidentiality constraints. Before I build the compliance story, I'd love 30 minutes to understand yours — what would procurement/your bar/regulator need to see? Free early access if it's useful. — <you>
+> Hi <name> — I'm building a personal AI that runs on your own hardware (no cloud model until you connect one) with an approval queue + hash-chained audit log, aimed at people with real confidentiality constraints. Before I build the compliance story, I'd love 30 minutes to understand yours — what would procurement/your bar/regulator need to see? Free early access if it's useful. — <you>
 
 Interview script: `wtp-survey.md` §B.
 

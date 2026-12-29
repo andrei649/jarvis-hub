@@ -5,8 +5,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent, cleanup, act } from '@testing-library/react';
-import { DELIVER_ONLY_NEEDS_A_CHANNEL, DESTINATIONS, FILTER_NOT_JSON, WebhooksPanel, parseEvents, triggerUrl } from '../panels/webhooks';
+import { DELIVER_ONLY_NEEDS_A_CHANNEL, DESTINATIONS, FILTER_NOT_JSON, REVIEW_NEEDS, WebhooksPanel, parseEvents, triggerUrl } from '../panels/webhooks';
 import { CONSOLE_PANELS } from '../console-routes';
+import { showDateTime } from '../clock';
 
 let hooks;
 let calls;
@@ -603,10 +604,10 @@ describe('WebhooksPanel — the third H153 round', () => {
   it('offers the log and the channels something receives, voice included and web not', async () => {
     render(<WebhooksPanel />);
     await ready();
-    expect(DESTINATIONS).toEqual(['log', 'telegram', 'voice']);
-    expect(options('deliver to')).toEqual(['log', 'telegram', 'voice']);
+    expect(DESTINATIONS).toEqual(['log', 'telegram', 'voice', 'github_review']);
+    expect(options('deliver to')).toEqual(['log', 'telegram', 'voice', 'github_review']);
     fireEvent.click(screen.getByText('ci'));
-    expect(options('deliver ci to')).toEqual(['log', 'telegram', 'voice']);
+    expect(options('deliver ci to')).toEqual(['log', 'telegram', 'voice', 'github_review']);
   });
 
   it('starts a clean form after a create: log, not deliver only, no description', async () => {
@@ -883,7 +884,7 @@ describe('WebhooksPanel H039', () => {
     expect(screen.getByText('2 rules')).toBeTruthy();
     fireEvent.click(screen.getByText('ci'));
     expect(screen.getByText(/4 filtered · last filtered: rule 2 \(deleted missing\)/)).toBeTruthy();
-    expect(screen.getByText(/last test 2026-09-21 \d\d:\d\d UTC · filtered: rule 1/)).toBeTruthy();
+    expect(screen.getByText((text) => text.includes(`last test ${showDateTime(1790000000_000)} · filtered: rule 1`))).toBeTruthy();
     expect(screen.getByLabelText('filter for ci').value).toBe(JSON.stringify(hooks[0].filter, null, 1));
   });
 
@@ -1015,5 +1016,93 @@ describe('WebhooksPanel H039 round 2', () => {
     await waitFor(() => expect(screen.getByTestId('webhook-test-outcome')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: 'switch off ci' }));
     await waitFor(() => expect(screen.queryByTestId('webhook-test-outcome')).toBeNull());
+  });
+});
+
+/* H648 — a hook that drafts a review of each pull request of one GitHub repository. */
+describe('WebhooksPanel — GitHub pull request reviews', () => {
+  const ready = () => waitFor(() => expect(screen.getByText('ci')).toBeTruthy());
+
+  it('asks for a signed hook and a repository, says what will happen, and posts both', async () => {
+    render(<WebhooksPanel />);
+    await ready();
+    expect(screen.queryByLabelText('repository')).toBeNull();
+    fireEvent.change(screen.getByLabelText('target'), { target: { value: 'friday' } });
+    fireEvent.change(screen.getByLabelText('deliver to'), { target: { value: 'github_review' } });
+    expect(screen.getByText(/Nothing is posted until you approve it/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('repository'), { target: { value: ' acme/widgets ' } });
+    fireEvent.click(screen.getByText('create'));
+    expect(screen.getByText(REVIEW_NEEDS)).toBeTruthy();
+    expect(sent('POST')).toHaveLength(0);
+    fireEvent.click(screen.getByLabelText('HMAC-signed'));
+    fireEvent.click(screen.getByText('create'));
+    await waitFor(() => expect(sent('POST')).toHaveLength(1));
+    expect(sent('POST')[0].body).toMatchObject({ target: 'friday', signed: true, deliver: 'github_review', repo: 'acme/widgets' });
+    expect((await screen.findByTestId('webhook-reveal')).textContent).toMatch(/GitHub does this itself/);
+  });
+
+  it('shows the repository and how the last review ended, and changes the repository', async () => {
+    hooks = [{ id: 'hk3', name: 'reviews', target: 'friday', target_type: 'agent', signed: true, enabled: true, calls: 1,
+               deliver: 'github_review', repo: 'acme/widgets', created_at: 1780000000,
+               last_delivery: { at: 1790000000, channel: 'github_review', ok: true, reason: '' } }];
+    render(<WebhooksPanel />);
+    await waitFor(() => expect(screen.getByText('→ github_review acme/widgets')).toBeTruthy());
+    fireEvent.click(screen.getByText('reviews'));
+    expect(screen.getByText(/each pull request of acme\/widgets gets a review drafted for your approval/).textContent)
+      .toMatch(/a review was drafted for your approval/);
+    fireEvent.change(screen.getByLabelText('repository of reviews'), { target: { value: 'acme/gears' } });
+    fireEvent.click(screen.getByRole('button', { name: 'save reviews' }));
+    await waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+    expect(sent('PATCH')[0].body).toMatchObject({ deliver: 'github_review', repo: 'acme/gears' });
+  });
+});
+
+/* H479 — the transform: the owner's script over each delivery. */
+describe('WebhooksPanel H479 transform', () => {
+  const ready = () => waitFor(() => expect(screen.getByText('ci')).toBeTruthy());
+  const SCRIPT = 'import json, sys\nprint(json.load(sys.stdin)["payload"]["id"])';
+
+  it('creates a hook with a transform, and sends none when the box is empty', async () => {
+    render(<WebhooksPanel />);
+    await ready();
+    fireEvent.change(screen.getByLabelText('target'), { target: { value: 'jarvis' } });
+    fireEvent.change(screen.getByLabelText('transform'), { target: { value: SCRIPT } });
+    fireEvent.click(screen.getByRole('button', { name: 'create' }));
+    await waitFor(() => expect(sent('POST')).toHaveLength(1));
+    expect(sent('POST')[0].body.transform).toBe(SCRIPT);
+    fireEvent.click(await screen.findByRole('button', { name: 'I have saved it' }));
+    fireEvent.change(screen.getByLabelText('target'), { target: { value: 'jarvis' } });
+    fireEvent.click(screen.getByRole('button', { name: 'create' }));
+    await waitFor(() => expect(sent('POST')).toHaveLength(2));
+    expect('transform' in sent('POST')[1].body).toBe(false);
+  });
+
+  it('shows the stored script, sends it only when it was edited, and an emptied box removes it', async () => {
+    hooks = [{ ...hooks[0], transform: SCRIPT }];
+    render(<WebhooksPanel />);
+    await ready();
+    fireEvent.click(screen.getByText('ci'));
+    expect(screen.getByLabelText('transform for ci').value).toBe(SCRIPT);
+    fireEvent.change(screen.getByLabelText('description of ci'), { target: { value: 'pager' } });
+    fireEvent.click(screen.getByRole('button', { name: 'save ci' }));
+    await waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+    expect('transform' in sent('PATCH')[0].body).toBe(false);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'save ci' }).disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText('transform for ci'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'save ci' }));
+    await waitFor(() => expect(sent('PATCH')).toHaveLength(2));
+    expect(sent('PATCH')[1].body.transform).toBe('');
+  });
+
+  it('says that an unreadable transform refuses every delivery, and removes it alone', async () => {
+    hooks = [{ ...hooks[0], transform: '', transform_unreadable: true }];
+    render(<WebhooksPanel />);
+    await ready();
+    expect(screen.getByText('transform unreadable')).toBeTruthy();
+    fireEvent.click(screen.getByText('ci'));
+    expect(screen.getByText(/The stored transform is unreadable, so every delivery is refused/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'remove the transform of ci' }));
+    await waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+    expect(sent('PATCH')[0].body).toEqual({ transform: '' });
   });
 });

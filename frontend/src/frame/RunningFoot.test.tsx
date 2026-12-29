@@ -58,6 +58,23 @@ describe('RunningFoot', () => {
     expect(part('version')?.textContent).toBe('Nerva 1.4.0');
   });
 
+  it('names a channel that lost its connection, with when it tries again (H100)', () => {
+    const lost = (lang: 'en' | 'ro', trouble: unknown) => {
+      const { unmount } = render(<RunningFoot lang={lang} demo={false} turns={[]} hub={hubWith({ chrome: chrome({
+        gateway: { state: 'running', running: ['telegram', 'voice'], running_count: 2, total: 3, trouble } as any,
+      }) })} />);
+      const rows = [...document.querySelectorAll('[data-chrome="channel-trouble"]')].map((el) => el.textContent);
+      unmount();
+      return rows;
+    };
+    expect(lost('en', [{ id: 'telegram', state: 'retrying', error: 'network', retry_in_s: 9 }, { id: 'voice', state: 'fatal', error: 'x', retry_in_s: null }]))
+      .toEqual([expect.stringContaining('telegram: connection lost, tries again in 9 s'), expect.stringContaining('voice: stopped by an error')]);
+    expect(lost('ro', [{ id: 'telegram', state: 'retrying', error: 'network', retry_in_s: 0 }]))
+      .toEqual([expect.stringContaining('telegram: conexiune pierdută, încearcă din nou')]);
+    expect(lost('en', undefined)).toEqual([]);
+    expect(lost('en', [{ id: 7 }, 'x', null, { id: 'web', state: 'idle' }])).toEqual([]);
+  });
+
   it('draws the channels at every width: whole from 2200px, a compact reading below it (status chrome H133)', () => {
     render(<RunningFoot lang="en" demo={false} turns={[]} hub={hubWith({ chrome: chrome({
       version: '1.4.0', gateway: { state: 'running', running: ['telegram'], running_count: 1, total: 1 },

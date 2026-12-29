@@ -18,3 +18,8 @@ def kernel_enabled() -> bool:
     env skips the hook entirely (structural default-off equivalence, not a no-op).
     """
     return env_flag("JARVIS_ACTION_KERNEL")
+
+
+def unified_action_api_enabled() -> bool:
+    """True when capabilities may be performed through the one governed action API. Default OFF."""
+    return env_flag("JARVIS_UNIFIED_ACTION_API")

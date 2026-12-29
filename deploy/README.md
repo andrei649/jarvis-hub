@@ -25,13 +25,19 @@ non-loopback bind without a token, an inbound channel nothing guards, a mistyped
 flag, a hardened profile without its audit key, a refused profile name. A refusal that
 comes from a `.env` file exits 1 and is retried (the file may have been caught mid-save,
 or you are still editing it); it becomes 78 once the same refusal has persisted for 60 s
-or three starts in a row. Every variable the launcher
+or three starts in a row. The sixth start after five crashes in a row is 78 as well (H082:
+the crash cycle stops, naming its causes; under launchd it is 0, and in a container, which
+restarts on every status, the hub stays up without serving). A port that is taken, an address
+that is not up yet and a data root another hub holds are not crashes: those starts are retried
+for as long as it takes. Every variable the launcher
 does not pin can be written either way. The full list is in
 [`docs/FLAGS.md`](../docs/FLAGS.md#variable-names--nerva_x-and-jarvis_x-are-one-variable-rb-2).
 
 For supported OS / Python / runtime versions and the upgrade/deprecation contract,
 see [`docs/COMPATIBILITY.md`](../docs/COMPATIBILITY.md).
 
-> **Containers / Docker:** `docker-compose.yml` (repo root) runs the hub and its
-> runtime coordinator. A first-class app container image + signed release artifacts are
-> tracked under **H23.13** (release engineering) — not yet shipped here.
+**Start, stop, back up, restore, update and remove**, for each of these and for Docker, side by side:
+[`docs/SERVICE_LIFECYCLE.md`](../docs/SERVICE_LIFECYCLE.md). It also says which other formats are not supported.
+
+**In a container:** [`docs/CONTAINER.md`](../docs/CONTAINER.md), with the compose files in the root of the
+repository and the start scripts in [`docker/`](docker/).

@@ -36,6 +36,7 @@ class P:
     page: int | None = None
     department_id: int | None = 1
     score: float = 1.0
+    ocr: bool | None = None
 
 
 # ── titles ───────────────────────────────────────────────────────────────────────────
@@ -141,9 +142,9 @@ def test_sources_are_fenced_and_numbered_like_their_citations():
                                                       ("2", "Regulament")]
     assert citations == [
         {"n": 1, "document_id": 5, "title": "Politica de concedii", "chunk_id": 11, "page": 2,
-         "excerpt": "Concediul anual este de 21 de zile."},
+         "excerpt": "Concediul anual este de 21 de zile.", "ocr": None},
         {"n": 2, "document_id": 6, "title": "Regulament", "chunk_id": 12, "page": None,
-         "excerpt": "Programul începe la ora 9."},
+         "excerpt": "Programul începe la ora 9.", "ocr": None},
     ]
     assert block.startswith("Surse din documentele companiei")
 

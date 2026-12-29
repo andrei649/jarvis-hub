@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agents.core.env_config import env_str
+from agents.core.security.log_redaction import scrub_record
+from agents.core.security.store_scrub import scrub_stored_text
 from agents.core.workspace import config, db
 from agents.core.workspace.errors import WorkspaceError
 
@@ -292,13 +294,15 @@ def _fields(*, actor: WorkspaceUser | None, action: str, target_type: str, targe
         # and change the canonical JSON the hash was computed over.
         "ts": float(db.now()),
         "actor_user_id": actor.id if actor is not None else None,
-        "actor_email": actor_email or (actor.email if actor is not None else ""),
+        # H495: a chained row is never changed, so nothing of a credential gets into one. A person
+        # can type a password where the sign-in asks for the address.
+        "actor_email": scrub_stored_text(actor_email or (actor.email if actor is not None else "")),
         "action": action,
         "target_type": target_type,
         "target_id": str(target_id),
         "department_id": department_id,
         "ip": ip,
-        "details": details,
+        "details": scrub_record(details),
     }
 
 

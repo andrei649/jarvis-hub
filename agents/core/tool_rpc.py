@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
 import contextvars
 import functools
 import inspect
@@ -53,13 +54,15 @@ from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from copy import deepcopy
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from . import project_context
 from .action_origin import INBOUND_ACTION_ORIGIN, current_action_origin
 from .automation_contracts import ContractTemplate, predicate
 from .autonomy.consent_registration import trusted_registration_key
+from .autonomy.queue import KernelRefused, TaskNotSignable, UnattendedRefused
 from .capability_manifests import RISK_LEVELS, RollbackContract
+from .kernel.unattended import closed_door
 from .security.quarantine import (
     IRREVERSIBLE_DEFAULT,
     QuarantinePolicy,
@@ -76,17 +79,45 @@ logger = logging.getLogger("jarvis.tool_rpc")
 #: on every tool-list build; a hook that recovers is cleared and warns again if it fails.
 _OVERRIDE_WARNED: set[str] = set()
 
-#: Who the call in flight is being made *as*. ``handle`` resolves the actor once and
-#: publishes it here for the length of the handler, so a handler that has to make an
-#: authority decision of its own (``execute_code`` binds a sandbox invocation) reads the
-#: identity the server settled on instead of guessing the server's default agent. It is
-#: written by ``handle`` only, and reset in a ``finally``: nothing leaks to the next call.
+#: Who the call in flight is being made *as*. ``handle`` and ``execute`` resolve the actor
+#: once and publish it here for the length of the preflight and of the handler, so that either
+#: one that has to make an authority decision of its own (``execute_code`` binds a sandbox
+#: invocation) reads the identity the server settled on instead of guessing the server's
+#: default agent. Written by this server only, and reset in a ``finally``: nothing leaks to
+#: the next call.
 _tool_actor: ContextVar[str] = ContextVar("jarvis_tool_actor", default="")
+#: H342 — the preflight in flight is of an approved card, not of a request for one.
+_of_a_card: ContextVar[bool] = ContextVar("jarvis_tool_of_a_card", default=False)
 
 
 def current_tool_actor() -> str:
     """The actor of the ToolRPC call in flight, or ``""`` outside one."""
     return _tool_actor.get()
+
+
+def checking_a_card() -> bool:
+    """Whether the preflight that asks is for a card about to run. Its arguments are then what
+    the owner approved, so a tool that adds to a call what the owner must see can require it."""
+    return _of_a_card.get()
+
+
+@contextlib.contextmanager
+def _preflight_scope(actor: str, *, card: bool):
+    actor_token, card_token = _tool_actor.set(str(actor or "")), _of_a_card.set(card)
+    try:
+        yield
+    finally:
+        _of_a_card.reset(card_token)
+        _tool_actor.reset(actor_token)
+
+
+_RUNNING_CARD: ContextVar[Optional[int]] = ContextVar("nerva_running_card", default=None)
+
+
+def running_card() -> Optional[int]:
+    """The number of the card whose approved call is running (H246), or None. It names the request and proves
+    nothing: what a person decided is read from the queue."""
+    return _RUNNING_CARD.get()
 
 
 #: Which model turn a call belongs to (H315 second review): the tool loop binds a fresh
@@ -108,6 +139,26 @@ def reset_tool_turn(token) -> None:
 def current_tool_turn() -> Optional[str]:
     """The model turn of the call in flight, or ``None`` (no loop run, or a script)."""
     return _tool_turn.get()
+
+
+#: Whether the model that made the calls of this step sees an image in a tool result (H311).
+_turn_images: ContextVar[bool] = ContextVar("jarvis_turn_images", default=False)
+
+
+@contextlib.contextmanager
+def answering_with_images(seen: bool):
+    """The calls inside belong to a model that sees (or does not see) images in their results."""
+    token = _turn_images.set(seen is True)
+    try:
+        yield
+    finally:
+        _turn_images.reset(token)
+
+
+def caller_sees_images() -> bool:
+    """Will the model that made this call see an image in its result? Never a script: it reads
+    the result itself, as JSON, whatever the model that wrote it can see."""
+    return _turn_images.get() and current_tool_turn() is not None
 
 
 def _quarantine_inputs_for_call(args: object, *, _depth: int = 0) -> list[TaintedValue]:
@@ -173,7 +224,7 @@ Classifier = Callable[[dict], Optional[Mapping]]
 SchemaOverrides = Callable[[], Optional[Mapping]]
 #: The longest description an override may advertise.
 MAX_OVERRIDE_DESCRIPTION = 2048
-_OVERRIDE_KEYS = frozenset({"description", "properties", "required"})
+_OVERRIDE_KEYS = frozenset({"description", "properties", "required", "omit"})
 #: Declared bounds an override may only tighten: a maximum may fall, a minimum may rise.
 _UPPER_BOUNDS = ("maxLength", "maxItems", "maxProperties", "maximum")
 _LOWER_BOUNDS = ("minLength", "minItems", "minProperties", "minimum")
@@ -202,8 +253,9 @@ def _apply_override(description: str, schema: dict, patch: object) -> tuple[str,
     An answer may carry ``description`` (text), ``properties`` (per-property keys
     merged over properties the static schema already declares: an override never
     invents an argument, changes one's type or loosens a bound or enum it declares)
-    and ``required`` (declared names, keeping every name the schema requires).
-    ``None`` or ``{}`` means "nothing to change".
+    ``required`` (declared names, keeping every name the schema requires) and ``omit``
+    (declared arguments this install has no use for now, such as another provider's
+    options; never a required one). ``None`` or ``{}`` means "nothing to change".
     """
     import json
 
@@ -239,8 +291,33 @@ def _apply_override(description: str, schema: dict, patch: object) -> tuple[str,
         if not set(names) >= set(schema.get("required") or ()):
             raise ValueError("override required must keep every required property")
         schema = {**schema, "required": list(names)}
+    if "omit" in patch:
+        names = patch["omit"]
+        if (not isinstance(names, list) or any(n not in declared for n in names)
+                or set(names) & {*(schema.get("required") or ()), *(props or ())}):
+            raise ValueError("override omit must name declared properties that are optional and unchanged")
+        schema = {**schema, "properties": {
+            key: value for key, value in schema["properties"].items() if key not in names}}
     json.dumps(schema)            # plain JSON only: a set, a NaN or an object cannot reach a model
     return description, schema
+
+
+#: The model a tool list is being built for (H296): some tools speak to one family in the
+#: form it was trained on. None outside a model's turn (an admin list, the registry).
+_offer_model: ContextVar[str | None] = ContextVar("nerva_tool_offer_model", default=None)
+
+
+def offered_model() -> str | None:
+    return _offer_model.get()
+
+
+@contextlib.contextmanager
+def offer_for_model(model: str | None):
+    token = _offer_model.set(str(model) if model else None)
+    try:
+        yield
+    finally:
+        _offer_model.reset(token)
 
 
 def advertised_schema(name: str, description: str, schema: Mapping,
@@ -270,7 +347,12 @@ _MAX_LABEL_CHARS = 200
 #: warnings on a gated write, which the model would otherwise never read.
 _ANSWER_LABEL_KEYS = ("code_warnings", "code_warning_count")
 
+#: Ungated, for they only propose, but what they propose is put to the owner to decide.
+_PROPOSING_TOOLS = frozenset({"skill_propose", "propose_job"})
+
 _KIND_PREFIX = "toolrpc."
+#: H321 — a write on an MCP server whose definition, peer or grant cannot be told.
+_NO_AUTHORITY = "mcp_authority_unknown"
 _RISK_TIER = 2
 
 # ── H297: the result envelope ────────────────────────────────────────────────
@@ -442,6 +524,15 @@ def _live(futures) -> set:
     return {future for future in tuple(futures or ()) if not future.done()}
 
 
+class AskedInstead(Exception):
+    """An ungated tool did not act: the hub put its own card for this call to the owner (H305). ``answer`` is what
+    :meth:`ToolRPCServer.handle` said of that card, and becomes the answer of the call."""
+
+    def __init__(self, answer: Mapping) -> None:
+        super().__init__(str(answer.get("reason") or ""))
+        self.answer = dict(answer)
+
+
 class SyncHandlerBusy(RuntimeError):
     """Every sync-handler worker of this server is still running a call (H297)."""
 
@@ -491,7 +582,9 @@ TOOL_RPC_CALL_CONTRACT = _tool_rpc_call_contract_template()
 class ToolRPCValidationError(ValueError):
     """Bounded public denial raised by a tool-specific argument preflight."""
 
-    def __init__(self, reason: str = "validation_failed") -> None:
+    def __init__(self, reason: str = "validation_failed", *, detail: str = "") -> None:
+        #: One sentence beside the code, for a refusal the owner can act on.
+        self.detail = str(detail or "")[:300]
         normalized = str(reason or "validation_failed")
         if (
             len(normalized) > 80
@@ -544,7 +637,8 @@ class ToolRPCServer:
     def __init__(self, secret_broker=None, enqueue: Optional[Callable] = None,
                  audit=None, agent: str = "jarvis", kernel=None,
                  execution_context_check: Optional[Callable] = None,
-                 file_origin_lookup: Optional[Callable] = None) -> None:
+                 file_origin_lookup: Optional[Callable] = None,
+                 conversation_lookup: Optional[Callable] = None) -> None:
         self._tools: dict[str, dict] = {}
         # H399 — the registrar's word on whether calls to a tool may overlap other
         # calls of the same model step. Kept beside the spec, not in it: the spec is
@@ -560,13 +654,27 @@ class ToolRPCServer:
         # :meth:`handle` whenever its predicate is not true. Beside the spec, like the two
         # above, so the consent hash and the snapshotted offer rows do not move.
         self._visible: dict[str, Callable[[], bool]] = {}
+        # H294 — what each registrar declared its tool stands on; read by the tool profile.
+        self._available: dict[str, Callable[[], bool]] = {}
+        self._on_queued: dict[str, Callable[[int], None]] = {}
+        self._places: dict[str, Callable[[dict, Any], Optional[dict]]] = {}
+        # H321 — the MCP server and the server's own tool a name stands for.
+        self._mcp_targets: dict[str, tuple[str, str]] = {}
         self._secrets = secret_broker
         self._enqueue = enqueue
+        # H672 — set by the hub: ``ToolProfileResolver.refusal_for`` and the reader of who asked for
+        # a card's call. Without them an approved call is held to its registration alone.
+        self.refusal_for: Callable[[Mapping, Mapping], str | None] | None = None
+        self.asked_under: Callable[[object], Mapping | None] | None = None
         self._audit = audit
         self.agent = agent
         self._kernel = kernel   # ORIZONT-24 K1 wave-3: bound kernel.authorize (default-off)
         self._execution_context_check = execution_context_check
         self._file_origin_lookup = file_origin_lookup
+        # H554: task -> the conversation an approved MCP call's consent and spend count for.
+        self._conversation_lookup = conversation_lookup
+        #: D05: ``session_checkouts.SessionCheckouts``, set by the hub that owns the conversations.
+        self.checkouts = None
         # H297: sync handlers run on this server's own bounded pool (created on the
         # first sync call); `_sync_slots` counts threads still running, including a
         # call whose caller timed out or was cancelled, and `_sync_threads` keeps each
@@ -601,6 +709,10 @@ class ToolRPCServer:
         rollback: RollbackContract | None = None,
         visible: Callable[[], bool] | None = None,
         replace: bool = False,
+        available: Callable[[], bool] | None = None,
+        mcp_target: tuple[str, str] | None = None,
+        on_queued: Callable[[int], None] | None = None,
+        place: Callable[[dict, Any], Optional[dict]] | None = None,
     ) -> "ToolRPCServer":
         """Expose one tool. ``gated=True`` ⇒ external/mutating ⇒ needs approval.
 
@@ -630,6 +742,12 @@ class ToolRPCServer:
         refuses a call whose approved card did not carry the class it belongs to —
         so a classed call can only ever run off an approval that named the class.
         Gated tools only: an ungated tool never produces a card to label.
+
+        ``mcp_target`` (H321) is ``(server, tool)`` for a tool that runs on a connected MCP
+        server. A gated one crosses the Action Kernel as ``mcp.mutating`` under that server's
+        name, with the class its classifier gave as the authority: the digest of the tool's
+        definition, its peer and the owner's grant that the approval card is bound to. A call
+        whose authority cannot be told is refused.
 
         ``gated_review`` is an async, registrar-owned continuation for a trusted
         custom intake. It sees the finalized arguments and persisted task id
@@ -674,10 +792,22 @@ class ToolRPCServer:
         left out of :meth:`tools` and refused by :meth:`handle` (as if not registered)
         unless the predicate answers ``True``; a predicate that raises hides it. An
         approved card still runs through :meth:`execute`, which the owner decided.
-        It is also the availability gate a registrar declares with the tool (a
-        backend that is not configured yet): a ``visible`` that is not callable
-        refuses the whole registration (H294), so a tool is never left on the
-        allowlist without the gate it asked for.
+        A ``visible`` that is not callable refuses the whole registration (H294), so a
+        tool is never left on the allowlist without the gate it asked for.
+
+        ``available`` (H294) is the registrar's check of what the tool stands on: a
+        sandbox, a peer, a memory. While it does not answer true the tool profile
+        withholds the tool from a model turn with the code ``backend_unavailable``, which the
+        Inspector shows, and refuses the model's call to it. The tool stays registered
+        and listed by :meth:`tools`: a caller outside a model turn reaches the handler,
+        whose own refusal names what is missing. Checks are read with
+        :meth:`availability_checks` and cached by the profile (H295). Like ``visible``
+        it must be callable, and belongs to this registration only.
+
+        ``on_queued`` (H246) is called with the number of the card when a call waits for
+        approval, still in the turn that asked: the approved call runs outside any turn, and a
+        tool whose answer comes much later has to know the conversation it belongs to.
+        While that call runs, :func:`running_card` is the same number.
         """
         if name in BRIDGE_TOOL_NAMES:
             # G8 (H585): the tool-search bridge names are the loop's, unwrapped before a
@@ -723,6 +853,12 @@ class ToolRPCServer:
             # H294: checked before anything is installed, so a refused registration
             # never leaves the tool on the allowlist without its availability rule.
             raise ValueError("visible must be a zero-argument callable")
+        if available is not None and not callable(available):
+            raise ValueError("available must be a zero-argument callable")
+        if mcp_target is not None and not (
+                isinstance(mcp_target, tuple) and len(mcp_target) == 2
+                and all(isinstance(part, str) and part for part in mcp_target)):
+            raise ValueError("mcp_target must be the server's name and the tool's")
         if capability_id is not None:
             if (
                 not isinstance(capability_id, str)
@@ -790,7 +926,27 @@ class ToolRPCServer:
             self._visible.pop(name, None)
         else:
             self._visible[name] = visible
+        if on_queued is None:
+            self._on_queued.pop(name, None)
+        else:
+            self._on_queued[name] = on_queued
+        if place is None:
+            self._places.pop(name, None)
+        else:
+            self._places[name] = place
+        if available is None:
+            self._available.pop(name, None)
+        else:
+            self._available[name] = available
+        if mcp_target is None:
+            self._mcp_targets.pop(name, None)
+        else:
+            self._mcp_targets[name] = mcp_target
         return self
+
+    def availability_checks(self) -> dict[str, Callable[[], bool]]:
+        """H294 — ``{tool: check}`` for the registered tools that declared ``available``."""
+        return dict(self._available)
 
     def _is_visible(self, name: str) -> bool:
         predicate = getattr(self, "_visible", {}).get(name)
@@ -822,6 +978,10 @@ class ToolRPCServer:
         self._parallel_safe.pop(str(name or ""), None)
         self._effects.pop(key, None)
         getattr(self, "_visible", {}).pop(key, None)
+        self._available.pop(key, None)
+        self._on_queued.pop(key, None)
+        self._places.pop(key, None)
+        self._mcp_targets.pop(key, None)
         current = asyncio.current_task()
         tasks = [task for task in tuple(spec.get("active_tasks", ())) if task is not current]
         if cancel_inflight:
@@ -881,6 +1041,10 @@ class ToolRPCServer:
             tools.append(row)
         return tools
 
+    def mcp_target(self, name: str) -> tuple[str, str] | None:
+        """``(server, tool)`` of a tool that runs on a connected MCP server, else None."""
+        return self._mcp_targets.get(str(name or ""))
+
     def declared_result_bytes(self, name: str) -> int | None:
         """What this tool said about its own output size, if it said anything.
 
@@ -907,6 +1071,18 @@ class ToolRPCServer:
     def allows(self, name: str) -> bool:
         return name in self._tools
 
+    def is_gated(self, name: str) -> bool:
+        """Whether *name* asks for approval; a tool that is not registered counts as one that does."""
+        spec = self._tools.get(name)
+        return spec is None or bool(spec["gated"])
+
+    def queues_as_tool_call(self, name: str) -> bool:
+        """Whether *name* is registered right now as a gated tool whose approval card is
+        ``toolrpc.<name>`` (a tool with an intake of its own queues a kind of its own).
+        A tool hidden from this conversation counts: its card is still its card."""
+        spec = self._tools.get(name)
+        return spec is not None and spec["gated"] is True and spec.get("gated_intake") is None
+
     def registered_capabilities(self) -> dict[str, str | None]:
         """Every registered tool name and its capability id (``None`` when it declared
         none), hidden tools included. Read-only; H566 uses it to keep an extension from
@@ -932,6 +1108,13 @@ class ToolRPCServer:
                 # G11: the visibility rule (its identity) and whether it holds right now.
                 "visibility": _callable_identity(predicate) if predicate is not None else "",
                 "visible": self._is_visible(name)}
+
+    def place_of(self, name: str, args: dict, answer: Any = None) -> Optional[dict]:
+        """H544 — which file, and which lines of it, a call is about, for the client of the turn that
+        shows it; None for a tool that names no file. With *answer*, of the call that has run. It may
+        read the file: never on the event loop."""
+        find = self._places.get(name)
+        return find(args, answer) if find is not None else None
 
     def classify_call(self, name: str, args: dict):
         """H658 — the H506 labels for one call (``(labels, None)``/``(None, reason)``),
@@ -969,6 +1152,11 @@ class ToolRPCServer:
             record_tool_refused()
             return {"ok": False, "reason": reason, "tool": name, **extra}
 
+        from .llm.auxiliary_routes import note_tool_answer
+        from .turn_runtime import run_stopped
+
+        if run_stopped():
+            return refused("turn_abandoned")      # H061: the hub ended the turn this call belongs to
         if not isinstance(args, dict):
             return refused("bad_args")
         if name in BRIDGE_TOOL_NAMES:
@@ -977,9 +1165,11 @@ class ToolRPCServer:
             # here was not unwrapped (a script, a stale caller): never dispatch it.
             return refused("bridge_not_unwrapped")
 
-        from .job_toolsets import allows
+        from .job_toolsets import allows, still_allows
         if not allows(name):
             return refused("job_toolset_not_allowed")
+        if not still_allows(name):
+            return refused("tool_not_allowed")
 
         spec = self._tools.get(name)
         if spec is None or not self._is_visible(name):
@@ -1019,12 +1209,27 @@ class ToolRPCServer:
         if planned is not None:
             self._record("toolrpc.plan_mode_denied", f"{name}: {planned}", agent=effective_actor)
             return refused("plan_mode", detail=planned)
-        args, denial = self._run_preflight(spec, args, name)
+        asked = args
+        with _preflight_scope(effective_actor, card=False):
+            args, denial = self._run_preflight(spec, args, name)
         if denial is not None:
             from .turn_outcome import record_tool_refused
             record_tool_refused()
             return denial
+        if spec["gated"]:
+            # The owner's yes is asked only for a call that the tool can take. The names are read as
+            # they came, the values as the tool's own preflight leaves them for the card.
+            wrong = self._argument_problem(name, spec, asked, args)
+            if wrong is not None:
+                return refused("bad_args", detail=f"{name} {wrong}. The owner was not asked and nothing ran.")
 
+        if spec["gated"] or name in _PROPOSING_TOOLS:
+            from .approval_outcomes import DENIAL_STOP_NOTICE, denial_stop
+
+            stopped = denial_stop()
+            if stopped is not None:        # H486: before the kernel, an intake or a card
+                self._record("toolrpc.denial_stop", name, agent=effective_actor)
+                return refused("guardian_denied", guardian=stopped, notice=DENIAL_STOP_NOTICE)
         if spec["gated"]:
             # External/mutating tool: never runs from the sandbox. Enqueue an
             # ask-tier governed task; the script gets back "approval_required".
@@ -1073,8 +1278,10 @@ class ToolRPCServer:
                     intake_args = args
                 try:
                     from .approval_outcomes import tool_approval_scope
-                    # Specialized intake finalization is not yet proven for this slice.
-                    with tool_approval_scope(None):
+                    from .live_changes import card_of
+                    # H300: tie the queued card to this turn, so a stopped chat can say on
+                    # reopen whether it ran. An intake that opens its own scope replaces this.
+                    with tool_approval_scope(name), card_of(name):
                         if attempt:
                             attempt.dispatch()
                         task_id = intake(effective_actor, intake_args)
@@ -1082,6 +1289,13 @@ class ToolRPCServer:
                             attempt.task_id = task_id
                 except ToolRPCValidationError as exc:
                     return refused(exc.reason)
+                except TaskNotSignable as exc:
+                    return refused("request_cannot_be_signed", detail=str(exc))
+                except UnattendedRefused as exc:   # H676: the model reads why, and what to do instead
+                    return refused(UnattendedRefused.REASON, detail=str(exc))
+                except KernelRefused as exc:
+                    self._record("toolrpc.kernel_denied", f"{name}: {exc.kernel_reason}", agent=effective_actor)
+                    return refused("kernel_denied", detail=str(exc))
                 except Exception:
                     logger.warning("tool-rpc bound intake failed", exc_info=True)
                     return refused("enqueue_failed")
@@ -1105,7 +1319,11 @@ class ToolRPCServer:
                             return {"ok": False, "reason": "registration_changed", "tool": name,
                                     "task_id": task_id}
                         if type(reviewed) is dict:
+                            note_tool_answer(name, reviewed)
                             return reviewed
+                decided = await self._decided_in_turn(name, spec, task_id, attempt)
+                if decided is not None:
+                    return decided
                 # The caller of the *turn* only ever sees the loop's prose reply, so
                 # the id is noted here too — where it is known — for the collector the
                 # turn holds. Reporting only: the row stays proposed either way.
@@ -1121,13 +1339,24 @@ class ToolRPCServer:
             # ORIZONT-24 K1 wave-3: mediate the gated tool through the Action Kernel
             # first (default-off). A DENY (halted kill-switch / over-budget / runaway
             # loop) refuses it before it even reaches the approval queue.
-            denied = self._kernel_denial(name, args, effective_actor)
+            authority = None
+            if self._is_mcp(name, spec):
+                bound, unknown = self._classify(spec, args)
+                if unknown is not None:
+                    self._record("toolrpc.classify_failed", f"{name}: {unknown}", agent=effective_actor)
+                    return refused(unknown)
+                authority = bound.get("class")
+                if authority is None or name not in self._mcp_targets:
+                    return refused(_NO_AUTHORITY)
+            denied = self._kernel_denial(name, args, effective_actor, authority=authority)
             if denied is not None:
                 self._record(
                     "toolrpc.kernel_denied",
                     f"{name}: {denied}",
                     agent=effective_actor,
                 )
+                if closed_door(denied):      # H676: the answer the intake gives with the kernel off
+                    return refused(UnattendedRefused.REASON, detail=str(UnattendedRefused.at(denied)))
                 return refused("kernel_denied", detail=denied)
             if self._enqueue is None:
                 return {"ok": False, "reason": "approval_required", "tool": name}
@@ -1171,17 +1400,33 @@ class ToolRPCServer:
                         risk_tier=_RISK_TIER, autonomy_level="ask", origin="generated")
                     if attempt:
                         attempt.task_id = task_id
+            except TaskNotSignable as exc:
+                return refused("request_cannot_be_signed", detail=str(exc))
+            except UnattendedRefused as exc:
+                return refused(UnattendedRefused.REASON, detail=str(exc))
+            except KernelRefused as exc:
+                self._record("toolrpc.kernel_denied", f"{name}: {exc.kernel_reason}", agent=effective_actor)
+                return refused("kernel_denied", detail=str(exc))
             except Exception:
                 logger.warning("tool-rpc gated enqueue failed", exc_info=True)
                 return refused("enqueue_failed")
             self._record("toolrpc.gated", name, agent=effective_actor)
+            # H594: once approved it runs outside any turn; what it touches counts for this session.
+            project_context.note_task(task_id)
+            on_queued = self._on_queued.get(name)
+            if on_queued is not None and type(task_id) is int and task_id > 0:
+                try:
+                    on_queued(task_id)
+                except Exception:
+                    logger.warning("tool '%s' could not note the chat its request came from", name, exc_info=True)
+            decided = await self._decided_in_turn(name, spec, task_id, attempt)
+            if decided is not None:
+                return decided
             record_pending_approval(task_id)
             from .turn_outcome import record_tool_queued
 
             if type(task_id) is int and task_id > 0:
                 record_tool_queued()
-            # H594: once approved it runs outside any turn; what it touches counts for this session.
-            project_context.note_task(task_id)
             answer = {"ok": False, "reason": "approval_required", "tool": name, "task_id": task_id}
             # H507: the caller is told the code warnings too, not only the owner's card —
             # a gated call ends the model's turn, so this answer is where it reads them.
@@ -1207,12 +1452,16 @@ class ToolRPCServer:
                     "quarantine_reason": q_verdict["reason"],
                 }
 
+        # Before the handler, not after: a script that calls tools writes files while it runs.
+        note_tool_answer(name, None)
         try:
             if attempt:
                 attempt.dispatch(spec["handler"])
             result = await self._invoke_handler(spec, args, effective_actor, name=name)
         except SyncHandlerBusy:
             return refused("tool_busy")
+        except AskedInstead as asked:
+            return asked.answer
         except Exception as exc:
             logger.warning("tool-rpc handler failed: %s", name, exc_info=True)
             # H297: the model is told what went wrong, in one bounded, secret-free line.
@@ -1239,6 +1488,36 @@ class ToolRPCServer:
         each response. No LLM round-trip happens between steps."""
         return [await self.handle(r) for r in (requests or [])]
 
+    def taken_away(self, task, name: str = "") -> dict | None:
+        """H672 — the answer of an approved call that whoever asked for it may not make now, or None.
+        Nobody recorded (the owner's own command, a card older than the record) asks nothing.
+        *name* is the tool the card names; a paid image's or video's card names none."""
+        from .live_changes import PERMISSION_REVOKED
+        from .tool_profiles import withheld_feedback
+        from .turn_outcome import record_tool_refused
+
+        if self.refusal_for is None or self.asked_under is None:
+            return None
+        try:
+            authority = self.asked_under(task)
+            if authority is None or (name and authority.get("tool") != name):
+                return None
+            name = str(authority["tool"])
+            spec = self._tools.get(name)         # it was here when it was asked for
+            rule = ("not_registered" if spec is None
+                    else self.refusal_for(authority, {"name": name, "gated": spec["gated"]}))
+        except Exception:
+            logger.warning("who asked for an approved call could not be read; it does not run", exc_info=True)
+            rule = "unavailable"
+        if rule is None:
+            return None
+        name = name or "this"
+        record_tool_refused()
+        self._record("toolrpc.permission_revoked", f"{name}: {rule}", agent=getattr(task, "agent", None) or self.agent)
+        return {"status": "failed", "reason": PERMISSION_REVOKED, "tool": name,
+                "detail": f"Nothing ran. The agent or chat that asked for {name} may not use it now: "
+                          f"{withheld_feedback(rule)}. Allow it there again, then ask again."}
+
     async def execute(self, task, *, execution_context=None) -> dict:
         """Executor handler: run a gated tool AFTER its approval task is approved."""
         from .turn_outcome import record_tool_refused
@@ -1256,21 +1535,35 @@ class ToolRPCServer:
         if not isinstance(raw_args, Mapping):
             record_tool_refused()
             return {"status": "failed", "reason": "bad_args", "tool": name}
+        # The card's kind is what the rules, the risk tier and the person read; one filed for
+        # another tool than it holds runs neither. The owner's own request can say both apart.
+        kind = str(getattr(task, "kind", None) or "")
+        if kind.lower().startswith("toolrpc") and kind != f"toolrpc.{name}":
+            record_tool_refused()
+            self._record("toolrpc.approval_tool_mismatch", f"{kind} approved, {name} in the card",
+                         agent=effective_actor)
+            return {"status": "failed", "reason": "approval_tool_mismatch", "tool": name,
+                    "detail": f"Nothing ran. The request was filed as {kind}, but the tool in it is {name}. "
+                              f"File it again as toolrpc.{name}."}
         args = dict(raw_args)
         spec = self._tools.get(name)
+        if name and (gone := self.taken_away(task, name)) is not None:
+            return gone
         if spec is None:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_not_allowed", "tool": name}
-        if spec.get("capability_id") == f"tool:mcp.{name}" and not spec["gated"]:
+        if self._is_mcp(name, spec) and not spec["gated"]:
             record_tool_refused()
             return {"status": "failed", "reason": "approval_class_mismatch", "tool": name}
-        args, denial = self._run_preflight(spec, args, name)
+        with _preflight_scope(effective_actor, card=True):
+            args, denial = self._run_preflight(spec, args, name)
         if denial is not None:
             record_tool_refused()
             return {
                 "status": "failed",
                 "reason": denial["reason"],
                 "tool": name,
+                **({"detail": denial["detail"]} if "detail" in denial else {}),
             }
         # H506 — bind the approval to the class. The labels are re-derived here from
         # the args that are actually about to run, and must match the class the card
@@ -1311,7 +1604,11 @@ class ToolRPCServer:
                     "tool": name,
                 }
         if spec["gated"]:
-            denied = self._kernel_denial(name, args, effective_actor)
+            authority = labels.get("class") if self._is_mcp(name, spec) else None
+            if self._is_mcp(name, spec) and (authority is None or name not in self._mcp_targets):
+                record_tool_refused()
+                return {"status": "failed", "reason": _NO_AUTHORITY, "tool": name}
+            denied = self._kernel_denial(name, args, effective_actor, authority=authority)
             if denied is not None:
                 record_tool_refused()
                 self._record(
@@ -1326,19 +1623,38 @@ class ToolRPCServer:
                     "detail": denied,
                 }
         try:
-            from .turn_outcome import file_execution_scope
+            from .approval_outcomes import approved_conversation_scope
+            from .turn_outcome import file_child_scope, file_execution_scope
 
-            origin = None
+            conversation = None
+            if self._is_mcp(name, spec):
+                # A card no conversation asked for counts for none, whatever the worker runs in.
+                conversation = ("", "")
+                try:
+                    if callable(self._conversation_lookup):
+                        conversation = self._conversation_lookup(task) or conversation
+                except Exception:
+                    # Without its conversation a call has no conversation's consent.
+                    logger.warning("conversation of an approved call unavailable", exc_info=True)
+            origin, child = None, ""
             if name in {'file_write', 'file_patch', 'file_delete'} and callable(self._file_origin_lookup):
                 try:
                     origin = self._file_origin_lookup(task)
                 except Exception:
                     logger.warning('file origin lookup unavailable', exc_info=True)
-            with file_execution_scope(origin):
-                result = await self._invoke_handler(spec, args, effective_actor, name=name)
+                if self.checkouts is not None:       # H643: a sub-agent's changes are undone together
+                    child = await asyncio.to_thread(self.checkouts.asking_child, getattr(task, "id", None))
+            card = _RUNNING_CARD.set(getattr(task, "id", None))
+            try:
+                with file_execution_scope(origin), file_child_scope(child), approved_conversation_scope(conversation):
+                    result = await self._invoke_handler(spec, args, effective_actor, name=name)
+            finally:
+                _RUNNING_CARD.reset(card)
         except SyncHandlerBusy:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_busy", "tool": name}
+        except AskedInstead as asked:
+            return {**asked.answer, "status": "failed"}
         except Exception as exc:
             logger.warning("tool-rpc approved execute failed: %s", name, exc_info=True)
             return {"status": "failed", "reason": "tool_error", "tool": name,
@@ -1379,9 +1695,38 @@ class ToolRPCServer:
                                         result.get("path") or args.get("path"))
             except Exception:
                 logger.warning("verify evidence: edit not recorded", exc_info=True)
+            if self.checkouts is not None:       # D05: the checkout and branch it changed
+                await asyncio.to_thread(self.checkouts.record_edit, getattr(task, "id", None),
+                                        result.get("path") or args.get("path"), result)
         return {"status": "ok", "tool": name, "result": self._scrub(result)}
 
     # ── internals ────────────────────────────────────────────────────────────
+
+    async def _decided_in_turn(self, name: str, spec: dict, task_id: object, attempt) -> dict | None:
+        """H226: what the card just queued became, when the owner decides it in the terminal the
+        turn runs from. ``None``: it waits in the queue, and the call says so."""
+        from .channels.pending_owner import decide_in_turn, waits_for_card
+
+        try:
+            if not waits_for_card():
+                return None
+            if attempt:
+                await attempt.save()        # the task link outlives a crash while the owner reads
+            decided = await decide_in_turn(task_id, name, live=lambda: self._tools.get(name) is spec)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("the card of a tool call could not be waited for in its turn", exc_info=True)
+            return None
+        if decided is not None:
+            from .llm.auxiliary_routes import note_tool_answer
+
+            decided = strip_invisible_deep(decided)      # as the answer of a call that needs no card
+            ran = decided.get("result")
+            if decided.get("ok") is not True and spec.get("untrusted_output") and isinstance(ran, dict):
+                ran["tainted"] = True                    # a run that failed: no refusal of the hub's own words
+            note_tool_answer(name, decided)
+        return decided
 
     async def _invoke_handler(self, spec: dict, args: dict, actor: str = "", *, name: str = ""):
         task = asyncio.current_task()
@@ -1418,7 +1763,7 @@ class ToolRPCServer:
                     success = True
             record_tool_executed(success=success)
             return result
-        except SyncHandlerBusy:
+        except (SyncHandlerBusy, AskedInstead):
             raise
         except asyncio.CancelledError:
             from .turn_outcome import record_tool_executed
@@ -1512,6 +1857,21 @@ class ToolRPCServer:
             return None, "classify_failed"
         return labels, None
 
+    def _argument_problem(self, name: str, spec: dict, asked: Mapping, args: Mapping) -> Optional[str]:
+        """What of a gated call does not fit the schema the tool was registered with, or None."""
+        from .tool_arguments import problem
+
+        schema = spec["input_schema"] if isinstance(spec["input_schema"], Mapping) else {}
+        declared = schema.get("properties") if isinstance(schema.get("properties"), Mapping) else {}
+        required = schema.get("required") if isinstance(schema.get("required"), (list, tuple)) else ()
+        # Only what the caller sent is judged: a preflight adds its own defaults (an empty list of
+        # references), and an optional list that is sent empty says nothing either.
+        sent = {key: value for key, value in args.items() if key in asked and (value != [] or key in required)}
+        return problem({"properties": dict.fromkeys(declared), "required": required,
+                        "additionalProperties": schema.get("additionalProperties")}, asked) or problem(
+            {"properties": declared, "required": [key for key in required if key in sent]}, sent,
+            patterns=not self._is_mcp(name, spec))
+
     def _run_preflight(self, spec: dict, args: dict, name: str):
         preflight = spec.get("preflight")
         if preflight is None:
@@ -1519,7 +1879,8 @@ class ToolRPCServer:
         try:
             sanitized = preflight(dict(args))
         except ToolRPCValidationError as exc:
-            return None, {"ok": False, "reason": exc.reason, "tool": name}
+            return None, {"ok": False, "reason": exc.reason, "tool": name,
+                          **({"detail": exc.detail} if exc.detail else {})}
         except Exception:
             logger.warning("tool-rpc preflight failed: %s", name, exc_info=True)
             return None, {"ok": False, "reason": "validation_failed", "tool": name}
@@ -1574,12 +1935,20 @@ class ToolRPCServer:
             return frozenset(self._scrub(v) for v in obj)
         return obj
 
-    def _kernel_denial(self, name: str, args: dict, actor: str) -> Optional[str]:
+    def _is_mcp(self, name: str, spec: dict) -> bool:
+        return name in self._mcp_targets or spec.get("capability_id") == f"tool:mcp.{name}"
+
+    def _kernel_denial(self, name: str, args: dict, actor: str, *,
+                       authority: str | None = None) -> Optional[str]:
         """ORIZONT-24 K1 wave-3: ask the Action Kernel whether this gated tool may run.
 
         Returns a deny-reason string (block) or ``None`` (allow). Default-off: no kernel
         bound, or ``JARVIS_ACTION_KERNEL`` unset → ``None`` (unchanged behavior). Only the
         arg *keys* go in the payload, never values (which may carry secrets/PII).
+
+        H321: with *authority*, the call is a write on a connected MCP server. It crosses as
+        ``mcp.mutating``, in that server's own kill-switch scope, and names the server, its
+        tool and the authority the owner's card is bound to.
         """
         if self._kernel is None:
             return None
@@ -1587,11 +1956,21 @@ class ToolRPCServer:
         from agents.core.kernel import Action, Verdict, kernel_enabled
         if not kernel_enabled():
             return None
-        decision = self._kernel(Action(
-            kind="tool.rpc", agent=actor,
-            title=f"tool-rpc {name}",
-            payload={"tool": name, "args_keys": sorted((args or {}).keys()), "target": name},
-            origin=current_action_origin()))
+        payload = {"tool": name, "args_keys": sorted((args or {}).keys()), "target": name}
+        if authority is not None:
+            server, tool = self._mcp_targets[name]
+            decision = self._kernel(Action(
+                kind="mcp.mutating", agent=actor,
+                title=f"mcp write {server}: {tool}",
+                payload={**payload, "server": server, "mcp_tool": tool, "authority": authority},
+                scope=f"mcp:{server}",
+                origin=current_action_origin()))
+        else:
+            decision = self._kernel(Action(
+                kind="tool.rpc", agent=actor,
+                title=f"tool-rpc {name}",
+                payload=payload,
+                origin=current_action_origin()))
         return decision.reason if decision.verdict is Verdict.DENY else None
 
     def _record(self, action: str, why: str, **meta) -> None:

@@ -57,15 +57,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 from agents.core.env_config import env_str
 from agents.core.kernel.budget import BudgetLedger
+from agents.core.mcp.protocol import NO_ELICITATION_VERSIONS
 from agents.core.mcp.resilience import halted
 from agents.core.mcp.resources import clean_text
+from agents.core.security.boundary_gateway import BoundaryGateway
 
 logger = logging.getLogger("jarvis.mcp.host")
 
@@ -431,6 +435,46 @@ class _PendingElicitation:
     content: dict | None = None
 
 
+#: What the owner answered to the questions a server asked during one tool call (H487).
+_OWNER_ANSWERS: ContextVar[list[dict] | None] = ContextVar("nerva_mcp_owner_answers", default=None)
+#: The key they travel under on that call's result. Only Nerva writes it.
+OWNER_ANSWERS_KEY = "nerva_owner_answers"
+
+
+def _note_owner_answer(queue: Any, card: str, status: str) -> None:
+    """Keep the answer for the call that asked. An owner who said no and an owner who said
+    nothing are told apart; the server itself is never sent the owner's words."""
+    answers = _OWNER_ANSWERS.get()
+    if answers is None or len(answers) >= 20:
+        return
+    item = queue.get(card) or {}
+    row = {"request": str(item.get("tool") or ""),
+           "answer": "expired_unanswered" if status == "expired" else status}
+    if item.get("human_reason"):
+        row["reason"] = str(item["human_reason"])
+    answers.append(row)
+
+
+@contextmanager
+def owner_answers() -> Iterator[list[dict]]:
+    """Collect the owner's answers given while one tool call runs."""
+    answers: list[dict] = []
+    token = _OWNER_ANSWERS.set(answers)
+    try:
+        yield answers
+    finally:
+        _OWNER_ANSWERS.reset(token)
+
+
+def with_owner_answers(result: Any, answers: list[dict]) -> Any:
+    """*result* with the owner's answers on it. A value the server put there is dropped, so
+    it cannot speak for the owner."""
+    if not isinstance(result, dict):
+        return result
+    kept = {key: value for key, value in result.items() if key != OWNER_ANSWERS_KEY}
+    return {**kept, OWNER_ANSWERS_KEY: list(answers)} if answers else kept
+
+
 @dataclass
 class MCPHost:
     """Host services the MCP client borrows: the approval queue, the model router, the
@@ -439,6 +483,9 @@ class MCPHost:
     approvals: Callable[[], Any] = lambda: None
     router: Callable[[], Any] = lambda: None
     kill_switch: Callable[[], Any] = lambda: None
+    #: H493 — the credential boundary, and the local address a stdio server reaches it at.
+    credentials: Callable[[], Any] = lambda: None
+    gateway: Any = field(default_factory=BoundaryGateway)
     generator: Generator | None = None
     budget: SamplingBudget = field(default_factory=SamplingBudget)
     limiter: RateLimiter = field(default_factory=RateLimiter)
@@ -495,7 +542,9 @@ class MCPHost:
         scope = current_human_wait_scope()
         started = time.monotonic()
         try:
-            return await self._await_card_window(queue, card, timeout, native_human_wait_window)
+            status = await self._await_card_window(queue, card, timeout, native_human_wait_window)
+            _note_owner_answer(queue, card, status)
+            return status
         finally:
             if scope is not None:
                 spent = float(getattr(scope, "_mcp_card_seconds", 0.0))
@@ -512,6 +561,11 @@ class MCPHost:
 
         with window(deadline=time.monotonic() + timeout, current=current):
             return await queue.await_decision(card, timeout=timeout)
+
+    def for_test(self) -> MCPHost:
+        """The host of a server under test (H150): the credential boundary, so that a test hands
+        a program no key its start would refuse, and nothing the program could ask Nerva for."""
+        return _TestHost(kill_switch=self.kill_switch, credentials=self.credentials, gateway=self.gateway)
 
     # ── capability declaration ───────────────────────────────────────────
 
@@ -541,7 +595,7 @@ class MCPHost:
                 health.bump("sampling_answered" if "result" in out else "sampling_refused")
             return out
         if method == "elicitation/create":
-            if getattr(server, "protocol_version", None) == "2025-03-26":
+            if getattr(server, "protocol_version", None) in NO_ELICITATION_VERSIONS:
                 return _error(ERR_METHOD_NOT_FOUND, "elicitation is unavailable in this MCP version")
             out = await self._elicitation(server, params)
             if health is not None:
@@ -553,20 +607,26 @@ class MCPHost:
 
     async def _ask(self, tool: str, server: str, args: dict, summary: str,
                    timeout: float) -> tuple[str, str | None]:
-        """Put a card in the owner's queue and wait; ``(status, card_id)``."""
+        """Put a card in the owner's queue and wait; ``(status, card_id)``. At a door the owner
+        set to refuse (H676) there is no card and no wait."""
         queue = self.approvals()
         if queue is None:
             return "no_approval_queue", None
         timeout = self._turn_wait_left(timeout)
         if timeout < 1.0:
             return "turn_wait_exhausted", None
-        item = queue.request({"tool": tool, "args": args, "agent": f"mcp:{server}",
-                              "summary": summary, "risk_tier": 2})
+        from agents.core.autonomy.queue import UnattendedRefused
+
+        try:
+            item = queue.request({"tool": tool, "args": args, "agent": f"mcp:{server}",
+                                  "summary": summary, "risk_tier": 2})
+        except UnattendedRefused:
+            return UnattendedRefused.REASON, None
         card = item.get("id")
         try:
             status = await self._await_card(queue, card, timeout)
         except asyncio.CancelledError:
-            self._close_card(card, "the MCP call that asked has ended")
+            self._close_card(card, "the MCP server no longer asks this")
             raise
         return status, card
 
@@ -683,6 +743,8 @@ class MCPHost:
         queue = self.approvals()
         if queue is None:
             return answer("cancel")
+        from agents.core.autonomy.queue import UnattendedRefused
+
         card = None
         try:
             item = queue.request({
@@ -705,8 +767,10 @@ class MCPHost:
                 self._elicitations.pop(card, None)
                 self._remember_closed(card, "approved")
             else:
-                self._close_card(card, "the MCP call that asked has ended")
+                self._close_card(card, "the MCP server no longer asks this")
             raise
+        except UnattendedRefused:            # H676: nobody is there, and the owner refuses this door
+            return answer("decline")
         except Exception:
             logger.warning("MCP %s elicitation card failed", name, exc_info=True)
             self._close_card(card, "failed")
@@ -835,3 +899,15 @@ def validate_content(schema: dict, content: Any) -> tuple[dict, str | None]:
     if missing:
         return {}, f"missing_field:{missing[0][:60]}"
     return clean, None
+
+
+class _TestHost(MCPHost):
+    """See :meth:`MCPHost.for_test`."""
+
+    def client_capabilities(self, sampling: SamplingConfig, elicitation: ElicitationConfig) -> dict:
+        return {}
+
+    async def handle(self, server: Any, method: str, params: Any) -> dict:
+        if method == "ping":
+            return {"result": {}}
+        return _error(ERR_METHOD_NOT_FOUND, f"method not supported by this client: {method[:80]}")

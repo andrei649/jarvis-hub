@@ -148,7 +148,7 @@ describe('mic lease — H247', () => {
 
   it('a button wired straight to start never takes over, and the renewal comes well inside the lease', async () => {
     install();
-    expect(RENEW_MS).toBe(20000);                                          // the hub drops a lease 45 s after its last renewal
+    expect(RENEW_MS).toBe(20000);                                          // the hub drops a lease 75 s after its last renewal
     render(<Harness />);
     fireEvent.click(screen.getByText('start-as-handler'));                 // the click event arrives as the argument
     await waitFor(() => expect(arms()).toHaveLength(1));
@@ -212,5 +212,22 @@ describe('mic lease — H247', () => {
     await waitFor(() => expect(screen.getByText('no microphone is open')).toBeTruthy());
     expect(calls.find((c) => c.path === '/api/voice/mic/stop').body).toEqual({ surface: 'host:hub' });
     expect(screen.getByText('allowed: none')).toBeTruthy();
+  });
+
+  it('the voice settings say whether the computer of the hub shows a sign for an open microphone, and why not', async () => {
+    install();
+    let cue = { shown: true, reason: null, message: '' };
+    global.fetch = vi.fn(async () => reply(200, { devices: [], paused: [], allowed: ['host'], cue }));
+    const first = render(<MicLeases />);
+    await waitFor(() => expect(screen.getByText("a sign on the screen of Nerva's computer says that a microphone is open")).toBeTruthy());
+    expect(screen.queryByRole('status')).toBeNull();
+    first.unmount();
+    cue = { shown: false, reason: 'no_display', message: 'as the hub words it' };
+    const second = render(<MicLeases />);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('it runs without a desktop, or as a service of the system'));
+    second.unmount();
+    cue = { shown: false, reason: 'something_newer', message: 'as the hub words it' };
+    render(<MicLeases />);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('as the hub words it'));
   });
 });

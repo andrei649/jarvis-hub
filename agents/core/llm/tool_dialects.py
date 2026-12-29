@@ -42,6 +42,7 @@ ANTHROPIC_FINISH_REASONS: Mapping[str, str] = {
     "stop_sequence": "stop",
     "tool_use": "tool_calls",
     "max_tokens": "length",
+    "model_context_window_exceeded": "length",
     "refusal": "content_filter",
 }
 GEMINI_FINISH_REASONS: Mapping[str, str] = {
@@ -71,6 +72,10 @@ _GEMINI_NUMBER_KEYS = (
     "maxProperties",
 )
 _GEMINI_THOUGHT_SIGNATURE_LIMIT = 256
+#: The value Google documents for a replayed call this model did not make, for instance a
+#: trace moved from another model (ai.google.dev, thought signatures, read 2026-12-24).
+GEMINI_FOREIGN_CALL_SIGNATURE = "skip_thought_signature_validator"
+_GEMINI_WITHOUT_SIGNATURES = re.compile(r"gemini-[12](?![0-9])")
 
 
 # ── shared ───────────────────────────────────────────────────────────────────
@@ -217,6 +222,28 @@ def cache_marked_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return marked
 
 
+def cache_marked_transcript(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mark the end of a running tool loop's transcript, so the next round reads it from the cache.
+
+    Every round sends the whole transcript again, with the calls and results of the last one at
+    its end. Before the first result nothing says that there will be another round, and a mark
+    that nothing reads costs more than none, so a plain answer carries no such mark. The API
+    refuses a mark on empty text and on a thinking block; neither ends a round's transcript,
+    and a last block without content is left as it is. The input is not mutated.
+    """
+    last = messages[-1] if messages else None
+    if last is None or last["role"] != "user" or not any(
+            isinstance(row["content"], list) and any(block.get("type") == "tool_result" for block in row["content"])
+            for row in messages):
+        return messages
+    content = last["content"]
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+    if not blocks or not (blocks[-1].get("text") or blocks[-1].get("content")):
+        return messages
+    blocks[-1] = {**blocks[-1], "cache_control": dict(CACHE_BREAKPOINT)}
+    return [*messages[:-1], {**last, "content": blocks}]
+
+
 def _local_count(data: Mapping[str, Any], key: str) -> int:
     """Local usage is metadata, never a reason to discard a valid model turn."""
     value = data.get(key)
@@ -311,8 +338,8 @@ def gemini_usage(data: Mapping[str, Any]) -> TokenUsage:
         total = raw.get("totalTokenCount")
         complete = type(total) is int and total >= 0 and total == sum(observed.values())
     cached = raw.get("cachedContentTokenCount")
-    return TokenUsage(observed_cache_read=cached if complete and type(cached) is int
-                      and 0 <= cached <= observed["promptTokenCount"] else None,
+    return TokenUsage(observed_cache_read=cached if type(cached) is int
+                      and 0 <= cached <= _local_count(observed, "promptTokenCount") else None,
                       input_tokens=_local_count(observed, "promptTokenCount"),
                       output_tokens=_local_count(observed, "candidatesTokenCount")
                       + _local_count(observed, "thoughtsTokenCount"),
@@ -347,14 +374,19 @@ def anthropic_usage(data: Mapping[str, Any]) -> TokenUsage:
     )
 
 
-def anthropic_messages(messages: Sequence[Mapping[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+def anthropic_messages(
+    messages: Sequence[Mapping[str, Any]],
+    *,
+    thinking: Mapping[str, list[dict[str, Any]]] | None = None,
+) -> tuple[str, list[dict[str, Any]]]:
     """OpenAI history → (system text, Messages-API messages).
 
     System turns are lifted into the top-level `system`. Assistant tool calls become `tool_use`
     blocks; the `tool` turns that follow are merged into one `user` turn of `tool_result` blocks,
     which is the only place the API accepts them. Ids the API would refuse are replaced by
     stable placeholders on both sides so every result still points at its call. Empty text blocks
-    are dropped because the API rejects them.
+    are dropped because the API rejects them. *thinking* holds what :func:`anthropic_thought_turn`
+    kept of earlier answers, by the id of their first call: Claude gets its own thinking back.
     """
     system_parts: list[str] = []
     converted: list[dict[str, Any]] = []
@@ -379,7 +411,8 @@ def anthropic_messages(messages: Sequence[Mapping[str, Any]]) -> tuple[str, list
             blocks: list[dict[str, Any]] = []
             if text.strip():
                 blocks.append({"type": "text", "text": text})
-            for raw_id, name, arguments in _replayed_calls(message):
+            calls = _replayed_calls(message)
+            for raw_id, name, arguments in calls:
                 safe_id = _safe_id(raw_id)
                 replacements.setdefault(raw_id, []).append(safe_id)
                 blocks.append(
@@ -390,6 +423,8 @@ def anthropic_messages(messages: Sequence[Mapping[str, Any]]) -> tuple[str, list
                         "input": arguments,
                     }
                 )
+            if calls and (kept := (thinking or {}).get(calls[0][0])):
+                blocks = _with_thinking(kept, blocks)
             if blocks:
                 converted.append({"role": "assistant", "content": blocks})
         elif role == "tool":
@@ -418,6 +453,55 @@ def anthropic_messages(messages: Sequence[Mapping[str, Any]]) -> tuple[str, list
             else:
                 converted.append({"role": "user", "content": [block]})
     return "\n\n".join(system_parts), converted
+
+
+_ANTHROPIC_THINKING = {"thinking": ("thinking", "signature"), "redacted_thinking": ("data",)}
+
+
+def is_anthropic_thinking(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") in _ANTHROPIC_THINKING
+
+
+def anthropic_thought_turn(blocks: Any) -> dict[str, list[dict[str, Any]]]:
+    """An answer that thought before it called a tool, as it must be sent back beside the
+    tool's result: ``{first call id: its blocks in order}``, or ``{}`` when there is none.
+
+    With thinking on, the API refuses the next round unless it finds the thinking blocks of
+    the last one, unchanged and in their places.
+    """
+    kept: list[dict[str, Any]] = []
+    first_call = ""
+    for block in blocks if isinstance(blocks, list) else ():
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind in _ANTHROPIC_THINKING:
+            fields = _ANTHROPIC_THINKING[kind]
+            if all(isinstance(block.get(field), str) for field in fields):
+                kept.append({"type": kind, **{field: block[field] for field in fields}})
+        elif kind == "text" and _text({"content": block.get("text")}).strip():
+            kept.append({"type": "text", "text": block["text"]})
+        elif kind == "tool_use":
+            first_call = first_call or (block["id"] if isinstance(block.get("id"), str) else "")
+            kept.append({"type": "tool_use", "id": block.get("id"), "name": block.get("name"),
+                         "input": block.get("input")})
+    return {first_call: kept} if first_call and any(map(is_anthropic_thinking, kept)) else {}
+
+
+def _with_thinking(kept: list[dict[str, Any]], blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*blocks* with the thinking of *kept* in its places; when the transcript no longer says
+    what the model wrote (a redacted word, a call that was dropped), only what came before it."""
+    calls = [block for block in kept if block["type"] == "tool_use"]
+    if (calls == [block for block in blocks if block["type"] == "tool_use"]
+            and anthropic_text(kept).strip() == anthropic_text(blocks).strip()):
+        return [dict(block) for block in kept]
+    return [dict(block) for block in itertools.takewhile(is_anthropic_thinking, kept)] + blocks
+
+
+def last_call_lost_its_thinking(messages: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the last answer in Messages-API *messages* called a tool and carries no thinking
+    (another model wrote it, or it is no longer kept)."""
+    last = next((row["content"] for row in reversed(messages) if row.get("role") == "assistant"), None)
+    return (isinstance(last, list) and any(block.get("type") == "tool_use" for block in last)
+            and not is_anthropic_thinking(last[0]))
 
 
 def anthropic_text(blocks: Any) -> str:
@@ -452,6 +536,12 @@ def anthropic_tool_calls(blocks: Any) -> list[Any]:
 
 
 # ── Gemini generateContent ───────────────────────────────────────────────────
+
+
+def gemini_needs_signature(model: str) -> bool:
+    """Gemini 3 and later answer 400 when the first call of a replayed step has no signature."""
+    name = str(model or "").strip().lower().rsplit("/", 1)[-1]
+    return name.startswith("gemini-") and _GEMINI_WITHOUT_SIGNATURES.match(name) is None
 
 
 #: Gemini has no `$ref`, so references are expanded in place. A schema can name a
@@ -760,6 +850,7 @@ def gemini_contents(
     messages: Sequence[Mapping[str, Any]],
     *,
     thought_signatures: Mapping[str, str] | None = None,
+    signature_required: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """OpenAI history → (system text, `contents`).
 
@@ -768,6 +859,8 @@ def gemini_contents(
     call without it). Tool results become `functionResponse` parts on a `user` turn, named after
     the call they answer; a JSON-object result is passed structured, anything else is wrapped.
     Ids are echoed only when Gemini minted them — a synthetic id means the API never saw one.
+    With *signature_required*, a step whose first call has no known signature (another model
+    made it) carries the documented placeholder; Gemini itself signs only the first call.
     """
     signatures = thought_signatures or {}
     system_parts: list[str] = []
@@ -786,7 +879,7 @@ def gemini_contents(
             parts: list[dict[str, Any]] = []
             if text.strip():
                 parts.append({"text": text})
-            for call_id, name, arguments in _replayed_calls(message):
+            for position, (call_id, name, arguments) in enumerate(_replayed_calls(message)):
                 if call_id:
                     names[call_id] = name
                 function_call: dict[str, Any] = {"name": name, "args": arguments}
@@ -796,6 +889,8 @@ def gemini_contents(
                 signature = signatures.get(call_id)
                 if isinstance(signature, str) and signature:
                     part["thoughtSignature"] = signature
+                elif signature_required and position == 0:
+                    part["thoughtSignature"] = GEMINI_FOREIGN_CALL_SIGNATURE
                 parts.append(part)
             if parts:
                 contents.append({"role": "model", "parts": parts})
@@ -881,7 +976,7 @@ def gemini_tool_calls(
     return raw_calls, signatures
 
 
-def remember_thought_signatures(store: dict[str, str], signatures: Mapping[str, str]) -> None:
+def remember_thought_signatures(store: dict[Any, Any], signatures: Mapping[Any, Any]) -> None:
     """Keep the most recent signatures only; the loop is bounded, the store must be too."""
     store.update(signatures)
     while len(store) > _GEMINI_THOUGHT_SIGNATURE_LIMIT:

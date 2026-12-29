@@ -1,8 +1,11 @@
 """Tests for OAuth token management (no network calls)."""
 
+import base64
+import hashlib
 import json
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -14,8 +17,7 @@ from core.plugins import oauth
 
 
 def _clear_state():
-    oauth._pending_verifiers.clear()
-    oauth._expected_states.clear()
+    oauth._flows.clear()
 
 
 def test_token_save_and_load(tmp_path, monkeypatch):
@@ -61,7 +63,7 @@ def test_init_from_env_handles_missing(monkeypatch):
 def test_get_google_auth_url_contains_expected_params():
     _clear_state()
     oauth.GOOGLE_CLIENT_ID = "test-client-id"
-    url = oauth.get_google_auth_url("gmail")
+    url = oauth.begin("gmail").url
     assert "client_id=test-client-id" in url
     assert "accounts.google.com" in url
     assert "gmail.modify" in url
@@ -74,7 +76,7 @@ def test_get_google_auth_url_contains_expected_params():
 def test_get_google_auth_url_calendar():
     _clear_state()
     oauth.GOOGLE_CLIENT_ID = "test-client-id"
-    url = oauth.get_google_auth_url("calendar")
+    url = oauth.begin("calendar").url
     assert "calendar" in url
     assert "state=google%3Acalendar%3A" in url or "state=google:calendar:" in url
     assert "code_challenge=" in url
@@ -83,7 +85,7 @@ def test_get_google_auth_url_calendar():
 def test_get_spotify_auth_url_contains_expected_params():
     _clear_state()
     oauth.SPOTIFY_CLIENT_ID = "test-spotify-id"
-    url = oauth.get_spotify_auth_url()
+    url = oauth.begin("spotify").url
     assert "client_id=test-spotify-id" in url
     assert "accounts.spotify.com" in url
     assert "state=spotify%3A" in url or "state=spotify:" in url
@@ -142,34 +144,22 @@ def test_make_state_google_format():
 
 # ── State verification tests ───────────────────────────────────────
 
-def test_verify_state_valid():
+@pytest.mark.parametrize("service", ["spotify", "gmail", "calendar"])
+def test_a_return_finishes_its_own_sign_in_once(service):
     _clear_state()
-    state = oauth._make_state("spotify")
-    oauth._expected_states.add(state)
-    result = oauth.verify_state(state)
-    assert result == "spotify"
-    assert state not in oauth._expected_states
+    flow = oauth.begin(service)
+    other = oauth.begin("spotify")
+    assert oauth.redeem(flow.state, flow.binding) is flow and flow.service == service
+    with pytest.raises(oauth.SignInRefused) as refused:
+        oauth.redeem(flow.state, flow.binding)
+    assert refused.value.reason == "unknown_state"
+    assert oauth.redeem(other.state, other.binding) is other
 
 
-def test_verify_state_google():
+def test_a_state_this_hub_never_gave_out_is_refused():
     _clear_state()
-    state = oauth._make_state("google:gmail")
-    oauth._expected_states.add(state)
-    result = oauth.verify_state(state)
-    assert result == "google:gmail"
-
-
-def test_verify_state_invalid():
-    _clear_state()
-    assert oauth.verify_state("bogus") is None
-
-
-def test_verify_state_replay():
-    _clear_state()
-    state = oauth._make_state("spotify")
-    oauth._expected_states.add(state)
-    assert oauth.verify_state(state) == "spotify"
-    assert oauth.verify_state(state) is None
+    with pytest.raises(oauth.SignInRefused):
+        oauth.redeem("bogus", "bogus")
 
 
 # ── Token encryption tests ─────────────────────────────────────────
@@ -236,32 +226,17 @@ def test_token_backward_compat_migrates_on_save(tmp_path, monkeypatch):
 
 # ── State + PKCE integration tests ─────────────────────────────────
 
-def test_auth_url_stores_verifier_and_state():
+def test_the_page_carries_the_state_and_the_challenge_of_the_kept_verifier():
     _clear_state()
-    oauth.GOOGLE_CLIENT_ID = "cid"
-    url = oauth.get_google_auth_url("gmail")
-    assert len(oauth._pending_verifiers) == 1
-    assert len(oauth._expected_states) == 1
-
-    state = next(iter(oauth._expected_states))
-    verifier = oauth._pending_verifiers[state]
-    assert len(verifier) >= 43
-    assert f"state={state}" in url or f"state={state.replace(':', '%3A')}" in url
-
-
-def test_spotify_auth_url_stores_verifier_and_state():
-    _clear_state()
-    oauth.SPOTIFY_CLIENT_ID = "sid"
-    url = oauth.get_spotify_auth_url()
-    assert len(oauth._pending_verifiers) == 1
-    assert len(oauth._expected_states) == 1
-
-
-def test_exchange_pops_verifier(monkeypatch):
-    _clear_state()
-    monkeypatch.setattr(oauth, "_expected_states", {"teststate"})
-    assert oauth.verify_state("teststate") == "teststate"
-    assert len(oauth._expected_states) == 0
+    oauth.GOOGLE_CLIENT_ID = oauth.SPOTIFY_CLIENT_ID = "a client&id"
+    for service in ("gmail", "spotify"):
+        flow = oauth.begin(service, "http://127.0.0.1:9/api/oauth/callback")
+        asked = {key: value[0] for key, value in parse_qs(urlsplit(flow.url).query).items()}
+        assert asked["state"] == flow.state and len(flow.verifier) >= 43
+        assert asked["code_challenge"] == base64.urlsafe_b64encode(
+            hashlib.sha256(flow.verifier.encode()).digest()).rstrip(b"=").decode()
+        assert (asked["client_id"], asked["redirect_uri"]) == ("a client&id", "http://127.0.0.1:9/api/oauth/callback")
+        assert flow.verifier not in flow.url and flow.binding not in flow.url and flow.ticket not in flow.url
 
 
 def test_decrypt_failure_warns_not_silent(tmp_path, monkeypatch, caplog):

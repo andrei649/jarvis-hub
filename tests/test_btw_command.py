@@ -423,7 +423,8 @@ async def _prepared_channel(tmp_path, rail):
     written, history = [], {selected: [dict(t) for t in TURNS]}
 
     class Memory:
-        conversation = SimpleNamespace(sessions=history, persist=False)
+        conversation = SimpleNamespace(
+            sessions={selected: [SimpleNamespace(role=t["role"], content=t["content"]) for t in TURNS]}, persist=False)
 
         async def get_history(self, session_id, last_n=None):
             return list(history.get(session_id, []))
@@ -625,7 +626,7 @@ async def test_the_web_lease_helper_holds_no_lease_for_a_side_question():
     class Orch:
         entered = 0
 
-        def turn_lease(self, session_id=None):
+        def turn_lease(self, session_id=None, **_):
             orch = self
 
             @asynccontextmanager

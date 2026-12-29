@@ -228,7 +228,7 @@ def test_coordinator_builds_away_notifier_over_live_channels():
     orch = SimpleNamespace(
         channels=chans,
         owner_presence=presence,
-        _runtime_settings={"autonomy": {"escalation_channels": ["whatsapp"]}},
+        get_setting=lambda name, default=None: {"autonomy.escalation_channels": ["whatsapp"]}.get(name, default),
     )
     coord = AutonomyCoordinator(orch)
     router = coord._escalation_router()

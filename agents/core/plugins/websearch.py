@@ -16,7 +16,7 @@ import logging
 import threading
 import weakref
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, Optional
 from collections.abc import Callable
@@ -27,7 +27,7 @@ import httpx
 from ..http_client import PluginEgressError, PluginHTTPClient
 from ..security import taint
 from ..security.ssrf import resolve_and_validate
-from . import web_providers
+from . import web_dates, web_providers
 
 logger = logging.getLogger("jarvis.plugins.websearch")
 
@@ -142,6 +142,12 @@ class PageRead:
     pages: Optional[tuple[int, int]] = None
     #: the HTTP status of an ``http_error`` / ``fetch_failed`` answer (0 when there was none)
     status: int = 0
+    #: H607: what the page says about itself, and what its server says (``web_dates``); None = not said
+    published: Optional[str] = None
+    modified: Optional[str] = None
+    last_modified: Optional[str] = None
+    #: H041: who opened the page, when it was not this computer
+    via: str = ""
 
 
 #: Statuses a retry can fix: the request timed out, the server is not ready or is throttling,
@@ -169,6 +175,10 @@ class SearchOutcome:
     backend: str = ""
     #: the rescue provider that was asked and also failed (its party saw the query)
     rescue_tried: str = ""
+    #: how long ago the rows of a cached answer came from the provider, in seconds
+    age_seconds: int = 0
+    #: what to tell whoever asked about a refusal or a failure, when the backend says it
+    detail: str = ""
 
 
 class _PdfBusy(Exception):
@@ -279,12 +289,27 @@ class WebSearchPlugin:
 
     # ── search ───────────────────────────────────────────────────────────────
 
-    def _view(self) -> SimpleNamespace:
+    def _view(self, own: Optional[tuple[str, str]] = None) -> SimpleNamespace:
         """What a provider may see of the plugin: the two owner-configured values and
-        nothing else — not the read-only ``webread`` client, not the other providers."""
+        nothing else — not the read-only ``webread`` client, not the other providers.
+
+        With *own* (``(provider name, key)``, a guest's own key, H496) it sees that key and
+        none of the owner's values."""
+        if own is not None:
+            return SimpleNamespace(tavily_api_key=own[1] if own[0] == "tavily" else "",
+                                   searxng_url="", own_key=own)
         return SimpleNamespace(tavily_api_key=self.tavily_api_key, searxng_url=self.searxng_url)
 
     def selection(self, *, allow_keyless_rescue: bool = False) -> web_providers.Selection:
+        """What a search of the running turn would use: the backend its guest holds a key of its
+        own for (H496), else the hub's."""
+        try:
+            own = self._own_selection()[0]
+        except PermissionError:          # ``search_detailed`` refuses this turn
+            own = None
+        return own or self._hub_selection(allow_keyless_rescue=allow_keyless_rescue)
+
+    def _hub_selection(self, *, allow_keyless_rescue: bool = False) -> web_providers.Selection:
         """Which backend answers now (read per call), who may rescue it, or why nobody can.
 
         ``allow_keyless_rescue`` is for the interactive ``web_search`` tool only: with it
@@ -295,6 +320,31 @@ class WebSearchPlugin:
             self._view(), backend=self.backend, tier=self.provider_tier, rescue=self.rescue,
             allow_keyless_rescue=allow_keyless_rescue,
         )
+
+    def _own_selection(self) -> tuple[Optional[web_providers.Selection], Optional[tuple[str, str]]]:
+        """H496 — the backend this turn's guest holds a key of its own for, and that key: the one
+        the owner chose for the hub when the guest has a key for it, else the first registered.
+        ``(None, None)`` for everyone else. Nothing rescues it: a refused key of the guest is
+        not replaced by the owner's. Raises ``PermissionError`` when the hub cannot read its
+        record of the guests' keys."""
+        from ..security.credential_scope import KIND_WEB_SEARCH, in_hub_work, own_value, turn_identity
+        from ..security.guest_credentials import held_by
+
+        guest = turn_identity().guest
+        # A plugin pinned to one backend (local research: SearXNG only) keeps to it.
+        if guest is None or in_hub_work() or getattr(self, "backend", None) is not None:
+            return None, None
+        held = held_by(KIND_WEB_SEARCH, guest)
+        for name in sorted(web_providers.search_providers(),
+                           key=lambda one: one != web_providers.configured_backend()):
+            key = own_value(KIND_WEB_SEARCH, name) if name in held else None
+            if key is None:
+                continue
+            selection = web_providers.resolve(self._view((name, key)), backend=name,
+                                              tier=getattr(self, "provider_tier", None), rescue=False)
+            if selection.primary is not None:
+                return selection, (name, key)
+        return None, None
 
     def available(self) -> bool:
         """True when an owner-provided search backend/key would answer.
@@ -316,8 +366,8 @@ class WebSearchPlugin:
         return client
 
     async def _ask(self, provider: web_providers.SearchProvider, query: str,
-                   max_results: int) -> list[dict]:
-        if not provider.keyless:
+                   max_results: int, own: Optional[tuple[str, str]] = None) -> list[dict]:
+        if not provider.keyless and own is None:
             # H496: a configured backend answers with the owner's key or server; a guest
             # turn may use it only when the owner shared that backend with guests.
             from ..security.credential_scope import KIND_WEB_SEARCH, CredentialNotShared, check
@@ -327,7 +377,8 @@ class WebSearchPlugin:
                 raise web_providers.PolicyBlock(exc.reason) from None
         try:
             raw = await provider.search(
-                self._egress(provider.plugin_id), self._view(), query, max_results)
+                self._egress(provider.plugin_id), self._view(own) if own else self._view(),
+                query, max_results)
         except (web_providers.PolicyBlock, web_providers.ProviderFailure):
             raise
         except Exception as exc:  # an unclassified provider bug is a failure, not a block
@@ -337,9 +388,18 @@ class WebSearchPlugin:
         # TASK-3/H23.6: web search results are untrusted external content — mark
         # each result so any action later built from it escalates through the
         # kernel instead of auto-executing.
-        return [taint.mark(dict(r), source="websearch") for r in raw if isinstance(r, dict)]
+        return [taint.mark(self._dated(r), source="websearch") for r in raw if isinstance(r, dict)]
 
-    def _cache_get(self, key: tuple, now: float) -> Optional[tuple[list, str]]:
+    @staticmethod
+    def _dated(raw: dict) -> dict:
+        """A copy of the row whose ``published`` is a date, or absent (H607)."""
+        row = dict(raw)
+        published = web_dates.claimed_date(row.pop("published", None))
+        if published:
+            row["published"] = published
+        return row
+
+    def _cache_get(self, key: tuple, now: float) -> Optional[tuple[list, str, int]]:
         hit = self._search_cache.get(key)
         if hit is None:
             return None
@@ -347,7 +407,8 @@ class WebSearchPlugin:
         if expires <= now:
             self._search_cache.pop(key, None)
             return None
-        return copy.deepcopy(rows), provider
+        age = max(0, int(now - (expires - SEARCH_CACHE_TTL_SECONDS)))
+        return copy.deepcopy(rows), provider, age
 
     def _cache_put(self, key: tuple, rows: list, provider: str, now: float) -> None:
         for stale in [k for k, (expires, _r, _p) in self._search_cache.items() if expires <= now]:
@@ -364,34 +425,43 @@ class WebSearchPlugin:
 
         if website_refusal() == "website_policy_unavailable":
             return SearchOutcome([], reason="website_policy_unavailable")
-        selection = self.selection(allow_keyless_rescue=allow_keyless_rescue)
+        try:
+            selection, own = self._own_selection()
+        except PermissionError:
+            return SearchOutcome([], reason="policy_blocked")
+        if selection is None:
+            selection = self.selection(allow_keyless_rescue=allow_keyless_rescue)
         if selection.primary is None:
             return SearchOutcome([], reason=selection.reason, missing=selection.missing,
                                  backend=selection.backend)
         primary = selection.primary
         # H496 (review): the cache is per identity class, and a guest's use of a keyed
         # backend is share-checked before the cache is read — a guest never reads what the
-        # owner's key bought unless that backend is shared with guests.
+        # owner's key bought unless that backend is shared with guests. What a guest's own key
+        # bought is that guest's alone.
         from ..security.credential_scope import KIND_WEB_SEARCH, allowed, turn_identity
 
-        identity = turn_identity().kind
-        if (identity == "guest" and not primary.keyless
+        turn = turn_identity()
+        identity = turn.kind
+        if (identity == "guest" and own is None and not primary.keyless
                 and not allowed(KIND_WEB_SEARCH, primary.name)):
             logger.warning("web search refused for a guest turn: %s is not shared", primary.name)
             return SearchOutcome([], provider=primary.name, reason="policy_blocked",
                                  backend=selection.backend)
-        key = (selection.key, query, int(max_results), identity == "guest")
+        key = (selection.key, query, int(max_results), turn.guest if own else identity == "guest")
         now = self._clock()
         cached = self._cache_get(key, now)
         if cached is not None:
-            rows, provider = cached
-            return SearchOutcome(rows, provider=provider, cached=True, backend=selection.backend)
+            rows, provider, age = cached
+            return SearchOutcome(rows, provider=provider, cached=True, backend=selection.backend,
+                                 age_seconds=age)
         try:
-            rows = await self._ask(primary, query, max_results)
-        except web_providers.PolicyBlock:
+            rows = await (self._ask(primary, query, max_results, own) if own
+                          else self._ask(primary, query, max_results))
+        except web_providers.PolicyBlock as exc:
             logger.warning("web search refused by policy (provider=%s); not rescued", primary.name)
             return SearchOutcome([], provider=primary.name, reason="policy_blocked",
-                                 backend=selection.backend)
+                                 backend=selection.backend, detail=exc.detail)
         except web_providers.ProviderFailure as exc:
             logger.warning("web search provider failed (provider=%s, kind=%s)", primary.name, exc)
             for rescuer in selection.rescue:
@@ -409,7 +479,7 @@ class WebSearchPlugin:
                 return SearchOutcome(rows, provider=rescuer.name, rescued_from=primary.name,
                                      rescue_reason="provider_failed", backend=selection.backend)
             return SearchOutcome([], provider=primary.name, reason="provider_failed",
-                                 backend=selection.backend)
+                                 backend=selection.backend, detail=exc.detail)
         if rows:  # an empty answer may be transient; never pin it for the TTL
             self._cache_put(key, rows, primary.name, now)
         return SearchOutcome(rows, provider=primary.name, backend=selection.backend)
@@ -425,6 +495,10 @@ class WebSearchPlugin:
         outcome = await self.search_detailed(query, max_results)
         if outcome.reason == "website_policy_unavailable":
             raise web_providers.PolicyBlock("website_policy_unavailable")
+        if outcome.detail:              # H041: no tool answer carries it here, so the reply says it
+            from ..turn_notices import record_turn_notice
+
+            record_turn_notice("web_search_detail", f"The web search was not done: {outcome.detail}")
         rows = outcome.rows
         return [r for r in rows if not web_providers.blocked_host(r.get("url", ""))]
 
@@ -516,6 +590,7 @@ class WebSearchPlugin:
                 body_cut = False
                 charset: Optional[str] = None
                 media = ""
+                changed: Optional[str] = None
                 pdf = None
                 try:
                     async with client.stream(
@@ -547,6 +622,7 @@ class WebSearchPlugin:
                             return PageRead(None, media="html", refusal=PARSER_MISSING,
                                             missing="beautifulsoup4")
                         charset = resp.charset_encoding
+                        changed = web_dates.claimed_date(resp.headers.get("last-modified"))
                         body, body_cut = await self._read_bounded_cut(resp)
                 except PluginEgressError as exc:
                     # A name that did not resolve is told to the caller exactly as a private
@@ -567,17 +643,18 @@ class WebSearchPlugin:
                     return PageRead(None, refusal=FETCH_FAILED)
 
                 if pdf is not None:
-                    return await self._read_pdf(pdf, body, body_cut, cap, deadline)
+                    return replace(await self._read_pdf(pdf, body, body_cut, cap, deadline), last_modified=changed)
                 try:
                     # Every text type goes through the same tag-stripping parse it always
                     # did (a text/plain answer can still carry markup), off the loop.
-                    text = await asyncio.to_thread(self._html_text, body, charset)
+                    text, published, modified = await asyncio.to_thread(self._html_page, body, charset)
                 except Exception as e:
                     logger.warning("Page parse failed (type=%s)", type(e).__name__)
                     return PageRead(None, refusal=REFUSED)
                 kind = "text" if media == "text/plain" else "html"
                 return PageRead(text[:cap], media=kind, body_cut=body_cut,
-                                text_cut=len(text) > cap)
+                                text_cut=len(text) > cap, published=published, modified=modified,
+                                last_modified=changed)
 
             logger.warning("Blocked page fetch (SSRF): too many redirects")
             return PageRead(None, refusal=REFUSED)
@@ -647,13 +724,19 @@ class WebSearchPlugin:
         return True
 
     @staticmethod
-    def _html_text(body: bytes, charset: Optional[str]) -> str:
+    def _html_page(body: bytes, charset: Optional[str]) -> tuple[str, Optional[str], Optional[str]]:
+        """(clean text, published, modified). The dates are read before the tags that hold them go."""
         from bs4 import BeautifulSoup
 
         soup = BeautifulSoup(body or b"", "html.parser", from_encoding=charset)
+        try:
+            published, modified = web_dates.page_dates(soup)
+        except Exception as exc:  # odd markup around a date never costs the reader the text
+            logger.warning("page dates not read (type=%s)", type(exc).__name__)
+            published = modified = None
         for tag in soup(["script", "style", "nav", "footer", "header"]):
             tag.decompose()
-        return soup.get_text(separator="\n", strip=True)
+        return soup.get_text(separator="\n", strip=True), published, modified
 
     async def fetch_page(
         self,

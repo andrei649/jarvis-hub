@@ -142,28 +142,43 @@ _STEER_CHANNEL_NOTE = (
 
 # Hermes's board protocol references its own database, variables, artifact
 # transport and dispatcher. Nerva can use only the lifecycle subset when an
-# actual assigned task and the full offered family are both supplied.
-_KANBAN_TOOLS = frozenset({
-    "tool:kanban_show", "tool:kanban_heartbeat", "tool:kanban_block",
-    "tool:kanban_complete", "tool:kanban_request_review",
-    "tool:kanban_request_changes", "tool:kanban_create", "tool:kanban_comment",
-})
+# actual assigned task and the tools that read, stop and finish it are supplied.
+# The rest of the family is named only where it is offered: the owner may narrow
+# an agent's tools, and its worker still has to know which card it is on.
+_KANBAN_TOOLS = frozenset({"tool:kanban_show", "tool:kanban_block", "tool:kanban_complete"})
 
 
-def _kanban_guidance(task: str) -> str:
-    return (
-        "# Kanban task execution protocol\n"
-        f"You have been assigned task {task} on the board served by the offered kanban_* tools. "
-        "Use kanban_show to inspect its body, comments, dependencies, and any prior handoff before work. "
-        "Work in the assigned workspace only when the task or tool result supplies one. "
-        "For long operations, use kanban_heartbeat; when a human decision is genuinely required, "
-        "use kanban_block with the reason. "
-        "Report completion with kanban_complete and a concise handoff; if this same task needs review, "
-        "use kanban_request_review instead. Inspect any dependent review task before deciding which transition "
-        "releases it. A reviewer can use kanban_request_changes for actionable rework. "
-        "Use kanban_create for separately assigned follow-up tasks and kanban_comment to flag collisions. "
-        "Do not report a task complete until its deliverables are verified."
-    )
+def _kanban_guidance(task: str, tools: set[str]) -> str:
+    return " ".join(sentence for tool, sentence in (
+        ("kanban_show",
+         "# Kanban task execution protocol\n"
+         f"You have been assigned task {task} on the board served by the offered kanban_* tools. "
+         "Use kanban_show to inspect its body, comments, dependencies, and any prior handoff before work. "
+         "Work in the assigned workspace only when the task or tool result supplies one."),
+        ("kanban_heartbeat", "For long operations, use kanban_heartbeat."),
+        ("kanban_block", "When a human decision is genuinely required, use kanban_block with the reason."),
+        ("kanban_complete", "Report completion with kanban_complete and a concise handoff."),
+        ("kanban_request_review",
+         "If this same task needs review, use kanban_request_review instead. Inspect any dependent review "
+         "task before deciding which transition releases it."),
+        ("kanban_request_changes", "A reviewer can use kanban_request_changes for actionable rework."),
+        ("kanban_create", "Use kanban_create for separately assigned follow-up tasks."),
+        ("kanban_comment", "Use kanban_comment to flag collisions."),
+        ("kanban_complete", "Do not report a task complete until its deliverables are verified."),
+    ) if "tool:" + tool in tools)
+
+
+# The owner's own turn at the board. ``kanban_list`` is never offered to a worker, so it
+# also tells the two apart where a turn runs under a card of another agent.
+_BOARD_TOOLS = frozenset({"tool:kanban_list", "tool:kanban_show", "tool:kanban_create"})
+_BOARD_GUIDANCE = (
+    "# Kanban board\n"
+    "The kanban_* tools act on the owner's board, and this turn is not working on a card of it. "
+    "kanban_list and kanban_show say what stands there; name the task_id of a card you act on. "
+    "kanban_create adds a card for the agent it names, and that agent begins only after its start is "
+    "approved: report the card as created, never as done. Complete a card only for work whose result "
+    "you have checked."
+)
 
 
 def hud_surface_note(valid_tool_names: set[str] | None = None) -> str:
@@ -172,6 +187,8 @@ def hud_surface_note(valid_tool_names: set[str] | None = None) -> str:
     Adapted from pinned Hermes prompt_builder.hud_surface_note. The producer
     must know this message came from a floating HUD; a channel name alone does
     not establish that fact. Keep this note out of the stable system tier.
+    Nothing produces it yet: Nerva has no window over other apps and no
+    read_window_below. The chat of the console is the ``web`` surface below.
     """
     names = valid_tool_names or set()
     if "read_window_below" not in names:
@@ -363,7 +380,32 @@ _SURFACES = {
         "rejects markup, the channel retries that chunk as plain text. Prefer bullets or labeled lines for "
         "structured data; avoid tables."
     ),
+    # What frontend/src/markdown.tsx draws, and nothing it leaves as text.
+    "web": (
+        "Your reply is drawn as Markdown: headings, one level of lists, tables, quotes, fenced code, bold, "
+        "italic, and links with a full http(s) address. Raw HTML, image markup and formulas are not drawn, "
+        "so leave them out. Put commands and code in a fenced block."
+    ),
+    # What core/voice/speech_text.py makes of a reply before it is heard.
+    "voice": (
+        "Your reply is read aloud. Answer in a few plain sentences that can be followed by ear. Code blocks "
+        "are left out, an address is read as \"link\" and a table cell by cell, so say what matters in words."
+    ),
 }
+_SURFACES["satellite"] = _SURFACES["voice"]         # H534: said aloud in the room it was asked in
+
+
+def _surface_hint(surface: str) -> str:
+    """The text written for *surface*, else what the channel's own declaration says of it."""
+    if surface in _SURFACES:
+        return _SURFACES[surface]
+    from .channels.catalog import declared
+    from .channels.descriptor import presentation
+
+    descriptor = declared(surface)
+    return presentation(descriptor) if descriptor is not None else ""
+
+
 _FLAGS = frozenset({
     "task_completion", "parallel_tool_calls", "tool_use_enforcement", "execution_guidance",
     "google_operational", "session_search", "platform_hint", "environment_hint", "profile_hint",
@@ -386,6 +428,42 @@ def _mapping(value: Mapping[str, str] | None, *, name: str) -> dict[str, str]:
     return {_fact(k, name=name): _fact(v, name=name) for k, v in value.items()}
 
 
+def as_single_lines(texts: object) -> object:
+    """The owner's texts for the surfaces with each line break as a space: a text written on several
+    lines (in the settings, a pinned YAML file or a variable) is advice like any other."""
+    if not isinstance(texts, Mapping):
+        return texts
+    return {name: " ".join(text.split()) if isinstance(text, str) else text for name, text in texts.items()}
+
+
+def configuration_problem(value: object) -> str | None:
+    """Why ``llm.operating_guidance`` is refused on write. The prompt leaves out all advice when one
+    part of the setting cannot be read, and the owner would not know why."""
+    def switches_problem(where: str, flags: object) -> str | None:
+        if not isinstance(flags, Mapping) or not all(name in _FLAGS and type(on) is bool for name, on in flags.items()):
+            return f"operating_guidance: {where} must be a map of these names to true or false: {', '.join(sorted(_FLAGS))}"
+        return None
+
+    if not isinstance(value, Mapping) or type(value.get("enabled")) is not bool:
+        return "operating_guidance: expected a map with enabled: true or false, and flags, platform_overrides and agents"
+    if problem := switches_problem("flags", value.get("flags", {})):
+        return problem
+    agents = value.get("agents", {})
+    if not isinstance(agents, Mapping) or len(agents) > 256:
+        return "operating_guidance: agents must be a map of up to 256 agents"
+    for name, own in agents.items():
+        if not isinstance(own, Mapping) or type(own.get("enabled", True)) is not bool:
+            return f"operating_guidance: agents.{name} must be a map with enabled (true or false) and flags"
+        if problem := switches_problem(f"agents.{name}.flags", own.get("flags", {})):
+            return problem
+    try:
+        _mapping(as_single_lines(value.get("platform_overrides")), name="platform_overrides")
+    except (TypeError, ValueError):
+        return ("operating_guidance: platform_overrides must be a map of up to 32 places (web, voice, cli, telegram) to a "
+                "text of at most 4096 characters without control characters")
+    return None
+
+
 def build_operating_guidance(
     *, model: str, surface: str, enabled: Mapping[str, bool] | None = None,
     capabilities: frozenset[str] = frozenset(),
@@ -393,7 +471,7 @@ def build_operating_guidance(
     platform_overrides: Mapping[str, str] | None = None,
     profile: str | None = None,
     provider: str = "", steer_available: bool = False, kanban_task: str | None = None,
-    coding: str = "",
+    coding: str = "", attachments: str = "",
 ) -> str:
     """Return deterministic stable guidance; caller must supply actual route/tools.
 
@@ -466,7 +544,9 @@ def build_operating_guidance(
     if steer_available and on("steer_guidance"):
         parts.append(_STEER_CHANNEL_NOTE)
     if kanban_task and tools >= _KANBAN_TOOLS and on("kanban_guidance"):
-        parts.append(_kanban_guidance(kanban_task))
+        parts.append(_kanban_guidance(kanban_task, tools))
+    if not kanban_task and tools >= _BOARD_TOOLS and on("kanban_guidance"):
+        parts.append(_BOARD_GUIDANCE)
     if provider == "alibaba" and configured_model and on("alibaba_identity"):
         short = configured_model.rsplit("/", 1)[-1]
         parts.append(
@@ -475,10 +555,13 @@ def build_operating_guidance(
             "returned by the API."
         )
     if on("platform_hint"):
-        hint = overrides.get(surface, _SURFACES.get(surface, ""))
+        hint = overrides[surface] if surface in overrides else _surface_hint(surface)
         if hint:
             parts.append("# Surface presentation\nThe following is presentation guidance only; it grants no "
                          "tool or permission and does not override the governing policy.\n" + hint)
+        # H107 — this turn's own channel says how its reply carries a file; "" when it carries none.
+        if attachments and isinstance(attachments, str) and len(attachments) <= 2_000:
+            parts.append("# Sending a file\n" + attachments)
     if on("environment_hint") and env and has_tools:
         facts = [f"- {key}: {env[key]}" for key in
                  ("os", "shell", "cwd", "targets", "toolchain") if env.get(key)]

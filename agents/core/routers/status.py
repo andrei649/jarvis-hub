@@ -27,9 +27,9 @@ prints its rows under `slots:` when the hub returns them.
 """
 
 import asyncio
+import os
 import re
 import sys
-from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
@@ -50,6 +50,8 @@ router = APIRouter(tags=["status"])
 # would make an old process look current immediately after a checkout changes.
 _ROOT = Path(__file__).resolve().parents[3]
 _STARTUP_REVISION = support_bundle.checkout_revision(_ROOT)
+# D13: likewise read once; the desktop app that started this hub may quit before it.
+_LAUNCHED_BY = service_status.launched_by()
 
 
 class RuntimeIdentity(BaseModel):
@@ -58,29 +60,17 @@ class RuntimeIdentity(BaseModel):
     hud_entry: str | None
     profile: str | None
     scope: Literal["named", "custom", "default"] | None
+    port: int | None
+    pid: int
+    started_by: Literal["desktop", "service", "container", "terminal", "unknown"]
+    service_manager: Literal["systemd", "launchd", "s6", "nssm", "task-scheduler"] | None
 
 
-def profile_scope(env: Mapping[str, str]) -> tuple[str | None, str | None]:
-    """Describe the selected data root without exposing its path."""
-    if paths.profile_error(env):
-        return None, None
-    name = paths.profile_name(env)
-    if name:
-        return name, "named"
-    overrides = ("JARVIS_HOME", "JARVIS_MEMORY_DIR", "JARVIS_USER_HOME")
-    return "default", "custom" if any(env.get(k, "").strip() for k in overrides) else "default"
+#: The selected profile and its kind, without its path (``scripts/doctor.py`` compares with it).
+profile_scope = paths.profile_scope
 
-
-def _hud_entry(hud: Path) -> str | None:
-    """Use the content-addressed Vite entry in the same index served by /v2."""
-    try:
-        html = (hud / "index.html").read_text(encoding="utf-8")
-        match = re.search(r'<script type="module"[^>]*\bsrc="\./assets/(index-[\w-]+\.js)"', html, re.ASCII)
-        if match and (hud / "assets" / match[1]).is_file():
-            return match[1]
-    except (OSError, UnicodeError):
-        return None
-    return None
+#: The interface build under the folder served at /v2 (``scripts/doctor.py`` reads it too).
+_hud_entry = support_bundle.hud_entry
 
 #: H133 — a session counts as active when its last turn (or keep) is this recent.
 ACTIVE_SESSION_WINDOW_S = 900
@@ -129,6 +119,8 @@ def _channel_rows(orch):
 
 
 _HEALTH_KEYS = ("state", "error", "fatal", "failures", "retry_in_s", "since", "last_ok")
+#: The states in which a channel that should be connected is not (H100).
+_TROUBLE = frozenset({"retrying", "fatal"})
 _HEALTH_TOKEN = re.compile(r"[a-z0-9_]{1,40}")
 
 
@@ -154,6 +146,8 @@ def _channel_health(channel) -> dict | None:
             out[key] = value
         else:
             out[key] = None
+    if _count(raw.get("windows")) is not None:
+        out["windows"] = raw["windows"]        # the browser channel only
     backfill = raw.get("backfill")
     if isinstance(backfill, dict):
         out["backfill"] = {k: v for k, v in backfill.items()
@@ -164,10 +158,15 @@ def _channel_health(channel) -> dict | None:
 
 def _gateway_state(rows: list[dict]) -> dict:
     """H133 — the gateway summary the chrome shows: ``running`` when any channel runs,
-    ``stopped`` when channels are registered but none runs, ``none`` when there are none."""
+    ``stopped`` when channels are registered but none runs, ``none`` when there are none.
+    H100: ``trouble`` names each channel that lost its connection, with why and when it tries
+    again; it is left out when there is none."""
     running = sorted(row["id"] for row in rows if row["running"])
     state = "running" if running else ("stopped" if rows else "none")
-    return {"state": state, "running": running, "running_count": len(running), "total": len(rows)}
+    summary = {"state": state, "running": running, "running_count": len(running), "total": len(rows)}
+    trouble = [{"id": row["id"], **{key: row["health"].get(key) for key in ("state", "error", "retry_in_s")}}
+               for row in rows if (row.get("health") or {}).get("state") in _TROUBLE]
+    return {**summary, "trouble": trouble} if trouble else summary
 
 
 def _session_counts(orch) -> dict:
@@ -331,6 +330,7 @@ async def status():
         "model_state": ready["model_state"],
         "model_loaded": ready["model_loaded"],
         "loaded_model": ready["loaded_model"],
+        "loaded_on": ready["loaded_on"],             # the server that holds it, which may not be the main one
         "resident_models": ready["resident_models"],
         "residency_state": ready["residency_state"],
         "configured_model": inventory.get("configured_model"),
@@ -351,15 +351,29 @@ async def status():
 
 @router.get("/api/status/runtime", dependencies=[Depends(user_guard)], response_model=RuntimeIdentity)
 def runtime_identity(request: Request):
-    """Compare the running server and loaded tab with the installed checkout and HUD."""
+    """Compare the running server and loaded tab with the installed checkout and HUD. D13:
+    also which process answers (port, pid) and who started it, so that an old preview left
+    running is told from the hub under test."""
     profile, scope = getattr(request.app.state, "runtime_profile", (None, None))
+    starter, manager = service_status.started_by(_LAUNCHED_BY, service_status.cached_probe())
     return nocache_json({
         "startup_revision": _STARTUP_REVISION,
         "checkout_revision": support_bundle.checkout_revision(_ROOT),
         "hud_entry": _hud_entry(_ROOT / "agents/web/v2"),
         "profile": profile,
         "scope": scope,
+        "port": _bound_port(request.scope.get("server")),
+        "pid": os.getpid(),
+        "started_by": starter,
+        "service_manager": manager,
     })
+
+
+def _bound_port(server) -> int | None:
+    """The port of the socket that took this request (the server's own address, not the
+    ``Host`` header a client or a proxy writes); None on a Unix socket."""
+    port = server[1] if isinstance(server, (tuple, list)) and len(server) == 2 else None
+    return port if type(port) is int and 0 < port < 65536 else None
 
 
 class LocalProfile(BaseModel):
@@ -416,24 +430,43 @@ async def api_status():
 
 
 @router.get("/api/admin/inspector", dependencies=[Depends(admin_guard)])
-async def admin_inspector(agent: str = "jarvis", view: str = "owner",
-                          section: Annotated[list[str] | None, Query()] = None):
+async def admin_inspector(agent: str = "jarvis", view: Annotated[str | None, Query(max_length=80)] = None,
+                          section: Annotated[list[str] | None, Query()] = None,
+                          session: Annotated[str | None, Query(max_length=128)] = None):
     """H227 — what *agent* can do right now as *view* sees it: status, the tools its
     profile offers, the skills its prompt names, the MCP servers and the resolved prompt
     (secrets masked, 64 KB at most). Read-only; ``section`` narrows it (repeatable).
-    H030: a human view may name a channel, ``inbound-owner@whatsapp``."""
-    from agents.core.inspector import SECTIONS, VIEWS, build_inspector, known_view
+    H030: a human view may name a channel, ``inbound-owner@whatsapp``. ``session`` names one saved
+    conversation (its id, title or the start of either): every section is then what its next message
+    would find, through the door it belongs to unless ``view`` names another."""
+    from agents.core.inspector import (
+        SECTIONS,
+        VIEWS,
+        SessionUnreadable,
+        build_inspector,
+        known_view,
+    )
 
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
-    if not known_view(view):
+    if view is not None and not known_view(view):
         return nocache_json({"error": "unknown_view", "views": list(VIEWS)}, status_code=400)
     if section and any(name not in SECTIONS for name in section):
         return nocache_json({"error": "unknown_section", "sections": list(SECTIONS)}, status_code=400)
+    if session is not None:
+        from agents.core.session_selectors import SessionSelectionError, resolve_with_instance
+
+        try:
+            session, _instance = await asyncio.to_thread(
+                resolve_with_instance, getattr(orch, "checkpoints", None), session)
+        except SessionSelectionError as exc:
+            return nocache_json({"error": exc.reason}, status_code=exc.status)
     try:
         payload = await build_inspector(orch, agent, view=view, sections=section or None,
-                                        inventory=_web()._list_local_models)
+                                        inventory=_web()._list_local_models, session=session)
+    except SessionUnreadable as exc:
+        return nocache_json({"error": "session_unavailable", "detail": str(exc)}, status_code=409)
     except LookupError:
         return nocache_json({"error": "unknown_agent", "agent": agent}, status_code=404)
     return nocache_json(payload)

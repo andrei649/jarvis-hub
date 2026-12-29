@@ -385,7 +385,7 @@ def test_process_marks_are_never_archived_or_restored(root):
     (root / "hub.endpoint.json").write_text("temporary", encoding="ascii")
     (root / "runtime.pid").write_text(live, encoding="ascii")
     (root / "hub.lock").write_text(live, encoding="ascii")
-    made = bk.create_backup(source_root=str(root))
+    made = bk.create_backup(source_root=str(root), encrypt=False)
     with tarfile.open(made["archive"], "r:gz") as tar:
         names = tar.getnames()
     assert "runtime.pid" not in names and "hub.lock" not in names

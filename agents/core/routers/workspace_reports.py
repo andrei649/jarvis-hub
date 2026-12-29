@@ -20,6 +20,7 @@ from typing import Annotated
 from fastapi import APIRouter, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 
+from agents.core.web_helpers import MaskedRoute
 from agents.core.workspace import auth, reports
 from agents.core.workspace.auth import WsUser
 from agents.core.workspace.db import Db
@@ -34,7 +35,7 @@ from agents.core.workspace.http import (
 
 logger = logging.getLogger("nerva.workspace.routers.reports")
 
-router = APIRouter(prefix="/api/workspace")
+router = APIRouter(prefix="/api/workspace", route_class=MaskedRoute)      # H495
 
 ReportId = Annotated[int, Path(ge=1, le=MAX_ID)]
 RunId = Annotated[int, Path(ge=1, le=MAX_ID)]

@@ -48,18 +48,19 @@ export function isNervaLook(look: string | null | undefined = rootAttribute('dat
 }
 
 /** The look and scheme `el` is drawn in: its nearest `.n-theme-scope` preview's, else <html>'s. */
-export function themeOf(el?: Element | null): { look: string | null; scheme: string | null } {
+export function themeOf(el?: Element | null): { look: string | null; scheme: string | null; own?: string } {
   try {
     const scope = el && typeof el.closest === 'function' ? el.closest('.n-theme-scope[data-look]') : null;
     if (scope) return { look: scope.getAttribute('data-look'), scheme: scope.getAttribute('data-scheme') };
   } catch { /* a detached or foreign node: fall back to the page */ }
-  return { look: rootAttribute('data-look'), scheme: rootAttribute('data-scheme') };
+  const own = rootAttribute('data-own-theme');
+  return { look: rootAttribute('data-look'), scheme: rootAttribute('data-scheme'), ...(own ? { own } : {}) };
 }
 
-/** The cache key a read from `el` uses: `look|scheme`. */
+/** The cache key a read from `el` uses: `look|scheme`, and the owner's theme laid over the look. */
 export function paletteKey(el?: Element | null): string {
-  const { look, scheme } = themeOf(el);
-  return `${look ?? ''}|${scheme ?? ''}`;
+  const { look, scheme, own } = themeOf(el);
+  return `${look ?? ''}|${scheme ?? ''}${own ? `|${own}` : ''}`;
 }
 
 const roleName = (role: string): string => {
@@ -178,8 +179,8 @@ export function invalidateRoleColours(): void {
 }
 
 /**
- * Calls `onChange` after the cache is dropped whenever <html>'s `data-look`, `data-scheme` or
- * `data-font` changes (the typeface matters to a canvas that draws text in the theme's faces).
+ * Calls `onChange` after the cache is dropped whenever <html>'s `data-look`, `data-scheme`,
+ * `data-own-theme` or `data-font` changes (the typeface matters to a canvas that draws text in the theme's faces).
  * Returns the unsubscribe; a no-op where MutationObserver is missing.
  */
 export function watchLook(onChange: () => void): () => void {
@@ -191,7 +192,7 @@ export function watchLook(onChange: () => void): () => void {
     });
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-look', 'data-scheme', 'data-font'],
+      attributeFilter: ['data-look', 'data-scheme', 'data-own-theme', 'data-font'],
     });
     return () => observer.disconnect();
   } catch {

@@ -27,23 +27,27 @@ pin, because the served model name is the host's fact, not ours.
 from __future__ import annotations
 
 import base64
+import contextlib
 import asyncio
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
+from .. import image_source
 from ..screen_grounding import (
     CONVENTION_ABSOLUTE,
     CONVENTION_ABSOLUTE_RESIZED,
     CONVENTION_RELATIVE_1000,
     CONVENTIONS,
 )
-from . import model_roles
+from . import cloud_ledger, model_roles
 from .base import LLMBackend
 from .egress import llm_async_client
+from .local_keys import authorization as server_key
 from .model_roles import LMSTUDIO_VLM_BASE, _is_loopback_base  # noqa: F401 — re-exported by name
-from .native_response import compatible_empty_success, compatible_vision_answer
+from .native_response import compatible_empty_success, compatible_vision_answer, shows_nothing
+from .provider_routing import at_openrouter
 from .vision_retry import current_vision_retry
 
 logger = logging.getLogger("jarvis.llm.vlm")
@@ -52,14 +56,8 @@ DEFAULT_VLM_BASE = "http://localhost:8000/v1"
 # LM Studio's OpenAI-compatible server default (``LMSTUDIO_VLM_BASE``) and the loopback
 # label ``_is_loopback_base`` live in the H277 role table now and keep their names here;
 # Ollama serves the same contract on 11434/v1 (same constant the companion-eval lane documents).
-_FMT_MIME = {"PNG": "image/png", "JPEG": "image/jpeg", "JPG": "image/jpeg",
-             "GIF": "image/gif", "WEBP": "image/webp"}
 MAX_VISION_RESPONSE_BYTES = 512_000
 VISION_GENERATION_TIMEOUT = 180
-
-
-def _mime(fmt: str) -> str:
-    return _FMT_MIME.get((fmt or "PNG").upper(), "image/png")
 
 
 class VLMNotConfigured(RuntimeError):
@@ -277,41 +275,29 @@ def to_data_uri(image_bytes: bytes, mime: str = "image/png") -> str:
     return f"data:{mime};base64,{b64}"
 
 
-def _downscale(image_bytes: bytes, max_dim: int) -> "tuple[bytes, str]":
-    """Downscale to fit max_dim if Pillow is available; otherwise pass through."""
-    try:
-        import io
-        from PIL import Image
-        img = Image.open(io.BytesIO(image_bytes))
-        fmt = img.format or "PNG"
-        w, h = img.size
-        if max(w, h) <= max_dim:
-            return image_bytes, fmt
-        scale = max_dim / float(max(w, h))
-        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))))
-        out = io.BytesIO()
-        img.save(out, format=fmt)
-        return out.getvalue(), fmt
-    except Exception:
-        return image_bytes, "PNG"   # Pillow missing / not an image → pass through
-
-
 def encode_image_block(source, max_dim: int = 1024) -> Optional[dict]:
-    """Turn bytes / URL / data-URI into an OpenAI image_url content block.
+    """Turn a picture into an OpenAI image_url content block.
 
-    Only in-memory bytes, ``data:`` URIs, and ``http(s)`` URLs are accepted —
-    never a filesystem path, so a request-supplied value can never be used to
-    read host files (path injection). A caller holding a file on disk reads the
-    bytes itself and passes them in.
+    Bytes and ``data:`` URIs are read, checked and brought within *max_dim* first
+    (:mod:`agents.core.image_source`, whose ``ImageRefused`` a bad one raises); a picture
+    that module already prepared is used as it is. An http(s) address is refused here: it
+    would leave the fetching to the model server, past every check of ours, so
+    ``image_source.resolve`` reads it before. A filesystem path is never opened (path
+    injection): a caller holding a file reads the bytes itself.
     """
+    if isinstance(source, image_source.SourceImage):
+        return {"type": "image_url", "image_url": {"url": source.data_uri}}
+    if isinstance(source, str) and source.startswith("data:"):
+        source = image_source.from_data_uri(source)
     if isinstance(source, (bytes, bytearray)):
-        data, fmt = _downscale(bytes(source), max_dim)
-        return {"type": "image_url", "image_url": {"url": to_data_uri(data, _mime(fmt))}}
-    s = str(source)
-    if s.startswith(("data:", "http://", "https://")):
-        return {"type": "image_url", "image_url": {"url": s}}
-    logger.warning("VLM: unsupported image source (expected bytes, a data: URI, or an http(s) URL)")
+        picture = image_source.admit_now(bytes(source), _for_model(max_dim))
+        return {"type": "image_url", "image_url": {"url": picture.data_uri}}
+    logger.warning("VLM: unsupported image source (expected bytes or a data: URI)")
     return None
+
+
+def _for_model(max_dim: int) -> image_source.Limits:
+    return replace(image_source.VISION, fit=max_dim if max_dim > 0 else None)
 
 
 def build_vision_messages(prompt: str, images=None, system: str = "",
@@ -329,9 +315,12 @@ def build_vision_messages(prompt: str, images=None, system: str = "",
     return messages
 
 
-def build_vision_history_messages(prompt: str, images, history, system: str = "",
-                                  max_dim: int = 1024) -> list:
-    """Replay explicitly selected active image turns as ordered native parts."""
+def _is_picture(image) -> bool:
+    return isinstance(image, image_source.SourceImage) or type(image) is bytes and bool(image)
+
+
+def _checked_history(prompt, images, history) -> list:
+    """The selected turns as ``(question, answer, images)``, or ValueError. Nothing is decoded yet."""
     from .vision_history import ActiveImageTurn
 
     if type(history) not in (list, tuple) or not 1 <= len(history) <= 8:
@@ -340,8 +329,8 @@ def build_vision_history_messages(prompt: str, images, history, system: str = ""
         raise ValueError("invalid active image question")
     if type(images) not in (list, tuple) or len(images) > 8:
         raise ValueError("invalid active image selection")
-    messages = [{"role": "system", "content": system}] if system else []
     image_count = len(images)
+    turns = []
     for turn in history:
         if isinstance(turn, ActiveImageTurn):
             question, answer, prior_images = turn.question, turn.answer, turn.images
@@ -352,17 +341,26 @@ def build_vision_history_messages(prompt: str, images, history, system: str = ""
         if (type(question) is not str or not 0 < len(question) <= 4000 or not question.strip()
                 or type(answer) is not str or not 0 < len(answer) <= 16000 or not answer.strip()
                 or type(prior_images) not in (list, tuple) or not 1 <= len(prior_images) <= 8
-                or any(type(image) is not bytes or not image for image in prior_images)):
+                or any(not _is_picture(image) for image in prior_images)):
             raise ValueError("invalid active image history")
         image_count += len(prior_images)
         if image_count > 8:
             raise ValueError("too many active images")
+        turns.append((question, answer, prior_images))
+    if any(not _is_picture(image) for image in images):
+        raise ValueError("invalid active image selection")
+    return turns
+
+
+def build_vision_history_messages(prompt: str, images, history, system: str = "",
+                                  max_dim: int = 1024) -> list:
+    """Replay explicitly selected active image turns as ordered native parts."""
+    messages = [{"role": "system", "content": system}] if system else []
+    for question, answer, prior_images in _checked_history(prompt, images, history):
         parts = [{"type": "text", "text": question}]
         parts.extend(encode_image_block(image, max_dim) for image in prior_images)
         messages.extend(({"role": "user", "content": parts},
                          {"role": "assistant", "content": answer}))
-    if any(type(image) is not bytes or not image for image in images):
-        raise ValueError("invalid active image selection")
     parts = [{"type": "text", "text": prompt}]
     parts.extend(encode_image_block(image, max_dim) for image in images)
     messages.append({"role": "user", "content": parts})
@@ -405,6 +403,10 @@ class VLMBackend(LLMBackend):
         self.base_url = base_url
         self.api_key = api_key
         self.max_image_dim = max_image_dim
+        #: H520: the last answer is about smaller copies, because the server refused the size.
+        self.sent_smaller = False
+        #: Off where the answer is a place on the picture: it is measured on the size first sent.
+        self.may_send_smaller = True
         self._composer_auth = composer_auth
         # Provenance label consumed by proven-local gates (e.g. the H28
         # desktop fallback); a remote base is honestly not local.
@@ -435,10 +437,8 @@ class VLMBackend(LLMBackend):
         return backend
 
     async def aclose(self):
-        try:
+        with contextlib.suppress(Exception):  # best-effort
             await self.client.aclose()
-        except Exception:  # pragma: no cover - best-effort
-            pass
 
     def _headers(self) -> dict:
         h = {"Content-Type": "application/json"}
@@ -455,17 +455,63 @@ class VLMBackend(LLMBackend):
             auth = authorization(self.base_url, self.api_key)
             if auth:
                 h["Authorization"] = auth
+        elif auth := server_key(self.base_url):         # H382: the hub's own model server
+            h["Authorization"] = auth
         return h
 
     async def generate_vision_checked(self, model: str, prompt: str, images=None, system: str = "",
                               max_tokens: int = 1024, temperature: float = 0.2, *,
                               history=None) -> str:
-        messages = (build_vision_history_messages(prompt, images or [], history, system,
+        """H379: every image request is charged to the vision row of the cost ledger."""
+        from .auxiliary_routes import ROUTE_PREFIX, VISION, metered
+
+        route = "local" if self.is_local else ROUTE_PREFIX + (self._provider_id or "vlm")
+        with metered(VISION, model, route, provider="" if self.is_local else self._provider_id or "") as meter:
+            try:
+                said = await self._answer_vision(meter, model, prompt, images, system,
+                                                 max_tokens, temperature, history)
+                return "" if shows_nothing(said) else said      # what every caller takes for no answer
+            except (Exception, asyncio.CancelledError) as exc:
+                if meter.dispatched:        # what was never sent failed at no server
+                    self._note_failed(model, exc)
+                raise
+
+    def _note_failed(self, model, exc) -> None:
+        """H261: the owner sees which server failed to read an image, as for the text tasks."""
+        from .auxiliary_chain import failure_words
+        from .auxiliary_routes import VISION, note_failed, public_origin
+        from .provider_errors import ProviderFailure, classify_failure
+
+        provider = self._provider_id or ("" if self.is_local else "vlm")
+        status, kind = classify_failure(exc)
+        seen = [ProviderFailure(provider, model, status, kind)] if status or kind == "unreachable" else []
+        note_failed(VISION, provider, str(model or ""), public_origin(self.base_url), failure_words(seen, exc))
+
+    def _vision_usage(self, data):
+        """What the server reported for one answer, in the shape of its own protocol."""
+        from . import tool_dialects
+
+        if self._wire_mode in ("responses", "xai_responses"):
+            from .responses_dialect import usage
+            return usage(data.get("usage") if isinstance(data, dict) else None)
+        return {"anthropic_messages": tool_dialects.anthropic_usage,
+                "ollama_chat": tool_dialects.ollama_usage,
+                "gemini_generate_content": tool_dialects.gemini_usage,
+                }.get(self._wire_mode, tool_dialects.compatible_usage)(data)
+
+    async def _answer_vision(self, meter, model, prompt, images, system, max_tokens, temperature,
+                             history) -> str:
+        self.sent_smaller = False
+        limits = _for_model(self.max_image_dim)
+        # Every picture is read and brought to size off the event loop, before anything is sent.
+        if history is not None:
+            history = [(question, answer, await image_source.resolve_all(prior, limits))
+                       for question, answer, prior in _checked_history(prompt, images or [], history)]
+        images = await image_source.resolve_all(images or [], limits)
+        messages = (build_vision_history_messages(prompt, images, history, system,
                                                   self.max_image_dim)
                     if history is not None else
                     build_vision_messages(prompt, images, system, self.max_image_dim))
-        payload = {"model": model, "messages": messages,
-                   "max_tokens": max_tokens, "temperature": temperature, "stream": False}
         native_messages = self._wire_mode == "anthropic_messages"
         native_ollama = self._wire_mode == "ollama_chat"
         native_gemini = self._wire_mode == "gemini_generate_content"
@@ -479,33 +525,56 @@ class VLMBackend(LLMBackend):
                     "/messages" if native_messages else "/api/chat" if native_ollama else "/chat/completions")
         answer, empty = compatible_vision_answer, compatible_empty_success
         if native_messages:
-            from .vision_nous_wire import messages_payload, messages_answer, messages_empty
-            payload = messages_payload(payload)
+            from .vision_nous_wire import messages_answer, messages_empty, messages_payload
             answer, empty = messages_answer, messages_empty
         if native_ollama:
-            from .vision_ollama_wire import chat_payload, chat_answer, chat_empty
-            payload = chat_payload(payload)
+            from .vision_ollama_wire import chat_answer, chat_empty, chat_payload
             answer, empty = chat_answer, chat_empty
         if native_gemini:
             from .vision_gemini_wire import (
                 generate_content_answer, generate_content_empty, generate_content_payload,
             )
-            payload = generate_content_payload(payload)
             answer, empty = generate_content_answer, generate_content_empty
         if native_responses:
             from .vision_responses_wire import responses_answer, responses_empty, responses_payload
-            payload = responses_payload(payload, retention=self._prompt_cache_retention)
             answer, empty = responses_answer, responses_empty
         if native_xai:
             from .vision_xai_wire import xai_answer, xai_empty, xai_payload
-            payload = xai_payload(payload, reasoning_effort=self._reasoning_effort)
             answer, empty = xai_answer, xai_empty
-        if self._provider_id == "openrouter":
-            from .vision_openrouter import current_provider_block
-            payload["provider"] = current_provider_block()
-        if history is not None and len(json.dumps(
-                payload, separators=(",", ":"), ensure_ascii=False).encode()) > 20_000_000:
-            raise ValueError("active image request too large")
+
+        def request_for(messages) -> dict:
+            payload = {"model": model, "messages": messages,
+                       "max_tokens": max_tokens, "temperature": temperature, "stream": False}
+            if native_messages:
+                payload = messages_payload(payload)
+            if native_ollama:
+                payload = chat_payload(payload)
+            if native_gemini:
+                payload = generate_content_payload(payload)
+            if native_responses:
+                payload = responses_payload(payload, retention=self._prompt_cache_retention)
+            if native_xai:
+                payload = xai_payload(payload, reasoning_effort=self._reasoning_effort)
+            if self._provider_id == "openrouter" or (not self._provider_id and at_openrouter(self.base_url)):
+                from .vision_openrouter import current_provider_block
+                payload["provider"] = current_provider_block()
+            if history is not None and len(json.dumps(
+                    payload, separators=(",", ":"), ensure_ascii=False).encode()) > 20_000_000:
+                raise ValueError("active image request too large")
+            return payload
+
+        async def smaller_request(status, body) -> dict | None:
+            """H520: the same question with smaller copies, when the server refused the first
+            request for its size. Any other refusal stands, and so does a second one."""
+            if not self.may_send_smaller or not image_source.is_size_refusal(status, body):
+                return None
+            smaller = await image_source.shrunk_messages(messages)
+            if smaller is None:
+                return None
+            self.sent_smaller = True
+            return request_for(smaller)
+
+        payload = request_for(messages)
         scope = current_vision_retry(self, model)
         image_bearing = any(isinstance(part, dict) and part.get("type") == "image_url"
                             for message in messages if isinstance(message.get("content"), list)
@@ -516,8 +585,11 @@ class VLMBackend(LLMBackend):
                 recovery.begin(payload)
             async with asyncio.timeout(VISION_GENERATION_TIMEOUT):
                 attempts = recovery.max_attempts if recovery is not None else 1
-                for attempt in range(attempts):
+                attempt = 0
+                while True:
+                    attempt += 1
                     attempt_body = recovery.next_attempt() if recovery is not None else payload
+                    meter.dispatched += 1
                     async with self.client.stream(
                             "POST", endpoint, json=attempt_body,
                             headers=self._headers()) as response:
@@ -530,16 +602,36 @@ class VLMBackend(LLMBackend):
                             result.extend(chunk)
                         if recovery is not None:
                             recovery.check()
-                        response.raise_for_status()
+                        smaller = None
+                        if attempt == 1 and (status := getattr(response, "status_code", 200)) >= 400:
+                            smaller = await smaller_request(status, result[:4096].decode("utf-8", "replace"))
+                        if smaller is None:
+                            response.raise_for_status()
+                    if smaller is not None:
+                        payload = smaller
+                        if recovery is not None:
+                            recovery.resize(payload)
+                        attempts = 2
+                        continue
                     if recovery is not None:
                         recovery.check()
                     data = json.loads(result)
-                    if recovery is not None and attempt + 1 < attempts and empty(data):
+                    meter.usages.append(self._vision_usage(data))
+                    cloud_ledger.settle(meter.usages[-1], data)
+                    if recovery is not None and attempt < attempts and empty(data):
                         continue
                     return answer(data)
+        meter.dispatched += 1
         resp = await self.client.post(endpoint, json=payload, headers=self._headers())
+        status = getattr(resp, "status_code", 200)
+        smaller = await smaller_request(status, resp.text[:4096]) if status >= 400 else None
+        if smaller is not None:
+            meter.dispatched += 1
+            resp = await self.client.post(endpoint, json=smaller, headers=self._headers())
         resp.raise_for_status()
         data = resp.json()
+        meter.usages.append(self._vision_usage(data))
+        cloud_ledger.settle(meter.usages[-1], data)
         return answer(data)
 
     async def generate_vision(self, model: str, prompt: str, images=None, system: str = "",

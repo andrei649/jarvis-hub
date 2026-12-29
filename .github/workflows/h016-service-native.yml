@@ -1,0 +1,83 @@
+name: H016 the hub as a service of this computer (macOS, Linux and Windows native)
+
+# `nerva service` writes a systemd user unit, a launchd agent or a task of the Task Scheduler and then starts, stops
+# and explains the hub in it. Only that system can say whether it does. The test installs the service of a throw-away
+# profile, kills its hub five times and has to see the loop stopped, named and ended. A skipped case is not a pass, so
+# this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "agents/cli/hub_cmd.py"
+      - "agents/cli/service_*.py"
+      - "agents/core/hub_process.py"
+      - "agents/core/lifecycle_ledger.py"
+      - "agents/core/service_status.py"
+      - "scripts/service_keeper.py"
+      - "scripts/start_profile.py"
+      - "tests/test_h042_hub_start_status_stop.py"
+      - "tests/test_h016_service_native.py"
+      - ".github/workflows/h016-service-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h016-service-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  service:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: Let the user's own units run without a login (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - name: The hub started and stopped from the terminal, then as a service
+        run: >-
+          python -m pytest tests/test_h016_service_native.py tests/test_h042_hub_start_status_stop.py -v --tb=short -s
+          --junitxml=h016-native-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+          NERVA_SERVICE_NATIVE: "1"
+      - name: What the service manager says when it failed
+        if: failure()
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            systemctl --user status --no-pager 'jarvis-hub*'; journalctl --user -n 120 --no-pager
+          elif [ "$RUNNER_OS" = Windows ]; then
+            schtasks //Query //V //FO LIST | grep -i -A 25 jarvishub
+          else
+            launchctl print "gui/$(id -u)" | grep -i nerva
+          fi || true
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('h016-native-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('H016 native JUnit:', counts)
+          assert counts['tests'] >= 12 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
+          PY

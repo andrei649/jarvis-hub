@@ -153,7 +153,7 @@ async def test_cursor_confers_no_authority_and_guest_cannot_use_a_cached_offer(l
         with speaker(channel, agent=agent):
             assert not (await call(server))["result"]["hits"]
             refused = (await call(server, cursor=cursor))["result"]
-            assert refused["reason"] == "private_history_unavailable" and "hits" not in refused
+            assert refused["reason"] == "search_changed" and "hits" not in refused
             assert not turn_tools.private()
 
 

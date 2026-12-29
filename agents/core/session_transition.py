@@ -4,6 +4,10 @@ from __future__ import annotations
 import contextvars
 import re
 
+#: The chat commands that move a conversation to another session (H064). ``/new`` alone
+#: earns the completion marker of the end event (``finish``).
+COMMANDS = frozenset({"new", "reset", "undo", "retry", "branch", "compress", "open"})
+
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 
 
@@ -60,7 +64,7 @@ def record_new_session(previous: object, created: object, instance: object = Non
     """Called only after a governed direct session change has fully succeeded."""
     sink = _current.get()
     if (sink is not None and not sink.closed and _valid(previous) and _valid(created)
-            and previous != created and command in {"new", "reset", "undo"}):
+            and previous != created and command in COMMANDS):
         sink.session_id = created
         sink.instance_id = (instance if _valid(instance) else sink.created_instance_id
                             if sink.created_session_id == created else None)

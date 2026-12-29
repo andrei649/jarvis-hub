@@ -37,6 +37,40 @@ describe('BackupPanel — data-sovereignty controls are live', () => {
     ).toBe(true));
   });
 
+  it('says which key opens a new backup, so the owner can keep a copy of it', async () => {
+    mockFetch({ backups: [], ok: true, bytes: 1024, key_note: 'Encrypted with the key file /keys/backup.cipher.key. Keep a copy of it.' });
+    render(<BackupPanel />);
+    fireEvent.click(await screen.findByText('back up now'));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('backup created · 1KB · Encrypted with the key file /keys/backup.cipher.key'));
+  });
+
+  it('names the key in the list too, for backups the nightly run made', async () => {
+    mockFetch({ backups: [{ name: 'a.tar.gz.enc', bytes: 2048, encrypted: true }], key_note: 'Encrypted with JARVIS_BACKUP_KEY. Keep a copy of it.' });
+    render(<BackupPanel />);
+    expect(await screen.findByText('Encrypted with JARVIS_BACKUP_KEY. Keep a copy of it.')).toBeTruthy();
+  });
+
+  it('says why no backup was made when no key can be kept', async () => {
+    global.fetch = vi.fn(async (url, init) => init?.method === 'POST'
+      ? { ok: false, status: 500, json: async () => ({ error: 'backup_key_unwritable', detail: 'make JARVIS_KEY_DIR writable or set JARVIS_BACKUP_KEY; no backup was made' }) }
+      : { ok: true, status: 200, json: async () => ({ backups: [] }) });
+    render(<BackupPanel />);
+    fireEvent.click(await screen.findByText('back up now'));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('backup not made · make JARVIS_KEY_DIR writable'));
+  });
+
+  it('offers no download of a plain archive and says how to get an encrypted one', async () => {
+    mockFetch({ backups: [
+      { name: 'plain.tar.gz', bytes: 2048, encrypted: false },
+      { name: 'sealed.tar.gz.enc', bytes: 2048, encrypted: true },
+    ] });
+    render(<BackupPanel />);
+    expect(await screen.findByRole('button', { name: 'download sealed.tar.gz.enc' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'download plain.tar.gz' })).toBeNull();
+    expect(screen.getByText(/No download: this archive is not encrypted/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'verify plain.tar.gz' })).toBeTruthy();
+  });
+
   it('verifies the chosen archive by name and reports its result accessibly', async () => {
     const name = 'jarvis-backup-quick-old.tar.gz.enc';
     const fn = vi.fn(async (url, init) => String(url).includes('/api/admin/backup/verify')

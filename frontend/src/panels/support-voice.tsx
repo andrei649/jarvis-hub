@@ -1,9 +1,9 @@
-/* SUPPORT & VOICE — the diagnostic issue bundle (admin) and the Wyoming satellite probe.
+/* SUPPORT & VOICE — the diagnostic issue bundle (admin) and the room satellites.
 
    Two shipped, user-reachable reads that no client called:
      · GET /api/support/bundle  (admin_guard — agents/core/routers/support.py:21 →
        agents/core/support_bundle.py:build_bundle)
-     · GET /api/voice/wyoming   (no guard — agents/core/routers/wyoming.py:29)
+     · GET /api/voice/wyoming   (no guard — agents/core/routers/wyoming.py), with /api/voice/rooms
 
    Why this is not a fourth re-chart of panels that already exist. Three of the bundle's
    six sections overlap shipped surfaces (capabilities → CapabilityLadderPanel,
@@ -49,24 +49,11 @@
    6. meta.version is added under suppress(Exception) and CAN BE ABSENT → "version not
       reported". Never a made-up version.
 
-   7. WYOMING: `enabled` (the setting) and `listening` (a real loopback connect) were
-      once conflated — the owner saw enabled:true with nothing listening. They are three
-      separate rows here (enabled / listening / reachable) and are never merged. The
-      backend's `note` is the honest headline and is rendered VERBATIM; when listening is
-      true the note is "" and this panel renders NOTHING in its place.
+   7. ROOM SATELLITES (room-satellites.tsx): `enabled` (the setting) and `listening` (an open port)
+      were once conflated. The card says what the hub says of its own port, and never calls a
+      switched-on setting an open one.
 
-   8. NO WYOMING TOGGLE, ON PURPOSE. Verified by grep: nothing in product code constructs
-      WyomingServer (the only construction is the hermetic reality probe in
-      agents/core/observability/house_reality.py), and voice.wyoming_enabled /
-      voice.wyoming_port are read only by this one handler and are not registered settings
-      keys — so no shipped route can turn it on. A toggle would produce enabled:true with
-      nothing listening: exactly the conflation the backend comment exists to kill. The
-      panel states the truth instead.
-
-   9. The probe is 127.0.0.1-only with a 0.2s timeout, so listening:false means "nothing
-      answered on loopback", not "nothing is running anywhere".
-
-  10. The copy control never claims success it did not get: a rejected writeText renders
+   8. The copy control never claims success it did not get: a rejected writeText renders
       the rejection, and a browser without navigator.clipboard is said to be without it.
 
    Both routes are GETs; there is nothing to hand-type, so the degenerate-form test does
@@ -75,6 +62,11 @@ import React, { useState } from 'react';
 import { apiPut } from '../api/client';
 import { useApi, note, asLive, Card, State, Row, Tag, Json } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
+import { showStamp } from '../clock';
+import { HeardRecordingCard } from './heard-recording';
+import { WakeSetup } from './wake-setup';
+import { RoomSatellites } from './room-satellites';
+import { VoiceConsent } from './voice-consent';
 
 /* The single error literal every bundle section degrades to. Returned verbatim so the
    panel renders the backend's own word and never a synonym of its own. */
@@ -105,7 +97,7 @@ export function bundleFileName(d: any): string {
   return stamp ? `nerva-support-bundle-${stamp}.json` : 'nerva-support-bundle.json';
 }
 
-function SupportBundleCard() {
+export function SupportBundleCard() {
   const [logLines, setLogLines] = useState<number>(0);
   const path = logLines > 0 ? `/api/support/bundle?log_lines=${logLines}` : '/api/support/bundle';
   const { d, e, loading, reload } = useApi(path, true, true);   // admin-tier read
@@ -231,7 +223,7 @@ function SupportBundleCard() {
           <Row>
             <span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>generated</span>
             <span style={RIGHT}>
-              <Tag>{(meta && meta.generated_at) || '—'}</Tag>
+              <Tag>{showStamp(meta && meta.generated_at) || '—'}</Tag>
               <Tag>{typeof d.routes === 'number' ? `${d.routes} routes` : 'routes —'}</Tag>
             </span>
           </Row>
@@ -391,65 +383,6 @@ function SupportBundleCard() {
   );
 }
 
-function WyomingCard() {
-  const { d, e, loading, reload } = useApi('/api/voice/wyoming');   // open read: the route declares no guard
-  const flag = (v: any, onTrue: string, onFalse: string, falseColor: string) => (
-    <Tag c={v === true ? 'var(--green)' : falseColor}>{v === true ? onTrue : onFalse}</Tag>
-  );
-  return (
-    <Card
-      title="WYOMING VOICE SATELLITE"
-      live={asLive(d, d && d.reachable === true)}
-      sub={d ? `port ${num(d.port)} · v${d.version || '—'}` : null}
-      onReload={reload}
-    >
-      <State e={e} loading={loading} n={d ? 1 : 0} />
-      {d && (
-        <>
-          {/* Three separate truths. They are never merged: `enabled` is a setting,
-              `listening` is a measurement, `reachable` is both. Their keys are phrases, one
-              naming a setting id the label voice would uppercase in Classic, so this card's
-              keys (protocol too) take the note voice. */}
-          <Row>
-            <span style={note}>enabled (setting voice.wyoming_enabled)</span>
-            <span style={RIGHT}>{flag(d.enabled, 'true', 'false', 'var(--ink-2)')}</span>
-          </Row>
-          <Row>
-            <span style={note}>listening (measured · loopback connect)</span>
-            <span style={RIGHT}>{flag(d.listening, 'true', 'false', 'var(--amber)')}</span>
-          </Row>
-          <Row>
-            <span style={note}>reachable (enabled AND listening)</span>
-            <span style={RIGHT}>{flag(d.reachable, 'true', 'false', 'var(--red)')}</span>
-          </Row>
-          <Row>
-            <span style={note}>protocol</span>
-            <span style={RIGHT}>
-              <Tag>{d.protocol || '—'}</Tag>
-              <Tag>v{d.version || '—'}</Tag>
-              <Tag>role {d.role || '—'}</Tag>
-              <Tag>port {num(d.port)}</Tag>
-            </span>
-          </Row>
-          {/* The backend's own headline, verbatim. When listening is true it is "" and
-              nothing is rendered here — no invented "all good". */}
-          {typeof d.note === 'string' && d.note
-            ? <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6, lineHeight: 1.5 }}>{d.note}</div>
-            : null}
-        </>
-      )}
-      <div style={FOOT}>
-        GET /api/voice/wyoming · open read (the router is included with no guard). No enable/start control here
-        on purpose: nothing in the product constructs or starts WyomingServer — the only construction is the
-        hermetic reality probe — and <code style={MONO}>voice.wyoming_enabled</code> is not a registered settings key, so no
-        shipped route can turn it on; a toggle would just re-create the enabled-true/nothing-listening
-        conflation. The probe connects to 127.0.0.1:&lt;port&gt; with a 0.2s timeout, so a listener bound to
-        another interface would also read listening:false.
-      </div>
-    </Card>
-  );
-}
-
 function VoicePersonaCard() {
   const { d, e, loading, reload } = useApi('/api/voice/capabilities');
   const [saving, setSaving] = useState(false);
@@ -457,6 +390,7 @@ function VoicePersonaCard() {
   const pv = d && typeof d.persona_voice === 'object' && d.persona_voice ? d.persona_voice : null;
   const last = d && typeof d.last_consent_status === 'object' && d.last_consent_status ? d.last_consent_status : null;
   const granted = pv ? pv.granted === true : null;
+  const kokoro = d && d.providers && typeof d.providers.kokoro_status === 'object' ? d.providers.kokoro_status : null;
 
   async function toggleConsent() {
     if (granted === null) return;
@@ -476,25 +410,25 @@ function VoicePersonaCard() {
     <Card
       title="VOICE PERSONA & CONSENT"
       live={asLive(d, granted === true)}
-      sub={pv ? (granted ? 'cloned voice allowed' : 'cloned voice blocked') : null}
+      sub={pv ? (granted ? 'each voice needs its own consent' : 'stock voices only') : null}
       onReload={reload}
     >
       <State e={e} loading={loading} n={d ? 1 : 0} />
       {d && (
         <>
           <Row>
-            <span style={note}>persona / cloned voice consent ({pv?.setting || 'voice.persona_voice_consent'})</span>
+            <span style={note}>all cloned, persona and unclassified voices ({pv?.setting || 'voice.persona_voice_consent'})</span>
             <span style={RIGHT}>
               {pv === null ? (
                 <Tag c="var(--ink-2)">not reported</Tag>
               ) : granted ? (
-                <Tag c="var(--green)">granted</Tag>
+                <Tag c="var(--green)">on · each needs its own consent</Tag>
               ) : (
-                <Tag c="var(--amber)">withheld · fail-closed</Tag>
+                <Tag c="var(--amber)">off · fail-closed</Tag>
               )}
               {pv !== null && (
                 <button className="tool-btn" disabled={saving} onClick={toggleConsent}>
-                  {saving ? 'saving…' : (granted ? 'Revoke persona consent' : 'Grant persona consent')}
+                  {saving ? 'saving…' : (granted ? 'Stop all cloned and persona voices' : 'Allow cloned and persona voices')}
                 </button>
               )}
             </span>
@@ -513,6 +447,14 @@ function VoicePersonaCard() {
               </Tag>
             </span>
           </Row>
+          {typeof d.stt_error === 'string' && d.stt_error && (
+            <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>{d.stt_error}</div>
+          )}
+          {kokoro && kokoro.available === false && kokoro.reason !== 'not_installed' && (
+            <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>
+              Kokoro is not usable: {String(kokoro.message || kokoro.reason)}
+            </div>
+          )}
           <Row>
             <span style={note}>last synthesis consent check</span>
             <span style={RIGHT}>
@@ -529,13 +471,18 @@ function VoicePersonaCard() {
               )}
             </span>
           </Row>
+          {last && last.allowed === false && typeof last.message === 'string' && last.message && (
+            <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>{last.message}</div>
+          )}
           {saveErr && <div role="alert" style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginTop: 6 }}>{saveErr}</div>}
         </>
       )}
+      <VoiceConsent />
       <div style={FOOT}>
-        GET /api/voice/capabilities · cloned/persona TTS providers (XTTS, ElevenLabs, Fish) are blocked fail-closed
-        unless <code style={MONO}>voice.persona_voice_consent</code> is explicitly granted by the owner via admin-guarded
-        PUT /api/admin/settings/voice.
+        GET /api/voice/capabilities · a voice that can sound like a person (XTTS, ElevenLabs, Fish, a Piper or Kokoro
+        voice nobody published, a command nobody classified) is spoken only while
+        {' '}<code style={MONO}>voice.persona_voice_consent</code> is on and its own consent below is in force. Otherwise a
+        stock voice speaks.
       </div>
     </Card>
   );
@@ -545,8 +492,10 @@ export function SupportVoicePanel() {
   return (
     <>
       <VoicePersonaCard />
+      <WakeSetup />
+      <HeardRecordingCard />
       <SupportBundleCard />
-      <WyomingCard />
+      <RoomSatellites />
     </>
   );
 }

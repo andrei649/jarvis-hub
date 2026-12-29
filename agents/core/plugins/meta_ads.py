@@ -18,7 +18,9 @@ from typing import Any
 
 import httpx
 
+from ..env_config import env_str
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 
 logger = logging.getLogger("jarvis.plugins.meta_ads")
 
@@ -34,8 +36,11 @@ class MetaAdsPlugin:
     """Read-only client for Meta Marketing API ad-account insights."""
 
     # The empty token default means "unconfigured", not a hardcoded credential.
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    access_token = Configured(env="META_ADS_ACCESS_TOKEN")
+
     def __init__(self, access_token: str = "", account_id: str = "", client=None):  # nosec B107
-        self.access_token = access_token or os.getenv("META_ADS_ACCESS_TOKEN", "")
+        self.access_token = access_token or env_str("META_ADS_ACCESS_TOKEN")
         account_id = account_id or os.getenv("META_ADS_ACCOUNT_ID", "")
         # The Graph API addresses ad accounts as act_<numeric id>; accept both forms.
         if account_id and not account_id.startswith("act_"):

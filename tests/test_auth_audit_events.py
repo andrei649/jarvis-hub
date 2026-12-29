@@ -328,7 +328,7 @@ async def test_guard_queue_drops_at_fixed_cap_without_changing_auth(context, mon
     monkeypatch.setattr(auth_audit, "_active_sink", lambda: slow)
     try:
         for _ in range(65):
-            auth_audit.submit_auth_event("auth_failure", tier="admin", reason="missing")
+            auth_audit.submit_auth_event("auth_failure", tier="admin", reason="invalid")
         assert started.wait(timeout=2)
         assert auth_audit._queue.unfinished_tasks == 64
         token = store.issue("admin")
@@ -340,7 +340,11 @@ async def test_guard_queue_drops_at_fixed_cap_without_changing_auth(context, mon
     finally:
         release.set()
         auth_audit.flush_pending()
-    assert len(calls) == 64
+    # The admission that found no slot is gone; both refusals that did, the 65th wrong secret and
+    # the missing one, were counted, and the worker wrote them.
+    written = [event.action_taken for event in calls]
+    assert written.count("admin:invalid") == 65
+    assert [row for row in written if row != "admin:invalid"] == ["admin:missing"]
 
 
 def test_queued_event_keeps_its_original_live_sink(tmp_path, monkeypatch):

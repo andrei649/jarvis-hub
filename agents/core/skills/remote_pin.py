@@ -10,7 +10,9 @@ _REPO_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z")
 _SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _PATH_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
-_ENTRY_NAMES = {"SKILL.md", "manifest.json", "manifest.yaml", "manifest.yml"}
+#: What a pin may name as a skill's entry file, the preferred one first.
+ENTRY_NAMES = ("SKILL.md", "manifest.json", "manifest.yaml", "manifest.yml")
+MAX_REFERENCES = 64
 _REFUSALS = {
     "missing_pin", "invalid_pin", "authorization_unavailable", "install_denied",
     "egress_denied", "fetch_failed", "digest_mismatch", "source_identity_mismatch",
@@ -50,10 +52,10 @@ class RemoteSkillPin:
                 or not all(_REPO_PART.fullmatch(part) for part in self.repo.split("/"))
                 or type(self.commit) is not str or not _SHA40.fullmatch(self.commit)
                 or not _safe_path(self.entry_path)
-                or self.entry_path.rsplit("/", 1)[-1] not in _ENTRY_NAMES
+                or self.entry_path.rsplit("/", 1)[-1] not in ENTRY_NAMES
                 or type(self.content_sha256) is not str
                 or not _SHA256.fullmatch(self.content_sha256)
-                or type(self.references) is not tuple or len(self.references) > 64):
+                or type(self.references) is not tuple or len(self.references) > MAX_REFERENCES):
             raise RemoteImportRefused("invalid_pin")
         prefix = self.entry_path.rsplit("/", 1)[0] + "/references/"
         seen: set[str] = set()
@@ -67,6 +69,13 @@ class RemoteSkillPin:
                 raise RemoteImportRefused("invalid_pin")
             seen.add(reference[0])
 
+    def url_of(self, path: str) -> str:
+        return f"https://raw.githubusercontent.com/{self.repo}/{self.commit}/{path}"
+
+    def identity(self) -> dict[str, str]:
+        """What the install action and the skill's lock say about where it came from."""
+        return {"source_repository": self.repo, "source_commit": self.commit}
+
     @classmethod
     def from_dict(cls, value: object) -> RemoteSkillPin:
         if type(value) is not dict or not {
@@ -76,7 +85,7 @@ class RemoteSkillPin:
         }:
             raise RemoteImportRefused("invalid_pin")
         raw_refs = value.get("references", [])
-        if type(raw_refs) is not list or len(raw_refs) > 64:
+        if type(raw_refs) is not list or len(raw_refs) > MAX_REFERENCES:
             raise RemoteImportRefused("invalid_pin")
         refs = []
         for row in raw_refs:

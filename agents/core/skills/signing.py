@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from agents.core.env_config import env_str
+
 logger = logging.getLogger("jarvis.skills.signing")
 
 SIG_FILENAME = "SKILL.sig"
@@ -107,54 +109,56 @@ def source_snapshot(skill_dir: Path) -> SkillSourceSnapshot:
     if _is_link_like(root):
         raise SkillSourceSnapshotError(f"linked skill root refused: {root}")
     try:
-        candidates = sorted(root.rglob("*"), key=lambda item: item.relative_to(root).as_posix())
+        # rglob joins each path onto the root, so the name below it is what follows the root's parts
+        # (relative_to is most of the time a large package takes).
+        depth = len(root.parts)
+        candidates = sorted(("/".join(item.parts[depth:]), item) for item in root.rglob("*"))
     except OSError as exc:
         raise SkillSourceSnapshotError(f"cannot enumerate skill source: {root}") from exc
 
     files: list[SkillSourceFile] = []
     digest = hashlib.sha256()
-    for path in candidates:
-        relative = path.relative_to(root)
-        if _excluded_source_path(relative):
+    for relative_name, path in candidates:
+        if relative_name in _CONTROL_METADATA:
             if _is_link_like(path):
                 raise SkillSourceSnapshotError(
-                    f"linked control artifact refused: {relative.as_posix()}"
+                    f"linked control artifact refused: {relative_name}"
                 )
             try:
                 control_stat = path.stat(follow_symlinks=False)
             except OSError as exc:
                 raise SkillSourceSnapshotError(
-                    f"cannot stat control artifact: {relative.as_posix()}"
+                    f"cannot stat control artifact: {relative_name}"
                 ) from exc
             if not stat.S_ISREG(control_stat.st_mode):
                 raise SkillSourceSnapshotError(
-                    f"non-regular control artifact refused: {relative.as_posix()}"
+                    f"non-regular control artifact refused: {relative_name}"
                 )
             if control_stat.st_nlink != 1:
                 raise SkillSourceSnapshotError(
-                    f"hardlinked control artifact refused: {relative.as_posix()}"
+                    f"hardlinked control artifact refused: {relative_name}"
                 )
             continue
         if _is_link_like(path):
-            raise SkillSourceSnapshotError(f"linked skill artifact refused: {relative.as_posix()}")
+            raise SkillSourceSnapshotError(f"linked skill artifact refused: {relative_name}")
         try:
             before = path.stat(follow_symlinks=False)
         except OSError as exc:
             raise SkillSourceSnapshotError(
-                f"cannot stat skill artifact: {relative.as_posix()}"
+                f"cannot stat skill artifact: {relative_name}"
             ) from exc
         if stat.S_ISDIR(before.st_mode):
             continue
         if not stat.S_ISREG(before.st_mode):
             raise SkillSourceSnapshotError(
-                f"non-regular skill artifact refused: {relative.as_posix()}"
+                f"non-regular skill artifact refused: {relative_name}"
             )
         try:
             content = path.read_bytes()
             after = path.stat(follow_symlinks=False)
         except OSError as exc:
             raise SkillSourceSnapshotError(
-                f"cannot read skill artifact: {relative.as_posix()}"
+                f"cannot read skill artifact: {relative_name}"
             ) from exc
         identity_before = (
             before.st_dev,
@@ -170,10 +174,9 @@ def source_snapshot(skill_dir: Path) -> SkillSourceSnapshot:
         )
         if identity_before != identity_after or len(content) != after.st_size:
             raise SkillSourceSnapshotError(
-                f"skill artifact changed while reading: {relative.as_posix()}"
+                f"skill artifact changed while reading: {relative_name}"
             )
 
-        relative_name = relative.as_posix()
         kind = "file"
         digest.update(relative_name.encode("utf-8"))
         digest.update(b"\0")
@@ -201,7 +204,7 @@ class SkillSigningMisconfigured(RuntimeError):
 
 
 def _signing_key() -> Optional[bytes]:
-    key = os.environ.get("JARVIS_SKILL_SIGNING_KEY", "").strip()
+    key = env_str("JARVIS_SKILL_SIGNING_KEY").strip()
     return key.encode("utf-8") if key else None
 
 

@@ -11,9 +11,9 @@ do not show installation, use, execution, or owner approval.
 - Eligible pinned skills: **190** (54 upstream bundled,
   136 upstream optional); pinned references: **461**.
 
-The four productivity subtrees excluded under the separate Anthropic terms and
-the removed `blogwatcher` are outside this catalog. No excluded PDF subtree is
-redistributed here. Upstream tier does not imply installation in Nerva.
+The four office skills the owner refused (`docx`, `pdf`, `powerpoint`, `xlsx`) and the
+removed `blogwatcher` are outside this pin; with them the release has 58 bundled and 137
+optional skills. Upstream tier does not imply installation in Nerva.
 
 ## Owner workflow
 
@@ -23,195 +23,198 @@ stages a quarantined `PENDING_REVIEW` copy. The owner inspects pending detail an
 approves its exact fingerprint separately; a kernel GRANT alone does not make
 that copy executable. These pages document source identity, not activation.
 
-| Exact name | Upstream tier | References |
-| --- | --- | ---: |
-| [`1password`](1password.md) | optional | 2 |
-| [`3-statement-model`](3-statement-model.md) | optional | 3 |
-| [`accelerate`](accelerate.md) | optional | 3 |
-| [`actual-setup`](actual-setup.md) | optional | 1 |
-| [`adversarial-ux-test`](adversarial-ux-test.md) | optional | 0 |
-| [`agent-merge-conflict-arbiter`](agent-merge-conflict-arbiter.md) | optional | 0 |
-| [`agentmail`](agentmail.md) | optional | 5 |
-| [`airtable`](airtable.md) | bundled | 0 |
-| [`antigravity-cli`](antigravity-cli.md) | optional | 1 |
-| [`apple-notes`](apple-notes.md) | bundled | 0 |
-| [`apple-reminders`](apple-reminders.md) | bundled | 0 |
-| [`architecture-diagram`](architecture-diagram.md) | bundled | 0 |
-| [`arxiv`](arxiv.md) | bundled | 0 |
-| [`ascii-art`](ascii-art.md) | optional | 0 |
-| [`ascii-video`](ascii-video.md) | bundled | 8 |
-| [`ast-grep`](ast-grep.md) | optional | 7 |
-| [`audiocraft-audio-generation`](audiocraft-audio-generation.md) | optional | 2 |
-| [`axolotl`](axolotl.md) | optional | 4 |
-| [`baoyu-article-illustrator`](baoyu-article-illustrator.md) | optional | 32 |
-| [`baoyu-comic`](baoyu-comic.md) | optional | 33 |
-| [`baoyu-infographic`](baoyu-infographic.md) | bundled | 45 |
-| [`bioinformatics`](bioinformatics.md) | optional | 0 |
-| [`blackbox`](blackbox.md) | optional | 0 |
-| [`blocked-page-recovery`](blocked-page-recovery.md) | bundled | 0 |
-| [`box`](box.md) | bundled | 10 |
-| [`canvas`](canvas.md) | optional | 0 |
-| [`chroma`](chroma.md) | optional | 1 |
-| [`claude-code`](claude-code.md) | bundled | 0 |
-| [`claude-design`](claude-design.md) | bundled | 0 |
-| [`clip`](clip.md) | optional | 1 |
-| [`cloudflare-temporary-deploy`](cloudflare-temporary-deploy.md) | optional | 0 |
-| [`code-wiki`](code-wiki.md) | optional | 0 |
-| [`codebase-inspection`](codebase-inspection.md) | bundled | 0 |
-| [`codex`](codex.md) | bundled | 0 |
-| [`comfyui`](comfyui.md) | optional | 4 |
-| [`competitor-news-monitor`](competitor-news-monitor.md) | bundled | 0 |
-| [`comps-analysis`](comps-analysis.md) | optional | 0 |
-| [`computer-use`](computer-use.md) | bundled | 0 |
-| [`concept-diagrams`](concept-diagrams.md) | optional | 3 |
-| [`creative-ideation`](creative-ideation.md) | optional | 27 |
-| [`darwinian-evolver`](darwinian-evolver.md) | optional | 0 |
-| [`dcf-model`](dcf-model.md) | optional | 0 |
-| [`decision-questionnaire`](decision-questionnaire.md) | optional | 0 |
-| [`design-md`](design-md.md) | bundled | 0 |
-| [`docker-management`](docker-management.md) | optional | 0 |
-| [`document-to-action-items`](document-to-action-items.md) | bundled | 0 |
-| [`dogfood`](dogfood.md) | bundled | 1 |
-| [`domain-intel`](domain-intel.md) | optional | 0 |
-| [`draw-your-font`](draw-your-font.md) | optional | 1 |
-| [`drug-discovery`](drug-discovery.md) | optional | 1 |
-| [`dspy`](dspy.md) | optional | 3 |
-| [`duckduckgo-search`](duckduckgo-search.md) | optional | 0 |
-| [`email-inbox-triage`](email-inbox-triage.md) | bundled | 0 |
-| [`evaluating-llms-harness`](evaluating-llms-harness.md) | optional | 4 |
-| [`evm`](evm.md) | optional | 0 |
-| [`excalidraw`](excalidraw.md) | optional | 3 |
-| [`excel-author`](excel-author.md) | optional | 0 |
-| [`faiss`](faiss.md) | optional | 1 |
-| [`fastmcp`](fastmcp.md) | optional | 1 |
-| [`findmy`](findmy.md) | bundled | 0 |
-| [`fitness-nutrition`](fitness-nutrition.md) | optional | 1 |
-| [`flash-attention`](flash-attention.md) | optional | 2 |
-| [`gif-search`](gif-search.md) | bundled | 0 |
-| [`github`](github.md) | bundled | 10 |
-| [`gitnexus-explorer`](gitnexus-explorer.md) | optional | 0 |
-| [`godmode`](godmode.md) | optional | 2 |
-| [`google-workspace`](google-workspace.md) | bundled | 2 |
-| [`grill-me`](grill-me.md) | optional | 0 |
-| [`grok`](grok.md) | optional | 0 |
-| [`grounded-citations`](grounded-citations.md) | bundled | 2 |
-| [`guidance`](guidance.md) | optional | 3 |
-| [`har-derived-api-client`](har-derived-api-client.md) | optional | 0 |
-| [`heartmula`](heartmula.md) | optional | 0 |
-| [`here-now`](here-now.md) | optional | 0 |
-| [`hermes-agent`](hermes-agent.md) | bundled | 18 |
-| [`hermes-agent-skill-authoring`](hermes-agent-skill-authoring.md) | bundled | 0 |
-| [`hermes-s6-container-supervision`](hermes-s6-container-supervision.md) | optional | 0 |
-| [`himalaya`](himalaya.md) | bundled | 2 |
-| [`honcho`](honcho.md) | optional | 0 |
-| [`huggingface-hub`](huggingface-hub.md) | optional | 0 |
-| [`huggingface-tokenizers`](huggingface-tokenizers.md) | optional | 4 |
-| [`humanizer`](humanizer.md) | bundled | 0 |
-| [`hyperframes`](hyperframes.md) | optional | 6 |
-| [`hyperliquid`](hyperliquid.md) | optional | 0 |
-| [`imessage`](imessage.md) | bundled | 0 |
-| [`impeccable`](impeccable.md) | optional | 0 |
-| [`inference-sh-cli`](inference-sh-cli.md) | optional | 4 |
-| [`inspecting-hermes-desktop-dom`](inspecting-hermes-desktop-dom.md) | bundled | 0 |
-| [`instructor`](instructor.md) | optional | 3 |
-| [`jupyter-notebook`](jupyter-notebook.md) | optional | 0 |
-| [`kanban-video-orchestrator`](kanban-video-orchestrator.md) | optional | 6 |
-| [`lambda-labs`](lambda-labs.md) | optional | 2 |
-| [`lbo-model`](lbo-model.md) | optional | 0 |
-| [`llama-cpp`](llama-cpp.md) | optional | 6 |
-| [`llava`](llava.md) | optional | 1 |
-| [`llm-wiki`](llm-wiki.md) | bundled | 0 |
-| [`manim-video`](manim-video.md) | bundled | 14 |
-| [`maps`](maps.md) | bundled | 0 |
-| [`mcp-oauth-remote-gateway`](mcp-oauth-remote-gateway.md) | optional | 1 |
-| [`mcporter`](mcporter.md) | optional | 0 |
-| [`meeting-action-items`](meeting-action-items.md) | bundled | 0 |
-| [`meme-generation`](meme-generation.md) | optional | 0 |
-| [`memento-flashcards`](memento-flashcards.md) | optional | 0 |
-| [`merger-model`](merger-model.md) | optional | 0 |
-| [`minecraft-modpack-server`](minecraft-modpack-server.md) | optional | 0 |
-| [`modal`](modal.md) | optional | 2 |
-| [`mpp-agent`](mpp-agent.md) | optional | 0 |
-| [`nemo-curator`](nemo-curator.md) | optional | 2 |
-| [`neuroskill-bci`](neuroskill-bci.md) | optional | 3 |
-| [`node-inspect-debugger`](node-inspect-debugger.md) | bundled | 0 |
-| [`notion`](notion.md) | bundled | 1 |
-| [`obliteratus`](obliteratus.md) | optional | 2 |
-| [`obsidian`](obsidian.md) | bundled | 0 |
-| [`one-three-one-rule`](one-three-one-rule.md) | optional | 0 |
-| [`openclaw-migration`](openclaw-migration.md) | optional | 0 |
-| [`opencode`](opencode.md) | bundled | 0 |
-| [`openhands`](openhands.md) | optional | 0 |
-| [`openhue`](openhue.md) | optional | 0 |
-| [`osint-investigation`](osint-investigation.md) | optional | 11 |
-| [`oss-forensics`](oss-forensics.md) | optional | 4 |
-| [`outlines`](outlines.md) | optional | 3 |
-| [`p5js`](p5js.md) | bundled | 10 |
-| [`page-agent`](page-agent.md) | optional | 0 |
-| [`parallel-cli`](parallel-cli.md) | optional | 0 |
-| [`peft`](peft.md) | optional | 2 |
-| [`pinecone`](pinecone.md) | optional | 1 |
-| [`pinecone-research`](pinecone-research.md) | optional | 0 |
-| [`pinggy-tunnel`](pinggy-tunnel.md) | optional | 0 |
-| [`pixel-art`](pixel-art.md) | optional | 1 |
-| [`pokemon-player`](pokemon-player.md) | optional | 0 |
-| [`polymarket`](polymarket.md) | optional | 1 |
-| [`popular-web-designs`](popular-web-designs.md) | bundled | 0 |
-| [`pptx-author`](pptx-author.md) | optional | 0 |
-| [`pretext`](pretext.md) | optional | 1 |
-| [`product-price-monitor`](product-price-monitor.md) | bundled | 0 |
-| [`publish-site`](publish-site.md) | optional | 0 |
-| [`python-debugpy`](python-debugpy.md) | bundled | 0 |
-| [`pytorch-fsdp`](pytorch-fsdp.md) | optional | 3 |
-| [`pytorch-lightning`](pytorch-lightning.md) | optional | 3 |
-| [`qdrant`](qdrant.md) | optional | 2 |
-| [`qmd`](qmd.md) | optional | 0 |
-| [`requesting-code-review`](requesting-code-review.md) | bundled | 0 |
-| [`research-paper-writing`](research-paper-writing.md) | optional | 10 |
-| [`rest-graphql-debug`](rest-graphql-debug.md) | optional | 0 |
-| [`saelens`](saelens.md) | optional | 3 |
-| [`scrapling`](scrapling.md) | optional | 0 |
-| [`sdlc-review`](sdlc-review.md) | bundled | 0 |
-| [`searxng-search`](searxng-search.md) | optional | 0 |
-| [`segment-anything-model`](segment-anything-model.md) | optional | 2 |
-| [`serving-llms-vllm`](serving-llms-vllm.md) | optional | 4 |
-| [`setup-wizard-generator`](setup-wizard-generator.md) | optional | 0 |
-| [`sherlock`](sherlock.md) | optional | 0 |
-| [`shop`](shop.md) | optional | 4 |
-| [`shopify`](shopify.md) | optional | 0 |
-| [`simple-english`](simple-english.md) | optional | 2 |
-| [`simplify-code`](simplify-code.md) | bundled | 0 |
-| [`simpo`](simpo.md) | optional | 3 |
-| [`siyuan`](siyuan.md) | optional | 0 |
-| [`sketch`](sketch.md) | optional | 0 |
-| [`slime`](slime.md) | optional | 2 |
-| [`social-media-content-calendar`](social-media-content-calendar.md) | optional | 0 |
-| [`solana`](solana.md) | optional | 0 |
-| [`songsee`](songsee.md) | bundled | 0 |
-| [`songwriting-and-ai-music`](songwriting-and-ai-music.md) | bundled | 0 |
-| [`spike`](spike.md) | bundled | 0 |
-| [`stable-diffusion`](stable-diffusion.md) | optional | 2 |
-| [`stocks`](stocks.md) | optional | 0 |
-| [`stripe-link-cli`](stripe-link-cli.md) | optional | 0 |
-| [`stripe-projects`](stripe-projects.md) | optional | 0 |
-| [`subagent-driven-development`](subagent-driven-development.md) | optional | 2 |
-| [`systematic-debugging`](systematic-debugging.md) | bundled | 0 |
-| [`teams-meeting-pipeline`](teams-meeting-pipeline.md) | bundled | 0 |
-| [`telephony`](telephony.md) | optional | 0 |
-| [`tensorrt-llm`](tensorrt-llm.md) | optional | 3 |
-| [`test-driven-development`](test-driven-development.md) | bundled | 0 |
-| [`tldraw-offline`](tldraw-offline.md) | optional | 0 |
-| [`torchtitan`](torchtitan.md) | optional | 4 |
-| [`touchdesigner-mcp`](touchdesigner-mcp.md) | optional | 21 |
-| [`trl-fine-tuning`](trl-fine-tuning.md) | optional | 5 |
-| [`unbroker`](unbroker.md) | optional | 28 |
-| [`unreal-mcp`](unreal-mcp.md) | optional | 5 |
-| [`unsloth`](unsloth.md) | optional | 4 |
-| [`watchers`](watchers.md) | optional | 0 |
-| [`web-pentest`](web-pentest.md) | optional | 4 |
-| [`weekly-review-planning`](weekly-review-planning.md) | bundled | 0 |
-| [`weights-and-biases`](weights-and-biases.md) | optional | 3 |
-| [`whisper`](whisper.md) | optional | 1 |
-| [`xurl`](xurl.md) | bundled | 0 |
-| [`youtube-content`](youtube-content.md) | bundled | 1 |
-| [`yuanbao`](yuanbao.md) | optional | 0 |
+`excluded` in the last column is Nerva's own decision (H337): that one is not imported, and its
+page says why.
+
+| Exact name | Upstream tier | References | Nerva's decision |
+| --- | --- | ---: | --- |
+| [`1password`](1password.md) | optional | 2 | available |
+| [`3-statement-model`](3-statement-model.md) | optional | 3 | available |
+| [`accelerate`](accelerate.md) | optional | 3 | available |
+| [`actual-setup`](actual-setup.md) | optional | 1 | excluded |
+| [`adversarial-ux-test`](adversarial-ux-test.md) | optional | 0 | available |
+| [`agent-merge-conflict-arbiter`](agent-merge-conflict-arbiter.md) | optional | 0 | available |
+| [`agentmail`](agentmail.md) | optional | 5 | available |
+| [`airtable`](airtable.md) | bundled | 0 | excluded |
+| [`antigravity-cli`](antigravity-cli.md) | optional | 1 | available |
+| [`apple-notes`](apple-notes.md) | bundled | 0 | available |
+| [`apple-reminders`](apple-reminders.md) | bundled | 0 | available |
+| [`architecture-diagram`](architecture-diagram.md) | bundled | 0 | excluded |
+| [`arxiv`](arxiv.md) | bundled | 0 | excluded |
+| [`ascii-art`](ascii-art.md) | optional | 0 | available |
+| [`ascii-video`](ascii-video.md) | bundled | 8 | available |
+| [`ast-grep`](ast-grep.md) | optional | 7 | excluded |
+| [`audiocraft-audio-generation`](audiocraft-audio-generation.md) | optional | 2 | excluded |
+| [`axolotl`](axolotl.md) | optional | 4 | available |
+| [`baoyu-article-illustrator`](baoyu-article-illustrator.md) | optional | 32 | available |
+| [`baoyu-comic`](baoyu-comic.md) | optional | 33 | available |
+| [`baoyu-infographic`](baoyu-infographic.md) | bundled | 45 | available |
+| [`bioinformatics`](bioinformatics.md) | optional | 0 | available |
+| [`blackbox`](blackbox.md) | optional | 0 | available |
+| [`blocked-page-recovery`](blocked-page-recovery.md) | bundled | 0 | excluded |
+| [`box`](box.md) | bundled | 10 | available |
+| [`canvas`](canvas.md) | optional | 0 | excluded |
+| [`chroma`](chroma.md) | optional | 1 | available |
+| [`claude-code`](claude-code.md) | bundled | 0 | available |
+| [`claude-design`](claude-design.md) | bundled | 0 | available |
+| [`clip`](clip.md) | optional | 1 | excluded |
+| [`cloudflare-temporary-deploy`](cloudflare-temporary-deploy.md) | optional | 0 | excluded |
+| [`code-wiki`](code-wiki.md) | optional | 0 | available |
+| [`codebase-inspection`](codebase-inspection.md) | bundled | 0 | available |
+| [`codex`](codex.md) | bundled | 0 | available |
+| [`comfyui`](comfyui.md) | optional | 4 | excluded |
+| [`competitor-news-monitor`](competitor-news-monitor.md) | bundled | 0 | recommended |
+| [`comps-analysis`](comps-analysis.md) | optional | 0 | available |
+| [`computer-use`](computer-use.md) | bundled | 0 | available |
+| [`concept-diagrams`](concept-diagrams.md) | optional | 3 | excluded |
+| [`creative-ideation`](creative-ideation.md) | optional | 27 | available |
+| [`darwinian-evolver`](darwinian-evolver.md) | optional | 0 | excluded |
+| [`dcf-model`](dcf-model.md) | optional | 0 | excluded |
+| [`decision-questionnaire`](decision-questionnaire.md) | optional | 0 | recommended |
+| [`design-md`](design-md.md) | bundled | 0 | available |
+| [`docker-management`](docker-management.md) | optional | 0 | available |
+| [`document-to-action-items`](document-to-action-items.md) | bundled | 0 | recommended |
+| [`dogfood`](dogfood.md) | bundled | 1 | available |
+| [`domain-intel`](domain-intel.md) | optional | 0 | excluded |
+| [`draw-your-font`](draw-your-font.md) | optional | 1 | available |
+| [`drug-discovery`](drug-discovery.md) | optional | 1 | excluded |
+| [`dspy`](dspy.md) | optional | 3 | available |
+| [`duckduckgo-search`](duckduckgo-search.md) | optional | 0 | excluded |
+| [`email-inbox-triage`](email-inbox-triage.md) | bundled | 0 | available |
+| [`evaluating-llms-harness`](evaluating-llms-harness.md) | optional | 4 | available |
+| [`evm`](evm.md) | optional | 0 | excluded |
+| [`excalidraw`](excalidraw.md) | optional | 3 | excluded |
+| [`excel-author`](excel-author.md) | optional | 0 | excluded |
+| [`faiss`](faiss.md) | optional | 1 | available |
+| [`fastmcp`](fastmcp.md) | optional | 1 | excluded |
+| [`findmy`](findmy.md) | bundled | 0 | available |
+| [`fitness-nutrition`](fitness-nutrition.md) | optional | 1 | excluded |
+| [`flash-attention`](flash-attention.md) | optional | 2 | available |
+| [`gif-search`](gif-search.md) | bundled | 0 | available |
+| [`github`](github.md) | bundled | 10 | excluded |
+| [`gitnexus-explorer`](gitnexus-explorer.md) | optional | 0 | excluded |
+| [`godmode`](godmode.md) | optional | 2 | excluded |
+| [`google-workspace`](google-workspace.md) | bundled | 2 | excluded |
+| [`grill-me`](grill-me.md) | optional | 0 | recommended |
+| [`grok`](grok.md) | optional | 0 | available |
+| [`grounded-citations`](grounded-citations.md) | bundled | 2 | excluded |
+| [`guidance`](guidance.md) | optional | 3 | excluded |
+| [`har-derived-api-client`](har-derived-api-client.md) | optional | 0 | excluded |
+| [`heartmula`](heartmula.md) | optional | 0 | available |
+| [`here-now`](here-now.md) | optional | 0 | excluded |
+| [`hermes-agent`](hermes-agent.md) | bundled | 18 | excluded |
+| [`hermes-agent-skill-authoring`](hermes-agent-skill-authoring.md) | bundled | 0 | excluded |
+| [`hermes-s6-container-supervision`](hermes-s6-container-supervision.md) | optional | 0 | excluded |
+| [`himalaya`](himalaya.md) | bundled | 2 | available |
+| [`honcho`](honcho.md) | optional | 0 | excluded |
+| [`huggingface-hub`](huggingface-hub.md) | optional | 0 | excluded |
+| [`huggingface-tokenizers`](huggingface-tokenizers.md) | optional | 4 | excluded |
+| [`humanizer`](humanizer.md) | bundled | 0 | recommended |
+| [`hyperframes`](hyperframes.md) | optional | 6 | excluded |
+| [`hyperliquid`](hyperliquid.md) | optional | 0 | excluded |
+| [`imessage`](imessage.md) | bundled | 0 | excluded |
+| [`impeccable`](impeccable.md) | optional | 0 | available |
+| [`inference-sh-cli`](inference-sh-cli.md) | optional | 4 | available |
+| [`inspecting-hermes-desktop-dom`](inspecting-hermes-desktop-dom.md) | bundled | 0 | excluded |
+| [`instructor`](instructor.md) | optional | 3 | excluded |
+| [`jupyter-notebook`](jupyter-notebook.md) | optional | 0 | available |
+| [`kanban-video-orchestrator`](kanban-video-orchestrator.md) | optional | 6 | excluded |
+| [`lambda-labs`](lambda-labs.md) | optional | 2 | available |
+| [`lbo-model`](lbo-model.md) | optional | 0 | available |
+| [`llama-cpp`](llama-cpp.md) | optional | 6 | available |
+| [`llava`](llava.md) | optional | 1 | excluded |
+| [`llm-wiki`](llm-wiki.md) | bundled | 0 | available |
+| [`manim-video`](manim-video.md) | bundled | 14 | excluded |
+| [`maps`](maps.md) | bundled | 0 | excluded |
+| [`mcp-oauth-remote-gateway`](mcp-oauth-remote-gateway.md) | optional | 1 | excluded |
+| [`mcporter`](mcporter.md) | optional | 0 | available |
+| [`meeting-action-items`](meeting-action-items.md) | bundled | 0 | recommended |
+| [`meme-generation`](meme-generation.md) | optional | 0 | excluded |
+| [`memento-flashcards`](memento-flashcards.md) | optional | 0 | excluded |
+| [`merger-model`](merger-model.md) | optional | 0 | available |
+| [`minecraft-modpack-server`](minecraft-modpack-server.md) | optional | 0 | available |
+| [`modal`](modal.md) | optional | 2 | available |
+| [`mpp-agent`](mpp-agent.md) | optional | 0 | excluded |
+| [`nemo-curator`](nemo-curator.md) | optional | 2 | available |
+| [`neuroskill-bci`](neuroskill-bci.md) | optional | 3 | available |
+| [`node-inspect-debugger`](node-inspect-debugger.md) | bundled | 0 | available |
+| [`notion`](notion.md) | bundled | 1 | excluded |
+| [`obliteratus`](obliteratus.md) | optional | 2 | excluded |
+| [`obsidian`](obsidian.md) | bundled | 0 | recommended |
+| [`one-three-one-rule`](one-three-one-rule.md) | optional | 0 | recommended |
+| [`openclaw-migration`](openclaw-migration.md) | optional | 0 | excluded |
+| [`opencode`](opencode.md) | bundled | 0 | available |
+| [`openhands`](openhands.md) | optional | 0 | available |
+| [`openhue`](openhue.md) | optional | 0 | available |
+| [`osint-investigation`](osint-investigation.md) | optional | 11 | excluded |
+| [`oss-forensics`](oss-forensics.md) | optional | 4 | excluded |
+| [`outlines`](outlines.md) | optional | 3 | excluded |
+| [`p5js`](p5js.md) | bundled | 10 | excluded |
+| [`page-agent`](page-agent.md) | optional | 0 | available |
+| [`parallel-cli`](parallel-cli.md) | optional | 0 | available |
+| [`peft`](peft.md) | optional | 2 | available |
+| [`pinecone`](pinecone.md) | optional | 1 | excluded |
+| [`pinecone-research`](pinecone-research.md) | optional | 0 | excluded |
+| [`pinggy-tunnel`](pinggy-tunnel.md) | optional | 0 | excluded |
+| [`pixel-art`](pixel-art.md) | optional | 1 | excluded |
+| [`pokemon-player`](pokemon-player.md) | optional | 0 | available |
+| [`polymarket`](polymarket.md) | optional | 1 | excluded |
+| [`popular-web-designs`](popular-web-designs.md) | bundled | 0 | available |
+| [`pptx-author`](pptx-author.md) | optional | 0 | available |
+| [`pretext`](pretext.md) | optional | 1 | excluded |
+| [`product-price-monitor`](product-price-monitor.md) | bundled | 0 | recommended |
+| [`publish-site`](publish-site.md) | optional | 0 | available |
+| [`python-debugpy`](python-debugpy.md) | bundled | 0 | available |
+| [`pytorch-fsdp`](pytorch-fsdp.md) | optional | 3 | excluded |
+| [`pytorch-lightning`](pytorch-lightning.md) | optional | 3 | available |
+| [`qdrant`](qdrant.md) | optional | 2 | excluded |
+| [`qmd`](qmd.md) | optional | 0 | available |
+| [`requesting-code-review`](requesting-code-review.md) | bundled | 0 | available |
+| [`research-paper-writing`](research-paper-writing.md) | optional | 10 | excluded |
+| [`rest-graphql-debug`](rest-graphql-debug.md) | optional | 0 | available |
+| [`saelens`](saelens.md) | optional | 3 | available |
+| [`scrapling`](scrapling.md) | optional | 0 | excluded |
+| [`sdlc-review`](sdlc-review.md) | bundled | 0 | available |
+| [`searxng-search`](searxng-search.md) | optional | 0 | excluded |
+| [`segment-anything-model`](segment-anything-model.md) | optional | 2 | available |
+| [`serving-llms-vllm`](serving-llms-vllm.md) | optional | 4 | available |
+| [`setup-wizard-generator`](setup-wizard-generator.md) | optional | 0 | excluded |
+| [`sherlock`](sherlock.md) | optional | 0 | excluded |
+| [`shop`](shop.md) | optional | 4 | excluded |
+| [`shopify`](shopify.md) | optional | 0 | excluded |
+| [`simple-english`](simple-english.md) | optional | 2 | available |
+| [`simplify-code`](simplify-code.md) | bundled | 0 | recommended |
+| [`simpo`](simpo.md) | optional | 3 | available |
+| [`siyuan`](siyuan.md) | optional | 0 | available |
+| [`sketch`](sketch.md) | optional | 0 | available |
+| [`slime`](slime.md) | optional | 2 | available |
+| [`social-media-content-calendar`](social-media-content-calendar.md) | optional | 0 | available |
+| [`solana`](solana.md) | optional | 0 | excluded |
+| [`songsee`](songsee.md) | bundled | 0 | available |
+| [`songwriting-and-ai-music`](songwriting-and-ai-music.md) | bundled | 0 | available |
+| [`spike`](spike.md) | bundled | 0 | recommended |
+| [`stable-diffusion`](stable-diffusion.md) | optional | 2 | excluded |
+| [`stocks`](stocks.md) | optional | 0 | excluded |
+| [`stripe-link-cli`](stripe-link-cli.md) | optional | 0 | excluded |
+| [`stripe-projects`](stripe-projects.md) | optional | 0 | excluded |
+| [`subagent-driven-development`](subagent-driven-development.md) | optional | 2 | available |
+| [`systematic-debugging`](systematic-debugging.md) | bundled | 0 | recommended |
+| [`teams-meeting-pipeline`](teams-meeting-pipeline.md) | bundled | 0 | available |
+| [`telephony`](telephony.md) | optional | 0 | excluded |
+| [`tensorrt-llm`](tensorrt-llm.md) | optional | 3 | available |
+| [`test-driven-development`](test-driven-development.md) | bundled | 0 | recommended |
+| [`tldraw-offline`](tldraw-offline.md) | optional | 0 | excluded |
+| [`torchtitan`](torchtitan.md) | optional | 4 | available |
+| [`touchdesigner-mcp`](touchdesigner-mcp.md) | optional | 21 | excluded |
+| [`trl-fine-tuning`](trl-fine-tuning.md) | optional | 5 | excluded |
+| [`unbroker`](unbroker.md) | optional | 28 | excluded |
+| [`unreal-mcp`](unreal-mcp.md) | optional | 5 | available |
+| [`unsloth`](unsloth.md) | optional | 4 | excluded |
+| [`watchers`](watchers.md) | optional | 0 | excluded |
+| [`web-pentest`](web-pentest.md) | optional | 4 | excluded |
+| [`weekly-review-planning`](weekly-review-planning.md) | bundled | 0 | recommended |
+| [`weights-and-biases`](weights-and-biases.md) | optional | 3 | excluded |
+| [`whisper`](whisper.md) | optional | 1 | excluded |
+| [`xurl`](xurl.md) | bundled | 0 | available |
+| [`youtube-content`](youtube-content.md) | bundled | 1 | excluded |
+| [`yuanbao`](yuanbao.md) | optional | 0 | excluded |

@@ -50,6 +50,8 @@ from fastapi import APIRouter, Path, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from agents.core.channels.outbound_stream import OutboundStream, final_text
+from agents.core.security.store_scrub import scrub_stored_text
+from agents.core.web_helpers import MaskedRoute
 from agents.core.workspace import assistant, audit, auth, db, documents, llm
 from agents.core.workspace.assistant import AnswerPlan
 from agents.core.workspace.auth import WsAdmin, WsUser
@@ -69,7 +71,7 @@ from agents.core.workspace.identity import WorkspaceUser
 
 logger = logging.getLogger("nerva.workspace.routers.chat")
 
-router = APIRouter(prefix="/api/workspace")
+router = APIRouter(prefix="/api/workspace", route_class=MaskedRoute)      # H495
 
 ConversationId = Annotated[int, Path(ge=1, le=MAX_ID)]
 MessageId = Annotated[int, Path(ge=1, le=MAX_ID)]
@@ -142,6 +144,11 @@ def _cited_report_id(citation: object) -> int | None:
     return run_id if isinstance(run_id, int) and not isinstance(run_id, bool) else None
 
 
+def _cited_documents(rows: list[sqlite3.Row]) -> list[int]:
+    return [document_id for row in rows for citation in _citations(row["citations_json"])
+            if (document_id := _cited_document_id(citation)) is not None]
+
+
 def openable_documents(conn: sqlite3.Connection, user: WorkspaceUser,
                        rows: list[sqlite3.Row]) -> set[int]:
     """The documents cited by *rows* that *user* may open now (``documents.visible_ids``).
@@ -150,9 +157,12 @@ def openable_documents(conn: sqlite3.Connection, user: WorkspaceUser,
     or its department can leave the reader's scope; like a report run's, each citation is
     then judged at read time, so the source drawer offers a link only where it works.
     """
-    wanted = [document_id for row in rows for citation in _citations(row["citations_json"])
-              if (document_id := _cited_document_id(citation)) is not None]
-    return documents.visible_ids(conn, user, wanted)
+    return documents.visible_ids(conn, user, _cited_documents(rows))
+
+
+def scanned_documents(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> set[int]:
+    """The documents cited by *rows* that were read from a scan (``documents.scanned_ids``)."""
+    return documents.scanned_ids(conn, _cited_documents(rows))
 
 
 def openable_reports(conn: sqlite3.Connection, conversation_id: int, department_id: int,
@@ -163,12 +173,14 @@ def openable_reports(conn: sqlite3.Connection, conversation_id: int, department_
 
 
 def message_json(row: sqlite3.Row, openable: set[int] | None = None,
-                 openable_report_ids: set[int] | None = None) -> dict:
+                 openable_report_ids: set[int] | None = None,
+                 scanned: set[int] | None = None) -> dict:
     """A message as the API shows it. A pending row no process is producing reads as
     ``error`` / ``interrupted`` — that is what it is.
 
     With *openable* (:func:`openable_documents` for the reader) every citation carries
-    ``can_open``: whether the reader may open its document now.
+    ``can_open``: whether the reader may open its document now. A document's citation also
+    carries ``ocr``: whether it was read from a scan (*scanned*: :func:`scanned_documents`).
     """
     status, error_code, error_reason = row["status"], row["error_code"], row["error_reason"]
     if status == "pending" and not _is_live(row):
@@ -182,7 +194,8 @@ def message_json(row: sqlite3.Row, openable: set[int] | None = None,
                 continue
             report_id = _cited_report_id(citation)
             if report_id is None:
-                shown.append({**citation, "can_open": _cited_document_id(citation) in openable})
+                shown.append({**citation, "can_open": _cited_document_id(citation) in openable,
+                              "ocr": documents.from_scan(citation, scanned or set())})
             elif openable_report_ids and report_id in openable_report_ids:
                 shown.append({**citation, "can_open": True})
             else:
@@ -349,7 +362,9 @@ def get_conversation(conversation_id: ConversationId, user: WsUser, conn: Db) ->
     shown = rows[:MAX_MESSAGES]
     openable = openable_documents(conn, user, shown)
     report_ids = openable_reports(conn, conversation_id, int(row["department_id"]), shown)
-    messages = [message_json(message, openable, report_ids) for message in reversed(shown)]
+    scanned = scanned_documents(conn, shown)
+    messages = [message_json(message, openable, report_ids, scanned)
+                for message in reversed(shown)]
     return ws_json({"conversation": conversation_json(conn, row), "messages": messages,
                     "truncated": truncated})
 
@@ -359,7 +374,7 @@ async def rename_conversation(conversation_id: ConversationId, request: Request,
                               conn: Db) -> JSONResponse:
     """``{title}`` → the conversation (the same shape ``POST /conversations`` answers)."""
     body = await read_json(request)
-    title = require_str(body, "title", max_len=MAX_TITLE, min_len=1)
+    title = scrub_stored_text(require_str(body, "title", max_len=MAX_TITLE, min_len=1))
 
     def _sync_1():
         with tx(conn):
@@ -495,8 +510,9 @@ def open_turn(conn: sqlite3.Connection, user: WorkspaceUser, conversation: sqlit
                 raise WorkspaceError("source_unavailable", "the linked report is unavailable", 409)
             _refuse_if_busy(conn, conversation_id)
             _check_rate(conn, user.id)
-            user_message_id, assistant_id = _insert_turn_rows(conn, conversation_id, content,
-                                                              stamp)
+            # H495: the model reads the question as it was typed; what is kept has its credentials masked.
+            user_message_id, assistant_id = _insert_turn_rows(
+                conn, conversation_id, scrub_stored_text(content), stamp)
             _LIVE_ANSWERS[assistant_id] = (conversation_id, stamp)
             audit.record(conn, actor=user, action="chat.asked", target_type="conversation",
                          target_id=conversation_id, department_id=department_id, ip=ip,
@@ -520,7 +536,7 @@ def _transient_message(turn: Turn, *, status: str, content: str = "",
                        citations: list | None = None, error_code: str | None = None,
                        error_reason: str | None = None, meta: dict | None = None) -> dict:
     """The outcome in the message shape when there is no stored row to show for it."""
-    content = final_text(content)
+    content = scrub_stored_text(final_text(content))
     meta = meta or {}
     return {"id": turn.assistant_id, "conversation_id": turn.conversation_id,
             "role": "assistant", "content": content, "citations": citations or [],
@@ -540,7 +556,7 @@ def _store_outcome(turn: Turn, *, status: str, content: str = "", citations: lis
     conversation was deleted cannot reach — or read back — the row that inherited its
     id. Then nothing is written and the outcome is answered as it would have been.
     """
-    content = final_text(content)
+    content = scrub_stored_text(final_text(content))
     meta = meta or {}
     identity = (turn.assistant_id, turn.conversation_id, turn.stamp)
     conn = db.connect()
@@ -561,7 +577,8 @@ def _store_outcome(turn: Turn, *, status: str, content: str = "", citations: lis
                            "AND created_at = ?", identity).fetchone()
         stored = None if row is None else message_json(
             row, openable_documents(conn, turn.user, [row]),
-            openable_reports(conn, turn.conversation_id, turn.department_id, [row]))
+            openable_reports(conn, turn.conversation_id, turn.department_id, [row]),
+            scanned_documents(conn, [row]))
     finally:
         conn.close()
         _release(turn)
@@ -645,6 +662,8 @@ async def produce_answer(turn: Turn, plan: AnswerPlan, policy: str,
 def sse(event: str, data: dict) -> str:
     """One Server-Sent Event frame (JSON never holds a raw newline)."""
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    if event != "token":                # those are masked as they come (``OutboundStream``)
+        payload = scrub_stored_text(payload)
     return f"event: {event}\ndata: {payload}\n\n"
 
 
@@ -848,7 +867,7 @@ async def message_feedback(message_id: MessageId, request: Request, user: WsUser
     body = await read_json(request)
     value = require_int(body, "value", minimum=-1, maximum=1)
     note = require_str(body, "note", max_len=MAX_NOTE, required=False, multiline=True)
-    stored_note = note if value != 0 and note else None
+    stored_note = scrub_stored_text(note) if value != 0 and note else None
 
     def _sync_1():
         with tx(conn):
@@ -864,7 +883,8 @@ async def message_feedback(message_id: MessageId, request: Request, user: WsUser
             openable = openable_documents(conn, user, [rated])
             report_ids = openable_reports(conn, int(rated["conversation_id"]),
                                         int(row["department_id"]), [rated])
-        return ws_json({"message": message_json(rated, openable, report_ids)})
+            scanned = scanned_documents(conn, [rated])
+        return ws_json({"message": message_json(rated, openable, report_ids, scanned)})
 
     return await offload(_sync_1)
 

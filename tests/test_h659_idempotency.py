@@ -832,7 +832,7 @@ def a2a(monkeypatch, tmp_path, store):
     monkeypatch.setenv("JARVIS_A2A_ENABLED", "1")
     registry = A2ARegistry(path=str(tmp_path / "a2a.json"), identity_secret="idk")
     monkeypatch.setattr(route, "_a2a_registry", registry)
-    return TestClient(web.app, raise_server_exceptions=False), registry
+    return TestClient(web.app, raise_server_exceptions=False, client=("127.0.0.1", 50000)), registry
 
 
 def _send(client, peer, body, key=None, peer_id="alice", signature=None):

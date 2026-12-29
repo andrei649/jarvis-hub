@@ -82,7 +82,7 @@ agents/
 │   │   ├── pipeline.py      # Voice pipeline
 │   │   ├── tts.py           # Text-to-speech (edge-tts)
 │   │   ├── stt.py           # Speech-to-text (faster-whisper)
-│   │   └── wake_word.py     # Wake word detection (openWakeWord)
+│   │   └── wake_word.py     # The hub's microphone, open for a wake word
 │   └── mcp/
 │       └── client.py        # MCP client
 ├── web.py                   # FastAPI web app (route surface counted live in STATUS.md — see docs/ARCHITECTURE.md)
@@ -202,11 +202,11 @@ curl.exe http://127.0.0.1:8080/status
 
 <!-- project-status:jarvis-stats:start -->
 - 16 active agents; registry-derived
-- 1026 HTTP routes; parity-snapshot-derived
-- Tests: backend **40,569** · frontend **5,552** · mobile **534**
-- Version: **v1.0.0** · source commit `bb4291713f4d`
+- 1451 HTTP routes; parity-snapshot-derived
+- Tests: backend **61,021** · frontend **7,813** · mobile **534**
+- Version: **v1.0.0** · source commit `d357277070e1`
 - Backlog ledger: 308 done · 6 open or blocked of 314 horizon rows — proof status: [`docs/OWNER_TASKS.md`](docs/OWNER_TASKS.md) → Production-verification checklist
-- H23 roll-up: 28/30 done, 1 blocked, 1 open; release gates: A1, A3, A4, A6
+- H23 roll-up: 28/30 done, 0 blocked, 2 open; release gates: A1, A3, A4, A6
 <!-- project-status:jarvis-stats:end -->
 
 ---

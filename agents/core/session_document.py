@@ -39,6 +39,12 @@ def project_transcript(raw: Any, session_id: str, *, transfer: bool = False) -> 
                for field in ("content", "timestamp", "agent_id")):
             raise ValueError(invalid)
         turns.append({field: turn[field] for field in ("role", "content", "agent_id", "timestamp")})
+        cut = turn.get("interrupted_reply")
+        if cut is not None and not transfer:       # H678: this question has no whole answer
+            if (turn["role"] != "user" or not isinstance(cut, dict) or not isinstance(cut.get("text"), str)
+                    or len(cut["text"]) > MAX_TRANSCRIPT_BYTES or type(cut.get("truncated")) is not bool):
+                raise ValueError(invalid)
+            turns[-1]["interrupted_reply"] = {"text": cut["text"], "truncated": cut["truncated"]}
     document = {"schema_version": 1, "session_id": session_id,
                 "scope": "retained_current_history", "redacted": True,
                 "turn_count": len(turns), "turns": turns}

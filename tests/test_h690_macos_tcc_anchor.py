@@ -117,7 +117,8 @@ def test_hermetic_anchor_replaces_symlinks_hardlinks_libpython_and_passes_owners
 
     # 3. Signature pinned with stable identifier + boot gate invoked on staged path
     assert len(recorded) == 2
-    assert recorded[0][:6] == [str(codesign), "--force", "--sign", "-", "--identifier", "ai.nerva.python"]
+    assert recorded[0][:8] == [str(codesign), "--force", "--sign", "-", "--identifier", "ai.nerva.python",
+                               "--requirements", '=designated => identifier "ai.nerva.python"']
     assert recorded[1][1] == "-c" and "import encodings" in recorded[1][2]
 
     # 4. Staged artifacts cleaned up and venv_ownership preflight passes

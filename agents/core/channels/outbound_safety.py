@@ -47,6 +47,7 @@ with :data:`EMPTY_TURN_REPLY`, and one that failed with an exception with
 from __future__ import annotations
 
 import logging
+import os
 import re
 import threading
 from collections.abc import Callable
@@ -124,21 +125,21 @@ def _mask_password(match: re.Match) -> str:
     return "[REDACTED:password_assignment]"
 
 _known_redactor: Callable[[str], str] | None = None
-_known_stream_attestation: tuple[Callable[[str], str], Callable[[], bool]] | None = None
+_known_draft_end: tuple[Callable[[str], str], Callable[[str], int | None]] | None = None
 _known_redactor_lock = threading.RLock()
 _patterns: list[tuple[str, re.Pattern]] | None = None
 
 
 def install_known_secret_redactor(redactor: Callable[[str], str] | None, *,
-                                  empty_inventory: Callable[[], bool] | None = None) -> None:
+                                  draft_end: Callable[[str], int | None] | None = None) -> None:
     """Install the callable that masks every secret value the hub stores (the secret
-    broker's ``redact``). Only a verified empty inventory permits draft output;
-    opaque redactors remain final-only. ``None`` uninstalls it."""
-    global _known_redactor, _known_stream_attestation
+    broker's ``redact``). A reply is shown while it is written only as far as *draft_end*
+    (the broker's own) allows; without it, or when it answers None, once it is whole.
+    ``None`` uninstalls it."""
+    global _known_redactor, _known_draft_end
     with _known_redactor_lock:
         _known_redactor = redactor if callable(redactor) else None
-        _known_stream_attestation = ((_known_redactor, empty_inventory)
-                                     if _known_redactor and callable(empty_inventory) else None)
+        _known_draft_end = (_known_redactor, draft_end) if _known_redactor and callable(draft_end) else None
 
 
 def _compiled() -> list[tuple[str, re.Pattern]]:
@@ -161,7 +162,25 @@ _SECRET_SUFFIXES = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "_PA
 _IGNORE_ENV_VALUES: frozenset[str] = frozenset()
 
 
+#: What :func:`_env_credentials` last found, and the environment it was found in. Every text the
+#: hub stores is checked (H495), and reading a hundred variables' names each time costs more than
+#: the check itself.
+_env_found: tuple[tuple, list[tuple[str, str]]] | None = None
+
+
 def _env_credentials() -> list[tuple[str, str]]:
+    global _env_found
+    from ..env_config import pinned_environment
+
+    # A copy of the raw table compares in microseconds; decoding every variable does not.
+    now = (dict(getattr(os.environ, "_data", os.environ)), pinned_environment(), _IGNORE_ENV_VALUES)
+    known = _env_found
+    if known is None or known[0] != now:
+        known = _env_found = (now, _read_env_credentials())
+    return list(known[1])
+
+
+def _read_env_credentials() -> list[tuple[str, str]]:
     from .. import env_alias
     from ..env_config import credential_values
     from ..env_provenance import masked
@@ -187,32 +206,66 @@ def _env_credentials() -> list[tuple[str, str]]:
             if value not in _IGNORE_ENV_VALUES]
 
 
-def redact_secrets(text: str) -> str:
-    """*text* with every credential value and every known key format masked."""
+#: What is sent in place of a text whose credentials could not be masked.
+WITHHELD = "A reply could not be checked before sending, so it was withheld."
+
+
+class Uncheckable(ValueError):
+    """The text cannot be kept as it is written: str() of this says why, for the owner."""
+
+
+def _held_masked(text: str) -> str:
+    """*text* with every credential value the hub holds masked, or :class:`Uncheckable`."""
     out = text
     try:
         # Longest first, so a value that contains another is masked whole.
         for name, value in sorted(_env_credentials(), key=lambda item: -len(item[1])):
             if value in out:
                 out = out.replace(value, f"[REDACTED:{name}]")
-    except Exception:
+    except Exception as exc:
         logger.warning("outbound credential masking unavailable; reply withheld",
                        exc_info=True)
-        return "A reply could not be checked before sending, so it was withheld."
+        raise Uncheckable("the text could not be checked for keys") from exc
     redactor = _known_redactor
     if redactor is not None:
         try:
             masked_text = redactor(out)
-            if not isinstance(masked_text, str):
-                return "A reply could not be checked before sending, so it was withheld."
-            out = masked_text
-        except Exception:
+        except Exception as exc:
             logger.warning("outbound known-secret redactor failed; reply withheld",
                            exc_info=True)
-            return "A reply could not be checked before sending, so it was withheld."
+            raise Uncheckable("the text could not be checked for keys") from exc
+        if not isinstance(masked_text, str):
+            raise Uncheckable("the text could not be checked for keys")
+        out = masked_text
+    return out
+
+
+def _masked(text: str, *, passwords: bool = True) -> str:
+    """*text* with every credential value and every known key format masked, or
+    :class:`Uncheckable` when that could not be done. *passwords*: ``password=...`` too."""
+    out = _held_masked(text)
     for name, pattern in _compiled():
         out = pattern.sub(f"[REDACTED:{name}]", out)
-    return _PASSWORD_LITERAL.sub(_mask_password, out)
+    return _PASSWORD_LITERAL.sub(_mask_password, out) if passwords else out
+
+
+def redact_secrets(text: str, *, passwords: bool = True) -> str:
+    """*text* with every credential value and every known key format masked; the fixed
+    :data:`WITHHELD` sentence when that could not be done. *passwords* is off for a caller that
+    has read ``password=...`` itself (``security/store_scrub``)."""
+    try:
+        return _masked(text, passwords=passwords)
+    except Uncheckable:
+        return WITHHELD
+
+
+def mask_held(text: str) -> str:
+    """*text* with the credential values the hub holds masked, whatever their shape; the fixed
+    :data:`WITHHELD` sentence when that could not be done."""
+    try:
+        return _held_masked(text)
+    except Uncheckable:
+        return WITHHELD
 
 
 # A whole reply that is a backend failure marker: "[<Provider> [API] [stream] error[: detail]]".
@@ -234,6 +287,11 @@ KNOWN_PROVIDERS = {name.lower(): name for name in (
     "Claude", "Claude API", "Anthropic", "OpenAI", "OpenAI Responses", "OpenRouter", "Gemini",
     "xAI", "xAI Responses", "DeepInfra", "Groq", "Mistral", "Ollama", "Cloud LLM", "VLM",
 )}
+
+
+#: The marker of a compatible backend (``llm.base.ENDPOINT_FAILURE_PREFIX``). It names a
+#: profile id, whose own grammar is the only thing this accepts.
+_ENDPOINT_ERROR = re.compile(r"\A\s*\[Endpoint error: (?P<id>[a-z0-9][a-z0-9._:-]{0,127})\]\s*\Z")
 
 
 def _provider_error_parts(text: str) -> tuple[str, str] | None:
@@ -277,14 +335,19 @@ def _provider_error_parts(text: str) -> tuple[str, str] | None:
 
 def map_provider_error(text: str) -> str | None:
     """One user-safe sentence for a reply that is only a provider failure marker, or
-    None when *text* is not one. Only a known provider's name and the status code are
-    read; the sentence still passes the secret masking."""
-    parts = _provider_error_parts(text)
-    if parts is None:
-        return None
-    who, detail = parts
-    named = KNOWN_PROVIDERS.get(" ".join(who.split()).lower())
-    who = f"The model provider {named}" if named else "The model provider"
+    None when *text* is not one. Only a known provider's name or an endpoint's id, and
+    the status code, are read; the sentence still passes the secret masking."""
+    endpoint = _ENDPOINT_ERROR.match(text or "")
+    if endpoint is not None:
+        named, detail = endpoint.group("id"), ""
+        who = f"Your endpoint {named}" if named.startswith("custom:") else f"The model provider {named}"
+    else:
+        parts = _provider_error_parts(text)
+        if parts is None:
+            return None
+        who, detail = parts
+        named = KNOWN_PROVIDERS.get(" ".join(who.split()).lower())
+        who = f"The model provider {named}" if named else "The model provider"
     status_match = _STATUS.search(detail)
     status = int(status_match.group("code")) if status_match else None
     what = "could not answer (the request failed or the provider was unreachable)"
@@ -303,14 +366,35 @@ def _strip_cancellation(text: str) -> str:
     return "\n".join(line for line in text.split("\n") if line.strip() != MARKER)
 
 
+def _printable(text: str) -> str:
+    out = text.replace("\r\n", "\n").replace("\r", "\n")
+    out = _CRASH_CHARS.sub("", out)
+    out = _strip_format(out)
+    return _strip_cancellation(out)
+
+
+def sanitize_document(text: str) -> str:
+    """:func:`sanitize_text` for a text that is kept and sent later as somebody's own words
+    (a drafted review, H648). A chat reply that cannot be checked is replaced by a notice;
+    here a notice would be kept as if it were the text, so this raises
+    :class:`Uncheckable` instead."""
+    out = _printable(text)
+    if _provider_error_parts(out) is not None:
+        raise Uncheckable("the text is only a model failure message")
+    try:
+        return _masked(out)
+    except Uncheckable:
+        raise
+    except Exception as exc:
+        logger.warning("outbound key patterns unavailable; text withheld", exc_info=True)
+        raise Uncheckable("the text could not be checked for keys") from exc
+
+
 def sanitize_text(text: str) -> str:
     """The plain-string sanitizer: crash characters, cancellation lines, secrets."""
     if not text:
         return text
-    out = text.replace("\r\n", "\n").replace("\r", "\n")
-    out = _CRASH_CHARS.sub("", out)
-    out = _strip_format(out)
-    out = _strip_cancellation(out)
+    out = _printable(text)
     # Internal cancellation lines are not prose. Remove them before deciding
     # whether the complete visible reply is a provider failure envelope.
     mapped = map_provider_error(out)
@@ -331,7 +415,7 @@ def sanitize_outbound(message: Any) -> Any:
     except Exception:
         # The gate must not lose the message, and must not send it raw either.
         logger.warning("outbound sanitizer failed; sending a notice instead", exc_info=True)
-        return "A reply could not be checked before sending, so it was withheld."
+        return WITHHELD
     attrs = getattr(message, "__dict__", None) or {}
     changed_attrs = {key: sanitize_text(value) if isinstance(value, str) else value
                      for key, value in attrs.items()}
@@ -349,45 +433,47 @@ def stream_safe_prefix(text: str) -> str:
 
     A secret still arriving is not yet a full match, so a frame of the raw text would show
     its prefix (and the first frame also fires the push notification). Only whole words
-    are shown — the run after the last whitespace is held back — and, when the hub holds
-    credential values, at least the last ``len(longest)`` characters too, cut back to a
-    word boundary. The final text (``finish``) is sanitized whole; nothing is lost."""
+    are shown — the run after the last whitespace is held back — and nothing from the word on
+    in which a credential value of the environment may have begun. The final text (``finish``)
+    is sanitized whole; nothing is lost."""
     if not text:
         return ""
     cut = len(text) if text[-1].isspace() else _last_space(text, len(text))
     try:
-        longest = max((len(value) for _name, value in _env_credentials()), default=0)
+        from ..security.secret_broker import draft_end
+
+        end = draft_end(text, [value for _name, value in _env_credentials()])
     except Exception:
-        longest = 64
-    if longest:
-        cut = min(cut, _last_space(text, max(0, len(text) - longest)))
-    return text[:cut].rstrip()
+        return ""                                   # what may not show is not known
+    return text[:cut if cut <= end else _last_space(text, end)].rstrip()
 
 
 def safe_stream_prefix(text: str) -> str:
     """Sanitize before cutting; never expose a marker or opaque-secret prefix.
 
-    An opaque secret redactor supplies no maximum secret length, so its reply must
-    be checked whole at finish. Bracket-led replies may be provider error markers;
-    hold them until final classification too. Ordinary text still streams at safe
-    word boundaries when the credential lookbehind can be bounded.
+    Where a stored value may have begun only the broker that holds it can say: it ends the
+    draft there. A redactor that cannot say it has its reply checked whole at finish.
+    Bracket-led replies may be provider error markers; hold them until final classification
+    too. Ordinary text streams at safe word boundaries.
     """
     with _known_redactor_lock:
         if not text or text.lstrip().startswith("["):
             return ""
         redactor = _known_redactor
-        attestation = _known_stream_attestation
+        draft_end = _known_draft_end
         if redactor is not None:
-            # An empty broker cannot certify a different opaque redactor. Keep
-            # the identity check and sanitation under the install lock so a
-            # concurrent reinstall cannot change the pair mid-prefix.
-            if attestation is None or redactor is not attestation[0]:
+            # One broker cannot answer for a different redactor. Keep the identity
+            # check and sanitation under the install lock so a concurrent reinstall
+            # cannot change the pair mid-prefix.
+            if draft_end is None or redactor is not draft_end[0]:
                 return ""
             try:
-                if attestation[1]() is not True:
-                    return ""
+                end = draft_end[1](text)
             except Exception:
                 return ""
+            if type(end) is not int or not 0 <= end <= len(text):
+                return ""
+            text = text[:end]
         from ..code_interruptions import MARKER
 
         last_line = text.rsplit("\n", 1)[-1].strip()

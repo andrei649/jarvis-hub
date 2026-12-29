@@ -1,0 +1,54 @@
+{
+  "turns": [
+    {
+      "role": "user",
+      "content": "Good morning, hub.",
+      "agent_id": null
+    },
+    {
+      "role": "assistant",
+      "content": "pocket:1b answers.",
+      "agent_id": "jarvis",
+      "model_calls": [
+        {
+          "provider": "ollama",
+          "model": "pocket:1b"
+        }
+      ],
+      "reply_usage": {
+        "api_calls": 1,
+        "input_tokens": 20,
+        "output_tokens": 5,
+        "cache_read_tokens": null,
+        "estimated_cost_usd": 0.0,
+        "cost_basis": "local_zero",
+        "price_verified_at": null
+      }
+    },
+    {
+      "role": "user",
+      "content": "And once more, please.",
+      "agent_id": null
+    },
+    {
+      "role": "assistant",
+      "content": "harbor:7b answers.",
+      "agent_id": "jarvis",
+      "model_calls": [
+        {
+          "provider": "ollama",
+          "model": "harbor:7b"
+        }
+      ],
+      "reply_usage": {
+        "api_calls": 1,
+        "input_tokens": 20,
+        "output_tokens": 5,
+        "cache_read_tokens": null,
+        "estimated_cost_usd": 0.0,
+        "cost_basis": "local_zero",
+        "price_verified_at": null
+      }
+    }
+  ]
+}

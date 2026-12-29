@@ -7,10 +7,13 @@ import pytest
 
 from agents.core.channels import delivery_ledger, outbound
 from agents.core.channels.base import ChannelAdapter
+from agents.core.channels.descriptor import SEND_KINDS, ChannelDescriptor
 from agents.core.channels.manager import ChannelManager
 
 
 class Adapter(ChannelAdapter):
+    descriptor = ChannelDescriptor(send_kinds=SEND_KINDS)
+
     def __init__(self, cid):
         super().__init__(cid)
         self.sent = []

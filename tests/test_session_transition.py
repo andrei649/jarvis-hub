@@ -17,7 +17,7 @@ class CommandOrch:
     def __init__(self, mode='success'):
         self.session_id = self._session_id_default = 'global-existing'
         self.mode = mode
-        self.memory = SimpleNamespace()
+        self.memory = SimpleNamespace(conversation=SimpleNamespace(instances={}))
         self.created = 0
 
     @asynccontextmanager

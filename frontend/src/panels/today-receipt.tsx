@@ -20,9 +20,11 @@
    NOTE: never spell a route path in this comment unless the panel calls it —
    tests/test_hud_v2_parity.py:_has_caller matches comment text as a caller. */
 import React, { useState } from 'react';
+import { opensWith } from '../romanian/words';
 import { apiGet } from '../api/client';
 import { useApi, arr, mono, asLive, Card, State, Row, Tag, act, inpS } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { useRomanian } from './memory-removal';
 
 const TODAY_PATH = '/api/report/today';
 const EXPORT_PATH = '/api/report/today/export';
@@ -50,6 +52,8 @@ const STATUS_COLOR: Record<string, string> = {
   rejected: 'var(--amber)',
   failed: 'var(--red)',
 };
+// The hub's word for a task that ended without doing work (NOT_COUNTED in agents/core/day_report.py).
+const NOT_COUNTED = 'not_counted';
 
 const refusalText = (err: any) => {
   const reason = err?.body?.reason || err?.body?.error;
@@ -72,7 +76,8 @@ export function TodayReceiptPanel() {
 
   // Governed effect: MUST carry onErr (panel-kit.tsx:93-97) — a kernel DENY answers
   // 403 and would otherwise read as success.
-  const doExport = (format: 'json' | 'html') => act(EXPORT_PATH, { format },
+  const ro = useRomanian();
+  const doExport = (format: 'json' | 'html') => act(EXPORT_PATH, { format, ...(ro && { lang: 'ro' }) },
     (r: any) => setExportNote(`exported ${format} · ${r?.path || 'ok'}`),
     (err: any) => setExportNote(refusalText(err)));
 
@@ -101,6 +106,7 @@ export function TodayReceiptPanel() {
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', padding: '6px 0' }}>
           <Num n={counts.accepted} k="ACCEPTED" />
           <Num n={counts.rejected} k="REJECTED" />
+          {counts.guardian_denied > 0 && <Num n={counts.guardian_denied} k="DENIED BY GUARDIAN" />}
           <Num n={counts.night_shift} k="WHILE YOU SLEPT" />
           <Num n={counts.interrupts} k="INTERRUPTS" />
         </div>
@@ -130,9 +136,12 @@ export function TodayReceiptPanel() {
           <span style={{ color: 'var(--accent-light)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.title}</span>
           <Tag>{a.kind}</Tag>
           {a.night ? <Tag c="var(--violet)">night</Tag> : null}
-          <Tag c={STATUS_COLOR[a.status] || undefined}>{a.status}</Tag>
+          <Tag c={STATUS_COLOR[a.status] || undefined}>{a.status === NOT_COUNTED ? 'not counted' : a.status}</Tag>
         </Row>
       ))}
+      {actions.slice(0, 12).some((a) => a.status === NOT_COUNTED) && (
+        <Note>Not counted: a notice that was only recorded, or a task that ended without doing its work.</Note>
+      )}
 
       <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
         <button className="tool-btn" onClick={() => doExport('json')} disabled={!rep}>export json</button>
@@ -140,7 +149,7 @@ export function TodayReceiptPanel() {
         {rep && rep.fingerprint && <Tag>{String(rep.fingerprint).slice(0, 12)}</Tag>}
       </div>
       {exportNote && (
-        <Note c={exportNote.startsWith('refused') ? 'var(--amber)' : 'var(--ink-2)'}>{exportNote}</Note>
+        <Note c={opensWith(exportNote, 'refused') ? 'var(--amber)' : 'var(--ink-2)'}>{exportNote}</Note>
       )}
       <Note>
         Exports land under the local data root (reports/), never leave the machine, and cross the Action

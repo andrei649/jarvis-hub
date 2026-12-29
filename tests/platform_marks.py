@@ -50,6 +50,19 @@ posix_fifo = pytest.mark.skipif(
     reason="windows-lane os-posix-api: POSIX FIFO special files require os.mkfifo",
 )
 
+# A person's terminal is a pseudo-terminal the test holds the other end of (pty, POSIX only).
+pseudo_terminal_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane os-posix-api: the test types into a pseudo-terminal, which needs os.openpty",
+)
+
+#: The SSH gateway tests put a stand-in ``ssh`` on the path as an executable ``#!`` script,
+#: which Windows cannot start by that name.
+ssh_forward_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane os-posix-api: the stand-in ssh is a #! script",
+)
+
 #: ``scripts/venv_ownership.py`` inspects POSIX UIDs and explicitly returns
 #: ``ownership_unchecked_windows`` on Windows.
 venv_ownership_posix = pytest.mark.skipif(
@@ -63,6 +76,25 @@ venv_ownership_posix = pytest.mark.skipif(
 detached_mailbox_posix = pytest.mark.skipif(
     not MAILBOX_HOST_POSIX,
     reason="windows-lane detached-kernel-posix: container tmpfs mailbox uses O_DIRECTORY/O_NONBLOCK dir_fd",
+)
+
+#: H271/H494 — the stand-in password managers are scripts with an interpreter line. Windows
+#: starts only an .exe here (a .cmd or .bat would go through its command shell, and is refused).
+helper_program_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane helper-program-posix: the stand-in password manager is an executable script (POSIX only)",
+)
+
+#: H043 — the stand-in for the installed desktop app is a script with an interpreter line, too.
+desktop_app_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane helper-program-posix: the stand-in desktop app is an executable script (POSIX only)",
+)
+
+#: H219/H280 — so is the stand-in for ``docker``, whose containers are process groups.
+fake_docker_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane helper-program-posix: the stand-in docker is an executable script (POSIX only)",
 )
 
 #: ``agents/core/image_generation_runtime.py`` and ``activation_hints.py`` fsync parent
@@ -127,3 +159,16 @@ def unlink_reparse_link(link: Path) -> None:
         os.rmdir(link)
     else:
         link.unlink()
+
+#: A mount that owns its files is told apart by the file's user, which only POSIX has.
+posix_file_owner = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane os-posix-api: a file's owning user and chmod are POSIX; Windows has its own replace",
+)
+
+#: ``agents/cli/acp_hub.py`` takes SIGTERM as the end of the editor's pipe. Windows ends a program
+#: without telling it; there the hub lets the conversation go when its lease runs out.
+editor_signal_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane os-posix-api: an editor ends its agent with SIGTERM on POSIX only",
+)

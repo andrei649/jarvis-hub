@@ -43,7 +43,7 @@ def test_winrt_fills_only_a_twice_read_discount_on_the_same_balanced_row():
     original = _winrt_row_text(source)
     fixed = _winrt_row_text(source, lambda scale: page(scale, '0.00'))
     assert '| Labels | -2 | 3.25 | 0.00 | -6.50 |' in fixed
-    assert '| Binder | | 7.00 | 0.00 | -7.00 |' in fixed
+    assert '| Binder | [quantity not read] | 7.00 | 0.00 | -7.00 |' in fixed
     for change in ({'discount': '1.00'}, {'discount': '0,00'}, {'name': 'Other'},
                    {'qty': '2'}, {'heading': 'Tax'}):
         assert _winrt_row_text(source, lambda scale, c=change: page(scale, **({'discount': '0.00'} | c))) == original

@@ -18,7 +18,7 @@ from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
-from .checkpoint_inventory import MAX_INDEX_ROWS, CheckpointInventory
+from .checkpoint_inventory import MAX_INDEX_ROWS, CheckpointInventory, indexed_row
 from .checkpoint_payloads import CheckpointPayloadStore
 from .checkpoint_windows_write import is_reparse_or_link
 from .commands import Principal
@@ -148,10 +148,10 @@ class CheckpointMaintenance:
             raise RuntimeError("index_truncated")
         rows = []
         for source in files:
-            raw = dict(source)
+            raw = indexed_row(source)
             rows.append({"id": f"file:{raw['id']}", "root": raw["root"],
                          "root_state": inventory._root_state(
-                             raw["root"], raw["root_dev"], raw["root_ino"]),
+                             raw["root"], raw["root_dev"], raw["root_ino"], raw.get("tree_mark")),
                          "created_at": raw["created_at"], "_generation": raw})
         tables = {item[0] for item in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
@@ -176,10 +176,10 @@ class CheckpointMaintenance:
                 group_files.setdefault(member["group_id"], []).append(dict(member))
                 raw_group_files.append(dict(member))
             for source in groups:
-                raw = dict(source)
+                raw = indexed_row(source)
                 rows.append({"id": "group:" + str(raw["id"]), "root": raw["root"],
                              "root_state": inventory._root_state(
-                                 raw["root"], raw["root_dev"], raw["root_ino"]),
+                                 raw["root"], raw["root_dev"], raw["root_ino"], raw.get("tree_mark")),
                              "created_at": raw["created_at"],
                              "_generation": {"group": raw,
                                              "files": group_files.get(raw["id"], [])}})

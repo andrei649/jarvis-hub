@@ -130,6 +130,7 @@ def _persistable(event: dict) -> dict:
         "allowed": bool(event.get("allowed")),
         "local": bool(event.get("local")),
         "reason": _text(event.get("reason"), _MAX_REASON),
+        "via": _HOST_CHARS.sub("", str(event.get("via") or ""))[:_MAX_HOST],
     }
 
 
@@ -214,7 +215,7 @@ class EgressLedgerStore:
                     "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY,"
                     " boot TEXT NOT NULL, model INTEGER NOT NULL, ts TEXT NOT NULL,"
                     " plugin TEXT NOT NULL, host TEXT NOT NULL, port INTEGER, task TEXT, method TEXT NOT NULL,"
-                    " allowed INTEGER NOT NULL, local INTEGER NOT NULL, reason TEXT NOT NULL)"
+                    " allowed INTEGER NOT NULL, local INTEGER NOT NULL, reason TEXT NOT NULL, via TEXT)"
                 )
                 conn.execute("CREATE INDEX IF NOT EXISTS events_class ON events (model, id)")
                 columns = {row[1] for row in conn.execute("PRAGMA table_info(events)")}
@@ -222,6 +223,8 @@ class EgressLedgerStore:
                     conn.execute("ALTER TABLE events ADD COLUMN port INTEGER")
                 if "task" not in columns:
                     conn.execute("ALTER TABLE events ADD COLUMN task TEXT")
+                if "via" not in columns:
+                    conn.execute("ALTER TABLE events ADD COLUMN via TEXT")
                 conn.execute(
                     "CREATE TABLE IF NOT EXISTS tallies (plugin TEXT PRIMARY KEY,"
                     " total INTEGER NOT NULL, allowed INTEGER NOT NULL,"
@@ -304,9 +307,9 @@ class EgressLedgerStore:
                     classes.add(model)
                     conn.execute(
                         "INSERT INTO events (boot, model, ts, plugin, host, port, method, allowed,"
-                        " local, reason, task) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        " local, reason, task, via) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (boot, model, row["ts"], row["plugin"], row["host"], row["port"], row["method"],
-                         allowed, 1 if row["local"] else 0, row["reason"], row["task"]),
+                         allowed, 1 if row["local"] else 0, row["reason"], row["task"], row["via"]),
                     )
                     conn.execute(
                         "INSERT INTO tallies (plugin, total, allowed, blocked, external, last_ts,"
@@ -368,14 +371,14 @@ class EgressLedgerStore:
             }
             events = []
             if limit > 0:
-                for row_boot, ts, name, host, port, method, ok, local, reason, task in conn.execute(
-                        "SELECT boot, ts, plugin, host, port, method, allowed, local, reason, task"
+                for row_boot, ts, name, host, port, method, ok, local, reason, task, way in conn.execute(
+                        "SELECT boot, ts, plugin, host, port, method, allowed, local, reason, task, via"
                         " FROM events WHERE (? IS NULL OR plugin = ?) ORDER BY id DESC LIMIT ?",
                         (plugin, plugin, limit)):
                     events.append({
                         "ts": ts, "plugin": name, "host": host, "port": _valid_port(port), "method": method,
                         "allowed": bool(ok), "local": bool(local), "reason": reason,
-                        "task": _known_task(task),
+                        "task": _known_task(task), "via": way or "",
                         "origin": "live" if row_boot == boot else "restored",
                     })
             stored, oldest = conn.execute("SELECT COUNT(*), MIN(ts) FROM events").fetchone()
@@ -512,6 +515,8 @@ class EgressMonitor:
     ) -> None:
         """Record one outbound attempt. Never raises and never touches the disk — it runs
         on the event loop inside the request hook; persistence is the writer's job."""
+        from agents.core import outbound
+
         ts = _now_iso()
         event = {
             "ts": ts,
@@ -523,6 +528,8 @@ class EgressMonitor:
             "allowed": bool(allowed),
             "local": bool(local),
             "reason": reason or "",
+            # H281: ``host:port`` of the owner's proxy when the request leaves through it.
+            "via": outbound.via(host, port, scheme="http" if port == 80 else "https") if allowed and not local else "",
         }
         store = self._store
         target: Path | None = None

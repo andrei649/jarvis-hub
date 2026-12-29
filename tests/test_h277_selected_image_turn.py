@@ -62,6 +62,23 @@ async def test_image_route_uses_prior_session_history_without_persisting_preview
     assert changed.prompt_digest != preview.prompt_digest
 
 
+async def test_an_image_question_whose_turn_was_cut_off_is_in_the_next_prompt_once(native_store):
+    orch = Orchestrator(JarvisConfig())
+    native_store(orch)
+    orch.agents["jarvis"] = Agent("jarvis", {}, orch.llm_router)
+    orch.llm_router.select_backend = lambda agent, prompt: (object(), "local-vision", "local")
+    sid = await orch.memory.new_session("image_route_again")
+    await orch.memory.add_turn(sid, "user", "Earlier project context")
+    ask = {"question": "What is in this image?", "agent_id": "jarvis", "session_id": sid}
+    cut_off = await prepare_selected_image_turn(orch, **ask)
+    await orch.memory.add_turn(sid, "user", ask["question"])
+    orch.checkpoints.save_agent_execution("jarvis", sid, cut_off.prompt)
+    again = await prepare_selected_image_turn(orch, **ask)
+    assert again.prompt.count(ask["question"]) == 1 and "Earlier project context" in again.prompt
+    other = await prepare_selected_image_turn(orch, **{**ask, "question": "this image?"})
+    assert "RESUMED FROM CHECKPOINT" in other.prompt, "another question keeps the interrupted one"
+
+
 async def test_concurrent_image_previews_do_not_cross_session_or_call_model(native_store):
     orch = Orchestrator(JarvisConfig())
     native_store(orch)

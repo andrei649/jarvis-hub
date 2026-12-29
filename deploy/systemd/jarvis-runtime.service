@@ -19,6 +19,10 @@ Description=Jarvis Hub — runtime supervisor (coordinator/heartbeat/night-shift
 Documentation=https://github.com/andrei649/jarvis-hub
 After=network-online.target
 Wants=network-online.target
+# The same supervisor under its other name: never both at once on one data folder. It is
+# renamed together with the hub's unit (README.md, "Rename the services").
+Conflicts=nerva-runtime.service
+After=nerva-runtime.service
 
 [Service]
 Type=simple

@@ -2,7 +2,8 @@
 
 Public routes (``/session``, ``/setup``, ``/login``, ``/login/sso``, ``/invites/*``) are
 guarded by the ``ws_enabled`` dependency and, for POSTs, by ``check_public_origin``
-(same-origin + JSON only). Every other route needs a signed-in user (``WsUser``).
+(same-origin + JSON only) and ``check_transport`` (HTTPS, or the hub's own machine). Every
+other route needs a signed-in user (``WsUser``).
 
 Password hashing and verification run in ``asyncio.to_thread`` and never inside a
 database transaction: a 250 ms scrypt must not hold the write lock. Failed attempts
@@ -106,17 +107,25 @@ def _loaded_user(conn: sqlite3.Connection, user_id: int) -> WorkspaceUser:
 
 @router.get("/session")
 def session_state(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
-    """What the SPA needs on boot: setup state, SSO availability and the signed-in user."""
+    """What the SPA needs on boot: setup state, whether this browser can sign in from where
+    it is (and why not), SSO availability and the signed-in user."""
     org = identity.ensure_org(conn)
     setup_required = org is None
     if setup_required:
         config.setup_code()  # make sure the operator has a code to read (file or env)
+    refusal = auth.sign_in_refusal(request)
     payload: dict = {
-        "enabled": True, "setup_required": setup_required,
-        "sso_available": config.sso_configured(), "authenticated": False,
+        "enabled": True, "setup_required": setup_required, "sign_in_available": not refusal,
+        "sso_available": config.sso_configured() and not refusal, "authenticated": False,
     }
+    if refusal:
+        payload["reason"] = refusal
     resolved = None if setup_required else auth.resolve_session(conn, request)
-    if resolved is not None:
+    if resolved is None:
+        if auth.current_session_hash(request) is not None:   # no cookie: nobody claimed anything
+            auth.note_no_session(request)
+    else:
+        auth.note_decision(request, "session", ok=True)
         session, user = resolved
         payload.update({
             "authenticated": True, "user": identity.user_to_json(user, conn),
@@ -134,7 +143,13 @@ _THROTTLE_LOCK = threading.Lock()
 @router.post("/setup")
 async def setup(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     """First-run: create the organisation, the „General" department and the first admin."""
+    with auth.sign_in_decision(request):
+        return await _setup(request, conn)
+
+
+async def _setup(request: Request, conn: sqlite3.Connection) -> JSONResponse:
     auth.check_public_origin(request)
+    auth.check_transport(request)
     body = await read_json(request, max_bytes=8192)
 
     def _sync_2():
@@ -202,7 +217,13 @@ async def login(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     append-only audit. No account can match it, so it has no per-email lockout of its
     own; the per-IP limit still counts it.
     """
+    with auth.sign_in_decision(request):
+        return await _login(request, conn)
+
+
+async def _login(request: Request, conn: sqlite3.Connection) -> JSONResponse:
     auth.check_public_origin(request)
+    auth.check_transport(request)
     body = await read_json(request, max_bytes=8192)
     typed = require_str(body, "email", max_len=254, min_len=1)
     password = require_str(body, "password", max_len=MAX_PASSWORD_INPUT, min_len=1, strip=False)
@@ -267,7 +288,13 @@ def _sso_failure(conn: sqlite3.Connection, request: Request, *, email: str, reas
 @router.post("/login/sso")
 async def login_sso(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     """Sign in with the email a trusted reverse proxy asserts (header + shared secret)."""
+    with auth.sign_in_decision(request):
+        return await _login_sso(request, conn)
+
+
+async def _login_sso(request: Request, conn: sqlite3.Connection) -> JSONResponse:
     auth.check_public_origin(request)
+    auth.check_transport(request)
     header, secret = config.sso_header(), config.sso_secret()
     if not (header and secret):
         raise WorkspaceError("sso_disabled", "single sign-on is not configured", 404)
@@ -285,7 +312,10 @@ async def login_sso(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     def _sync_1():
         if len(secrets_sent) != 1 or not hmac.compare_digest(secrets_sent[0].encode("utf-8"),
                                                              secret.encode("utf-8")):
-            raise _sso_failure(conn, request, email="", reason="bad_proxy_secret", code="sso_no_identity")
+            refusal = _sso_failure(conn, request, email="", reason="bad_proxy_secret", code="sso_no_identity")
+            if secrets_sent:   # a wrong secret, not an absent one: a row each time (H512)
+                refusal.audit_reason = "invalid"
+            raise refusal
         values = request.headers.getlist(header)
         raw = values[0] if len(values) == 1 else ""
         email = normalize_email(raw) if "\r" not in raw and "\n" not in raw else None
@@ -312,7 +342,13 @@ async def login_sso(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
 @router.post("/invites/lookup")
 async def invite_lookup(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     """Who an invite or reset link is for, so the accept page can greet them."""
+    with auth.sign_in_decision(request, opens=False):
+        return await _invite_lookup(request, conn)
+
+
+async def _invite_lookup(request: Request, conn: sqlite3.Connection) -> JSONResponse:
     auth.check_public_origin(request)
+    auth.check_transport(request)
     body = await read_json(request, max_bytes=4096)
     ip = auth.client_ip(request)
 
@@ -358,7 +394,13 @@ def _consume_invite(conn: sqlite3.Connection, invite: sqlite3.Row, *, password_h
 @router.post("/invites/accept")
 async def invite_accept(request: Request, conn: Db, _on: Enabled) -> JSONResponse:
     """Set a password through an invite (activates the account) or a reset link."""
+    with auth.sign_in_decision(request):
+        return await _invite_accept(request, conn)
+
+
+async def _invite_accept(request: Request, conn: sqlite3.Connection) -> JSONResponse:
     auth.check_public_origin(request)
+    auth.check_transport(request)
     body = await read_json(request, max_bytes=8192)
     ip = auth.client_ip(request)
 
@@ -416,6 +458,7 @@ def logout(request: Request, user: WsUser, conn: Db) -> Response:
         auth.revoke_session(conn, id_hash)
         audit.record(conn, actor=user, action="auth.logout", target_type="session",
                      target_id=id_hash[:12], ip=auth.client_ip(request))
+    auth.note_decision(request, "sign_out", ok=True)
     response = ws_no_content()
     auth.clear_session_cookie(response, request)
     return response
@@ -473,13 +516,15 @@ async def change_password(request: Request, user: WsUser, conn: Db) -> Response:
         row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user.id,)).fetchone()
         return attempt, row
 
-    attempt, row = await offload(_sync_3)
+    with auth.sign_in_decision(request, opens=False):   # too many guesses is a decision too
+        attempt, row = await offload(_sync_3)
     ok = await asyncio.to_thread(identity.verify_password, current, row["password_hash"])
 
     def _sync_2():
         if not ok:
             auth.record_login_failure(conn, request, attempt_id=attempt, email=user.email,
                                       reason="wrong_current_password", actor=user)
+            auth.note_decision(request, "invalid")
             raise WorkspaceError("wrong_password", "the current password is not correct", 403)
         # The current password is proven even if the new one is refused below.
         auth.settle_login_success(conn, attempt)
@@ -537,6 +582,7 @@ def revoke_my_session(
         auth.revoke_session(conn, match["id_hash"])
         audit.record(conn, actor=user, action="session.revoked", target_type="session",
                      target_id=session_id, ip=auth.client_ip(request), details={"scope": "one"})
+    auth.note_decision(request, "sign_out", ok=True)
     return ws_no_content()
 
 
@@ -549,6 +595,8 @@ def revoke_other_sessions(request: Request, user: WsUser, conn: Db) -> JSONRespo
             audit.record(conn, actor=user, action="session.revoked", target_type="user",
                          target_id=user.id, ip=auth.client_ip(request),
                          details={"scope": "others", "count": revoked})
+    if revoked:
+        auth.note_decision(request, "sign_out", ok=True)
     return ws_json({"revoked": revoked})
 
 

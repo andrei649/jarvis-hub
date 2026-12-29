@@ -55,6 +55,7 @@ def _no_stored_token(monkeypatch):
     """No Google credential anywhere — the exact state the log was recorded in."""
     for module, _, _, _ in POLLED_READS:
         monkeypatch.setattr(f"{module}.load_token", lambda _service: None)
+    monkeypatch.setattr(oauth, "load_token", lambda _service: None)
     oauth._unauthenticated_reported.clear()
     yield
     oauth._unauthenticated_reported.clear()
@@ -106,14 +107,12 @@ def test_reconnecting_then_disconnecting_reports_again(
 
         # The owner connects the account: `_ensure_token` finds a token and
         # clears the latch.
-        monkeypatch.setattr(
-            f"{module}.load_token", lambda _service: {"access_token": "tok"}
-        )
+        monkeypatch.setattr(oauth, "load_token", lambda _service: {"access_token": "tok"})
         asyncio.run(plugin._ensure_token())
 
         # …and later revokes it.
         plugin.access_token = ""
-        monkeypatch.setattr(f"{module}.load_token", lambda _service: None)
+        monkeypatch.setattr(oauth, "load_token", lambda _service: None)
         asyncio.run(getattr(plugin, read)())
 
     not_connected = [r for r in caplog.records if "is not connected" in r.message]

@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from agents.core.paths import data_root
+from agents.core.security.store_seal import SealUnavailable, open_text, seal_text
 
 _HANDLE_RE = re.compile(r"^[-_A-Za-z0-9]{20,128}$")
 _INSTANCES_FILENAME = "_instances.json"
@@ -252,7 +253,7 @@ class ActiveImageHistory:
         try:
             if meta_path.stat().st_size > 64 * 1024:
                 return None
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta = json.loads(open_text(meta_path.read_text(encoding="utf-8")))
         except (OSError, ValueError, TypeError):
             return None
         if not isinstance(meta, dict) or meta.get("handle") != handle:
@@ -335,7 +336,11 @@ class ActiveImageHistory:
             "byte_size": sum(map(len, entry.images)),
             "sha256s": digests,
         }
-        encoded = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        try:
+            encoded = seal_text(json.dumps(meta, ensure_ascii=False, separators=(",", ":"))).encode("utf-8")      # H495
+        except SealUnavailable:                  # kept in memory only, like any entry that cannot be written
+            _unlink_handle_files(root, handle)
+            return
         if not _atomic_write_private(root / f"{handle}.json", encoded):
             _unlink_handle_files(root, handle)
 
@@ -632,7 +637,7 @@ def purge_expired_composer_vision(
             continue
         expired = False
         try:
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+            meta = json.loads(open_text(meta_file.read_text(encoding="utf-8")))
             expires_at = float(meta.get("expires_at", 0.0))
             created_at = float(meta.get("created_at", meta_file.stat().st_mtime))
             if expires_at <= current or (cutoff is not None and created_at < cutoff):

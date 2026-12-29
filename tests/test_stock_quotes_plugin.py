@@ -126,10 +126,13 @@ class TestGetQuotes:
         p.client.get = AsyncMock(return_value=_resp(_CSV))
         s = await p.get_summary("AAPL MSFT")
         assert "AAPL 211.20" in s and "not advice" in s.lower()
+        # the owner reads when the price was taken and that it is not a live one
+        assert "2026-07-18 22:00:04" in s and "delayed" in s
 
         p.client.get = AsyncMock(side_effect=httpx.ConnectError("boom"))
         s2 = await p.get_summary("AAPL")
         assert "unavailable" in s2.lower()
+        assert "2026-07-18" not in s2          # no time is claimed for a quote it does not have
         await p.close()
 
 

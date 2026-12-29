@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { boardPath, kanbanEventsUrl, uploadAttachment, downloadAttachment, createKanbanSocket } from './panels/kanban/api';
+import { apiFetchOnce } from './api/client';
+import { boardPath, kanbanEventsQuery, uploadAttachment, downloadAttachment, createKanbanSocket } from './panels/kanban/api';
 
 vi.mock('./api/client', () => ({
-  apiGet: vi.fn(), apiPost: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn(), getAdminToken: () => 'test-admin', getToken: () => 'test-user',
+  apiFetchOnce: vi.fn(), apiGet: vi.fn(), apiPost: vi.fn(), apiPatch: vi.fn(), apiDelete: vi.fn(), getAdminToken: () => 'test-admin', getToken: () => 'test-user',
+  editedProfileHeader: () => ({}), profileReading: () => null, namedWrite: (_method: string, _path: string, sent: unknown) => sent,
 }));
 vi.mock('./base-path', () => ({ appUrl: (path: string) => `/v2${path}` }));
 
@@ -11,22 +13,45 @@ describe('Kanban transport', () => {
 
   it('scopes board and event URLs to the selected slug and snapshot cursor', () => {
     expect(boardPath('team one')).toBe('/api/kanban/board?board=team+one');
-    expect(kanbanEventsUrl('team one', 43)).toBe('ws://localhost:3000/v2/api/kanban/events?board=team+one&since=43');
+    expect(kanbanEventsQuery('team one', 43)).toBe('board=team+one&since=43');
   });
 
-  it('rejects stale socket frames after a board switch and closes the old socket', () => {
+  it('opens each board with a ticket of its own, never the owner token, and rejects stale frames', async () => {
     const sockets: FakeSocket[] = [];
     vi.stubGlobal('WebSocket', class extends FakeSocket { constructor(url: string, protocols: string[]) { super(url, protocols); sockets.push(this); } });
+    let issued = 0;
+    vi.mocked(apiFetchOnce).mockImplementation(async () => Response.json({ ticket: String(++issued).repeat(64) }));
     const onFrame = vi.fn();
     const first = createKanbanSocket('alpha', 7, onFrame);
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
     first.close();
     const second = createKanbanSocket('beta', 9, onFrame);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
     sockets[0].emit({ events: [{ id: 8 }] });
     sockets[1].emit({ events: [{ id: 10 }] });
     expect(sockets[0].closed).toBe(true);
     expect(onFrame).toHaveBeenCalledTimes(1);
-    expect(sockets[1].protocols).toEqual(['nerva-kanban', 'nerva-admin.test-admin']);
+    expect(sockets[1].url).toBe('ws://localhost:3000/v2/api/kanban/events?board=beta&since=9');
+    expect(sockets[1].protocols).toEqual(['nerva-kanban', 'nerva-ticket.' + '2'.repeat(64)]);
+    expect(apiFetchOnce).toHaveBeenCalledWith('/api/kanban/events/ticket', { method: 'POST', admin: true });
     second.close();
+  });
+
+  it('tries again later when the hub gives no ticket, and opens nothing once the board was left', async () => {
+    const sockets: FakeSocket[] = [];
+    vi.stubGlobal('WebSocket', class extends FakeSocket { constructor(url: string, protocols: string[]) { super(url, protocols); sockets.push(this); } });
+    vi.mocked(apiFetchOnce).mockImplementation(async () => new Response('{}', { status: 401 }));
+    const lost = vi.fn();
+    createKanbanSocket('alpha', 7, vi.fn(), lost);
+    await vi.waitFor(() => expect(lost).toHaveBeenCalledTimes(1));
+    expect(sockets).toHaveLength(0);
+    let answer!: (r: Response) => void;
+    vi.mocked(apiFetchOnce).mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const left = createKanbanSocket('alpha', 7, vi.fn(), lost);
+    left.close();
+    answer(Response.json({ ticket: '3'.repeat(64) }));
+    await vi.waitFor(() => expect(sockets[0]?.closed).toBe(true));
+    expect(lost).toHaveBeenCalledTimes(1);
   });
 
   it('uploads exactly one multipart file and downloads by integer attachment ID with admin auth', async () => {

@@ -325,3 +325,14 @@ describe('a consequence\'s term column (--n-term-max, contract §3)', () => {
     expect(selectors).not.toContain('ledger');
   });
 });
+
+/* Text in an <svg> is black until a rule gives it a fill: the names on the lines of the memory page's
+   sample map were, in every dark theme (H617). */
+it('every class of drawn text on the pages has a fill from the palette', () => {
+  const src = join(process.cwd(), 'src');
+  const drawn = readdirSync(src).filter((name) => name.endsWith('.tsx'))
+    .flatMap((name) => [...readFileSync(join(src, name), 'utf8').matchAll(/<text\b[^>]*className="([\w-]+)"/g)].map((m) => m[1]));
+  expect(drawn).toContain('kg-edge-label');
+  const css = strip(readFileSync(join(src, 'styles.css'), 'utf8'));
+  expect(drawn.filter((name) => !new RegExp(`\\.${name}\\s*\\{[^}]*fill:\\s*var\\(`).test(css))).toEqual([]);
+});

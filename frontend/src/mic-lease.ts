@@ -3,7 +3,7 @@
    The hub keeps one lease per device (agents/core/voice/mic.py): a browser on the hub's
    own machine shares the hub's microphone, so its hands-free loop and the hub's wake-word
    listener cannot both open it. Before the loop takes the microphone it arms a lease as
-   `hud:<this tab>`; while it runs it renews the lease (a lease not renewed for 45 s
+   `hud:<this tab>`; while it runs it renews the lease (a lease not renewed for 75 s
    lapses); when it stops it releases it.
 
    Only the hub's own refusal stops the loop: 403 (the owner has not allowed the HUD to
@@ -34,7 +34,7 @@ export function micClientId(): string {
   }
 }
 
-export type MicLease = { ok: true } | { ok: false; code: 'not_consented' | 'mic_busy'; holder?: string; message: string };
+export type MicLease = { ok: true } | { ok: false; code: 'not_consented' | 'mic_busy' | 'mic_stopped'; holder?: string; message: string };
 
 function headers(): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -43,13 +43,14 @@ function headers(): Record<string, string> {
   return h;
 }
 
-/** Arm (or renew) this tab's lease. `ok` unless the hub refused it. */
-export async function armMic(takeOver = false): Promise<MicLease> {
+/** Arm (or renew) this tab's lease. `ok` unless the hub refused it. *renew*: nobody asked anew, so a microphone that
+    somebody stopped from another place (H602) is refused. */
+export async function armMic(takeOver = false, renew = false): Promise<MicLease> {
   let res: any;
   try {
     res = await fetch(appUrl(MIC_ARM), {
       method: 'POST', headers: headers(),
-      body: JSON.stringify({ surface: 'hud', client: micClientId(), take_over: takeOver }),
+      body: JSON.stringify({ surface: 'hud', client: micClientId(), take_over: takeOver, ...(renew ? { renew: true } : {}) }),
     });
   } catch {
     return { ok: true };                                    // the hub is out of reach: STT will say so
@@ -61,6 +62,7 @@ export async function armMic(takeOver = false): Promise<MicLease> {
     return { ok: false, code: 'not_consented',
       message: 'The HUD may not open a microphone: the owner has not allowed it (Settings → voice → mic_surfaces).' };
   }
+  if (body?.error === 'mic_stopped') return { ok: false, code: 'mic_stopped', message: 'The microphone was stopped from another place.' };
   const holder = String(body?.holder?.surface || 'another surface');
   return { ok: false, code: 'mic_busy', holder, message: `The microphone is held by ${holder}.` };
 }

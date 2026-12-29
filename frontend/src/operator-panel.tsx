@@ -1,8 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { say } from './romanian/words';
 
 import { apiGet, apiPost } from './api/client';
 import { appUrl } from './base-path';
+import { isWritten, pageDialog, PageQuestion, WrittenStepField, writtenStep, type PageDialog, type WrittenStep } from './browser-page-questions';
+import { BrowserRecordings, useBrowserRecordings, videoSize } from './browser-recordings';
+import { navigatePage } from './hud-routing';
 import {
+  DESKTOP_ACTIONS,
+  DESKTOP_FOREGROUND_ACTIONS,
+  DESKTOP_READ_ACTIONS,
   canonicalizeDesktopSteps,
   desktopPlanSignature,
   reduceDesktopOutcome,
@@ -12,7 +19,12 @@ import {
   type DesktopOutcome,
   type SafeDesktopResult,
 } from './operator-contract';
+import {
+  DesktopHoldBar, DesktopStepFields, EMPTY_DESKTOP_DRAFT, describeDesktopStep, desktopPrimaryLabel, draftedDesktopStep,
+} from './operator-desktop';
 import { note } from './panel-kit';
+import { approvalQueued } from './preview/pages';
+import { remember } from './preview/remembered';
 import { LABEL, LABEL_STRONG } from './theme/type';
 
 type BrowserAction = 'navigate' | 'extract' | 'click' | 'type' | 'submit';
@@ -41,6 +53,7 @@ interface BrowserSessionView {
   refs: { ref: string; role: string; name: string }[];
   active: boolean;
   paused?: boolean;
+  dialog?: PageDialog | null;
   expires_in: number;
 }
 
@@ -49,8 +62,11 @@ interface BrowserTaskOutcome {
   ok?: boolean;
   steps?: number;
   reason?: string;
+  detail?: string;
+  error?: string;
   observations?: BrowserObservation[];
   observations_truncated?: boolean;
+  recording?: string;
 }
 
 type BrowserObservation =
@@ -58,7 +74,13 @@ type BrowserObservation =
       dropped?: number; truncated?: boolean }
   | { action: 'get_images'; images: { source_url: string; alt: string; width: number;
       height: number; fetchable: boolean; frame_origin: string; ref?: string }[];
-      dropped?: number; truncated?: boolean };
+      dropped?: number; truncated?: boolean }
+  | { action: WrittenStep; text: string; dropped?: number; truncated?: boolean };
+
+const OBSERVED: Record<string, string> = {
+  console: 'Console', get_images: 'Visible images', read_js: 'Script read', execute_js: 'Script result',
+  vision: 'The image model says',
+};
 
 function safeBrowserOrigin(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 253 || /[\u0000-\u0020\u007f]/.test(value)) return false;
@@ -110,6 +132,9 @@ function safeBrowserObservations(value: unknown): BrowserObservation[] {
             ? { ref: item.ref } : {}) }));
       return [{ action: 'get_images', images, ...dropped, ...truncated }];
     }
+    if (typeof raw.action === 'string' && isWritten(raw.action) && typeof raw.text === 'string') {
+      return [{ action: raw.action, text: raw.text.slice(0, 4_000), ...truncated }];
+    }
     return [];
   });
 }
@@ -133,14 +158,10 @@ interface DesktopOutcomeView {
 const MAX_STEPS = 20;
 const MAX_URL = 2_000;
 const MAX_DOMAIN = 253;
+const KEYS_EXAMPLE = 'ctrl+s';
 const MAX_SELECTOR = 512;
 const MAX_TYPE_TEXT = 4_000;
 
-/** ToolRPC answers a queued browser approval with 422 approval_required and the task id:
-    the task was created, so it is the expected answer, not a failed action (#1321 review). */
-const approvalQueued = (status: number, body: unknown): boolean =>
-  status === 422 && isRecord(body) && body.reason === 'approval_required'
-  && Number.isSafeInteger(body.task_id) && Number(body.task_id) > 0;
 const MAX_REASON = 240;
 const BROWSER_DECISIONS = new Set(['run', 'approve', 'block']);
 
@@ -182,17 +203,19 @@ function boundedError(error: unknown): string {
   return 'request_failed';
 }
 
+/** The run's video in one line: its file, or why there is none. */
+function describeRecording(value: unknown): string {
+  if (!isRecord(value)) return '';
+  if (typeof value.file === 'string' && typeof value.bytes === 'number') {
+    return `Video: ${value.file.slice(0, 64)} · ${videoSize(value.bytes)}${value.stopped_early === true ? ' · stopped at the size limit' : ''}`;
+  }
+  return `No video was kept: ${boundedString(value.reason, 64) || 'unknown'}`;
+}
+
 function describeBrowserStep(step: BrowserStep): string {
   if (step.action === 'navigate') return `navigate · ${step.url}`;
   if (step.action === 'type') return `type · ${step.selector}`;
   return `${step.action} · ${step.selector}`;
-}
-
-function describeDesktopStep(step: CanonicalDesktopStep): string {
-  if (step.action === 'read' || step.action === 'locate') return `${step.action} · ${step.args.query}`;
-  if (step.action === 'type') return `type · ${step.args.name}`;
-  if (step.action === 'click') return `click · ${step.args.name}`;
-  return `launch · ${step.args.app}`;
 }
 
 function cloneBrowserPlan(plan: BrowserStep[]): BrowserStep[] {
@@ -254,7 +277,7 @@ function sanitizeDesktopPreview(value: unknown, snapshot: CanonicalDesktopStep[]
   for (let index = 0; index < snapshot.length; index += 1) {
     const raw = value.steps[index];
     const action = snapshot[index].action;
-    const expectedMutating = action === 'click' || action === 'type' || action === 'launch';
+    const expectedMutating = !DESKTOP_READ_ACTIONS.has(action);
     if (
       !isRecord(raw)
       || typeof raw.action !== 'string'
@@ -320,6 +343,9 @@ function DesktopOutcomeRegion({ value }: { value: DesktopOutcomeView | null }) {
   return (
     <div role={outcome === 'unknown' ? 'alert' : 'status'} aria-label="desktop outcome" style={{ marginTop: 8 }}>
       <div style={{ ...note, color: outcome === 'executed' ? 'var(--green)' : outcome === 'unknown' ? 'var(--red)' : 'var(--amber)' }}>{headline}</div>
+      {(outcome === 'blocked' || outcome === 'failed') && result.detail && (
+        <div style={{ ...note, color: 'var(--ink-2)', marginTop: 4 }}>{result.detail}</div>
+      )}
       {outcome === 'unknown' && (
         <>
           <div role="note" aria-label="submission error detail" style={{ ...note, color: 'var(--ink-2)', marginTop: 4 }}>
@@ -343,6 +369,9 @@ function DesktopOutcomeRegion({ value }: { value: DesktopOutcomeView | null }) {
           {result.ran.map((step, index) => (
             <li key={`${index}:${step.action || 'unknown'}`} style={note}>
               <span>{[step.action || 'unknown', step.status, step.reason].filter(Boolean).join(' · ')}</span>
+              {step.detail && <div style={{ color: 'var(--ink-2)' }}>{step.detail}</div>}
+              {step.result?.focusKept === false && <div style={{ color: 'var(--ink-2)' }}>The program came to the front of the screen.</div>}
+              {step.result?.open?.map((line, at) => <div key={at} style={{ color: 'var(--ink-2)' }}>{line}</div>)}
               {step.result?.text && <div style={{ color: 'var(--ink-2)' }}>{step.result.text}</div>}
               {step.result?.element && (
                 <div style={{ color: 'var(--ink-2)' }}>
@@ -379,6 +408,7 @@ export function OperatorPanel() {
   const browserPreviewRequestRef = useRef(0);
   const [browserBusy, setBrowserBusy] = useState<'check' | 'preview' | 'run' | 'session' | null>(null);
   const [browserError, setBrowserError] = useState<string | null>(null);
+  const [recordRun, setRecordRun] = useState(false);
   const [browserAvailable, setBrowserAvailable] = useState(false);
   const [browserOwnerAvailable, setBrowserOwnerAvailable] = useState(false);
   const [browserRunTaskId, setBrowserRunTaskId] = useState<number | null>(null);
@@ -388,7 +418,8 @@ export function OperatorPanel() {
   const [browserSessions, setBrowserSessions] = useState<BrowserSessionView[]>([]);
   const [browserSessionId, setBrowserSessionId] = useState('');
   const [browserSessionNotice, setBrowserSessionNotice] = useState<{ id: string; text: string } | null>(null);
-  const [browserSessionAction, setBrowserSessionAction] = useState<'snapshot' | 'console' | 'get_images' | 'click' | 'scroll' | 'back' | 'press'>('snapshot');
+  const [browserSessionAction, setBrowserSessionAction] = useState<'snapshot' | 'console' | 'get_images' | 'click' | 'scroll' | 'back' | 'press' | WrittenStep>('snapshot');
+  const [browserSessionWords, setBrowserSessionWords] = useState('');
   const [browserSessionRef, setBrowserSessionRef] = useState('');
   const shownSessionRef = useRef('');
   useEffect(() => {
@@ -418,7 +449,7 @@ export function OperatorPanel() {
         && typeof item.origin === 'string' && Number.isSafeInteger(item.generation)
         && Array.isArray(item.refs) && typeof item.active === 'boolean'
         && (item.paused === undefined || typeof item.paused === 'boolean')
-        && typeof item.expires_in === 'number').slice(0, 4);
+        && typeof item.expires_in === 'number').slice(0, 4).map((item) => ({ ...item, dialog: pageDialog(item.dialog) }));
       setBrowserSessions(safe);
       setBrowserSessionId((old) => safe.some((item) => item.id === old) ? old : (safe[0]?.id || ''));
     } catch {
@@ -447,19 +478,26 @@ export function OperatorPanel() {
         ...(typeof value.ok === 'boolean' ? { ok: value.ok } : {}),
         ...(Number.isSafeInteger(value.steps) && Number(value.steps) >= 0 ? { steps: Number(value.steps) } : {}),
         ...(typeof value.reason === 'string' ? { reason: value.reason.slice(0, MAX_REASON) } : {}),
+        ...(typeof value.detail === 'string' ? { detail: value.detail.slice(0, 600) } : {}),
+        ...(typeof value.error === 'string' ? { error: value.error.slice(0, 300) } : {}),
         ...(Array.isArray(value.observations) ? { observations: safeBrowserObservations(value.observations) } : {}),
         ...(typeof value.observations_truncated === 'boolean'
           ? { observations_truncated: value.observations_truncated } : {}),
+        ...(isRecord(value.recording) ? { recording: describeRecording(value.recording) } : {}),
       });
     }).catch(() => { /* A missing task never becomes a success claim. */ });
     void refresh();
     const timer = window.setInterval(() => { void refresh(); }, 5_000);
     return () => { live = false; window.clearInterval(timer); };
   }, [browserRunTaskId]);
+  const recordings = useBrowserRecordings();
+  // A finished run may have added a video.
+  useEffect(() => { if (browserTaskOutcome?.recording) void recordings.reload(); }, [browserTaskOutcome?.recording]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [desktopAction, setDesktopAction] = useState<CanonicalDesktopAction>('read');
   const [desktopPrimary, setDesktopPrimary] = useState('');
   const [desktopTypeText, setDesktopTypeText] = useState('');
+  const [desktopDraft, setDesktopDraft] = useState(EMPTY_DESKTOP_DRAFT);
   const [desktopSteps, setDesktopSteps] = useState<CanonicalDesktopStep[]>([]);
   const desktopStepsRef = useRef<CanonicalDesktopStep[]>([]);
   const desktopRevisionRef = useRef(0);
@@ -630,8 +668,11 @@ export function OperatorPanel() {
       }
       // Execution policy and pinned hosts are resolved by the server. The editable
       // dry-run allowlist is intentionally absent from this request.
-      const raw = await apiPost('/api/toolrpc/call', { tool: 'browser_run', args: { steps: stored } },
+      const record = recordRun && recordings.state?.available === true;
+      const raw = await apiPost('/api/toolrpc/call',
+        { tool: 'browser_run', args: { steps: stored, ...(record ? { record: true } : {}) } },
         { accept: approvalQueued });
+      setRecordRun(false);        // the box is for one run
       if (revision !== browserPreviewRevisionRef.current) return;
       if (!isRecord(raw) || raw.reason !== 'approval_required'
           || !Number.isSafeInteger(raw.task_id) || Number(raw.task_id) <= 0) {
@@ -644,9 +685,10 @@ export function OperatorPanel() {
       if (isRecord(body) && body.reason === 'approval_required'
           && Number.isSafeInteger(body.task_id) && Number(body.task_id) > 0) {
         setBrowserRunTaskId(Number(body.task_id));
+        setRecordRun(false);
       } else {
         setBrowserError(isRecord(body) && typeof body.reason === 'string'
-          ? body.reason.slice(0, MAX_REASON) : boundedError(error));
+          ? boundedString(body.detail, 300) || body.reason.slice(0, MAX_REASON) : boundedError(error));
       }
     } finally {
       setBrowserBusy(null);
@@ -672,7 +714,7 @@ export function OperatorPanel() {
         setBrowserRunTaskId(Number(body.task_id));
       } else {
         setBrowserError(isRecord(body) && typeof body.reason === 'string'
-          ? body.reason.slice(0, MAX_REASON) : boundedError(error));
+          ? boundedString(body.detail, 400) || body.reason.slice(0, MAX_REASON) : boundedError(error));
       }
     } finally {
       setBrowserBusy(null);
@@ -693,6 +735,10 @@ export function OperatorPanel() {
     const action = browserSessionAction;
     const live = browserSessions.find((item) => item.id === browserSessionId);
     if (live?.paused) return setBrowserError('Session paused for handoff / Sesiune în pauză pentru predare');
+    if (isWritten(action)) {
+      if (!browserSessionWords.trim()) return setBrowserError(say(action === 'vision' ? 'Enter a question' : 'Enter a script'));
+      return void queueBrowserSession({ mode: 'act', session_id: browserSessionId, steps: [writtenStep(action, browserSessionWords)] });
+    }
     if (!['snapshot', 'console', 'get_images', 'back'].includes(action)
         && (!/^@e[1-9][0-9]{0,5}$/.test(browserSessionRef)
           || !live?.refs.some((item) => isRecord(item) && item.ref === browserSessionRef))) {
@@ -757,21 +803,21 @@ export function OperatorPanel() {
     setDesktopError(null);
     if (desktopStepsRef.current.length >= MAX_STEPS) return setDesktopError('Desktop plans are capped at 20 steps');
     const primary = desktopPrimary.trim();
-    if (!primary) return setDesktopError('Enter the required desktop target');
+    if (!primary && desktopPrimaryLabel(desktopAction)) return setDesktopError('Enter the required desktop target');
     if (primary.length > MAX_SELECTOR) return setDesktopError('Desktop query and name fields are capped at 512 characters');
     if (desktopAction === 'type' && desktopTypeText.length > MAX_TYPE_TEXT) {
       return setDesktopError('Desktop type text is capped at 4,000 characters');
     }
-    let raw: unknown;
-    if (desktopAction === 'read' || desktopAction === 'locate') raw = { action: desktopAction, args: { query: desktopPrimary } };
-    if (desktopAction === 'click') raw = { action: desktopAction, args: { name: desktopPrimary } };
-    if (desktopAction === 'type') raw = { action: desktopAction, args: { name: desktopPrimary, text: desktopTypeText } };
-    if (desktopAction === 'launch') raw = { action: desktopAction, args: { app: desktopPrimary } };
+    if (DESKTOP_FOREGROUND_ACTIONS.has(desktopAction) && !desktopDraft.foreground) {
+      return setDesktopError('This action takes the front of the screen or the pointer. Tick the box that allows it');
+    }
     try {
-      const [step] = canonicalizeDesktopSteps([raw]);
+      const [step] = canonicalizeDesktopSteps([draftedDesktopStep(desktopAction, desktopPrimary, desktopTypeText, desktopDraft)]);
       replaceDesktopSteps([...desktopStepsRef.current, step]);
       setDesktopPrimary('');
       setDesktopTypeText('');
+      // The window stays for the next step; what was allowed was allowed for this one only.
+      setDesktopDraft({ ...EMPTY_DESKTOP_DRAFT, window: desktopDraft.window });
     } catch {
       setDesktopError('Desktop step is outside the governed action contract');
     }
@@ -848,8 +894,7 @@ export function OperatorPanel() {
   };
 
   const browserPrimaryLabel = browserAction === 'navigate' ? 'Browser step URL' : 'Browser selector';
-  const desktopPrimaryLabel = desktopAction === 'read' || desktopAction === 'locate'
-    ? 'Desktop query' : desktopAction === 'launch' ? 'Desktop app id' : 'Desktop element name';
+  const desktopLabel = desktopPrimaryLabel(desktopAction);
 
   return (
     <div className="panel" style={{ marginBottom: 'var(--gap)', breakInside: 'avoid' }}>
@@ -903,7 +948,7 @@ export function OperatorPanel() {
               onChange={(event) => { setBrowserAction(event.target.value as BrowserAction); setBrowserPrimary(''); setBrowserTypeText(''); }}
               style={inputStyle}
             >
-              {(['navigate', 'extract', 'click', 'type', 'submit'] as BrowserAction[]).map((action) => <option key={action}>{action}</option>)}
+              {(['navigate', 'extract', 'click', 'type', 'submit'] as BrowserAction[]).map((action) => <option key={action} value={action}>{say(action)}</option>)}
             </select>
             <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-browser-primary">{browserPrimaryLabel}</label>
             <input
@@ -951,6 +996,16 @@ export function OperatorPanel() {
               </li>
             ))}
           </ol>
+          {recordings.state && <div style={{ ...note, marginBottom: 6 }}>
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input type="checkbox" checked={recordRun && recordings.state.available}
+                disabled={browserBusy !== null || !recordings.state.available}
+                onChange={(event) => setRecordRun(event.target.checked)} />
+              Record this run as a video
+            </label>
+            {!recordings.state.available && <div>{recordings.state.detail || recordings.state.reason}</div>}
+            {recordRun && recordings.state.available && <div role="note" aria-label="Recording privacy">{recordings.state.note}</div>}
+          </div>}
           <div style={{ display: 'flex', gap: 6 }}>
             <button className="tool-btn" type="button" disabled={browserBusy !== null} onClick={checkPolicy}>check policy</button>
             <button className="tool-btn" type="button" disabled={browserBusy !== null} onClick={previewBrowserPlan}>preview browser plan</button>
@@ -965,18 +1020,24 @@ export function OperatorPanel() {
             Browser task {browserRunTaskId}: {browserTaskOutcome.status}
             {browserTaskOutcome.ok === true ? ` · ${browserTaskOutcome.steps ?? 0} steps completed` : ''}
             {browserTaskOutcome.ok === false ? ` · ${browserTaskOutcome.reason || 'browser_failed'}` : ''}
+            {browserTaskOutcome.detail ? <><br />{browserTaskOutcome.detail}</> : null}
+            {browserTaskOutcome.error ? <><br />The page said: {browserTaskOutcome.error}</> : null}
           </p>}
+          {browserTaskOutcome?.recording && <p style={note}>{browserTaskOutcome.recording}</p>}
+          <BrowserRecordings recordings={recordings} />
           {browserTaskOutcome?.observations && browserTaskOutcome.observations.length > 0 &&
             <section aria-label="browser observations" style={note}>
               <strong style={LABEL_STRONG}>Untrusted browser observations</strong>
               {browserTaskOutcome.observations.map((observation, index) =>
                 <div key={`${index}:${observation.action}`}>
-                  <div>{observation.action === 'console' ? 'Console' : 'Visible images'}
+                  <div>{OBSERVED[observation.action]}
                     {observation.dropped ? ` · ${observation.dropped} dropped` : ''}
                     {observation.truncated ? ' · truncated' : ''}</div>
                   {observation.action === 'console' ?
                     <ol style={mono}>{observation.records.map((record, row) =>
                       <li key={row}>{record.level} · {record.source_origin || 'unknown origin'} · {record.text}</li>)}</ol>
+                    : observation.action !== 'get_images' ?
+                      <pre style={{ ...mono, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0 }}>{observation.text}</pre>
                     : <ol style={mono}>{observation.images.map((item, row) =>
                       <li key={row}>{item.alt} · {item.frame_origin} · {item.width}×{item.height}
                         {item.ref ? ` · ${item.ref}` : ''}
@@ -998,13 +1059,18 @@ export function OperatorPanel() {
                   ? 'Paused for handoff / Pauză pentru predare'
                   : 'Active session; actions require approval / Sesiune activă; acțiunile necesită aprobare'}
             </p>
+            {selectedBrowserSession?.dialog && <PageQuestion dialog={selectedBrowserSession.dialog}
+              disabled={browserBusy !== null || selectedBrowserSession.paused === true}
+              onAnswer={(step) => { void queueBrowserSession({ mode: 'act', session_id: browserSessionId, steps: [step] }); }} />}
             <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-browser-session-action">Session action</label>
             <select id="operator-browser-session-action" value={browserSessionAction}
               onChange={(event) => setBrowserSessionAction(event.target.value as typeof browserSessionAction)}>
-              {(['snapshot', 'console', 'get_images', 'click', 'scroll', 'back', 'press'] as const).map((action) =>
-                <option key={action} value={action}>{action}</option>)}
+              {(['snapshot', 'console', 'get_images', 'click', 'scroll', 'back', 'press', 'read_js', 'execute_js', 'vision'] as const).map((action) =>
+                <option key={action} value={action}>{say(action)}</option>)}
             </select>
-            {!['snapshot', 'console', 'get_images', 'back'].includes(browserSessionAction) && <>
+            {isWritten(browserSessionAction) && <WrittenStepField action={browserSessionAction}
+              value={browserSessionWords} onChange={setBrowserSessionWords} />}
+            {!isWritten(browserSessionAction) && !['snapshot', 'console', 'get_images', 'back'].includes(browserSessionAction) && <>
               <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-browser-session-ref">Observed element</label>
               <select id="operator-browser-session-ref" value={browserSessionRef}
                 onChange={(event) => setBrowserSessionRef(event.target.value)}>
@@ -1031,6 +1097,8 @@ export function OperatorPanel() {
             </button>
             <button className="tool-btn" type="button" disabled={browserBusy !== null}
               onClick={() => { void closeBrowserSession(); }}>Close fresh session</button>
+            <button className="tool-btn" type="button"
+              onClick={() => { remember({ open: true, file: null }); navigatePage('/v2/chat'); }}>See the page beside the conversation</button>
           </div>}
           <Alert value={browserError} />
           <BrowserResult check={browserCheck} preview={browserPreview} />
@@ -1044,27 +1112,33 @@ export function OperatorPanel() {
           <p style={{ ...note, color: 'var(--ink-2)' }}>
             Mutating work is queued through ToolRPC / Decision Inbox; this panel cannot approve it.
           </p>
+          <DesktopHoldBar />
           <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: 6 }}>
             <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-desktop-action">Desktop action</label>
             <select
               id="operator-desktop-action"
               value={desktopAction}
               disabled={desktopBusy === 'run'}
-              onChange={(event) => { setDesktopAction(event.target.value as CanonicalDesktopAction); setDesktopPrimary(''); setDesktopTypeText(''); }}
+              onChange={(event) => { setDesktopAction(event.target.value as CanonicalDesktopAction); setDesktopPrimary(''); setDesktopTypeText(''); setDesktopDraft({ ...EMPTY_DESKTOP_DRAFT, window: desktopDraft.window }); }}
               style={inputStyle}
             >
-              {(['read', 'locate', 'click', 'type', 'launch'] as CanonicalDesktopAction[]).map((action) => <option key={action}>{action}</option>)}
+              {DESKTOP_ACTIONS.map((action) => <option key={action} value={action}>{say(action === 'key' ? 'press a key' : action)}</option>)}
             </select>
-            <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-desktop-primary">{desktopPrimaryLabel}</label>
-            <input
-              id="operator-desktop-primary"
-              aria-label={desktopPrimaryLabel}
-              value={desktopPrimary}
-              disabled={desktopBusy === 'run'}
-              maxLength={desktopAction === 'launch' ? 32 : MAX_SELECTOR}
-              onChange={(event) => setDesktopPrimary(event.target.value)}
-              style={inputStyle}
-            />
+            {desktopLabel && (
+              <>
+                <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-desktop-primary">{desktopLabel}</label>
+                <input
+                  id="operator-desktop-primary"
+                  aria-label={desktopLabel}
+                  value={desktopPrimary}
+                  disabled={desktopBusy === 'run'}
+                  maxLength={desktopAction === 'launch' ? 32 : MAX_SELECTOR}
+                  placeholder={desktopAction === 'key' ? KEYS_EXAMPLE : undefined}
+                  onChange={(event) => setDesktopPrimary(event.target.value)}
+                  style={inputStyle}
+                />
+              </>
+            )}
             {desktopAction === 'type' && (
               <>
                 <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }} htmlFor="operator-desktop-type">Desktop type text</label>
@@ -1087,13 +1161,15 @@ export function OperatorPanel() {
                 />
               </>
             )}
+            <DesktopStepFields action={desktopAction} draft={desktopDraft} disabled={desktopBusy === 'run'}
+              inputStyle={inputStyle} onChange={setDesktopDraft} />
           </div>
           <button className="tool-btn" type="button" disabled={desktopBusy === 'run'} onClick={addDesktopStep} style={{ marginTop: 6 }}>add desktop step</button>
           <ol aria-label="desktop plan" style={{ margin: '5px 0', paddingLeft: 22 }}>
             {desktopSteps.map((step, index) => (
               <li key={index} style={mono}>
                 {describeDesktopStep(step)}
-                {step.action === 'type' ? <> · <span>{step.args.text.length} characters</span></> : null}{' '}
+                {step.action === 'type' ? <> · <span>{String(step.args.text).length} characters</span></> : null}{' '}
                 <button
                   className="tool-btn"
                   type="button"

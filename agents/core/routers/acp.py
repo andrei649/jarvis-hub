@@ -1,6 +1,6 @@
 """G11 — the hub routes behind ``nerva acp`` (an editor's coding agent over ACP).
 
-Five routes, all admin-guarded (the owner's credential, the same one that adds an MCP
+Six routes, all admin-guarded (the owner's credential, the same one that adds an MCP
 server or decides an approval card):
 
 * ``POST /api/acp/sessions`` — open a conversation of its own for an editor folder. The
@@ -25,6 +25,10 @@ server or decides an approval card):
 * ``POST /api/acp/sessions/{id}/lease`` — ``nerva acp`` renews the session's lease every
   minute while the editor is connected. A lease older than five minutes is reaped by a timer
   here (its MCP servers removed); 410 tells the editor the hub no longer holds the session.
+  The answer says which mode the conversation is in.
+* ``POST /api/acp/sessions/{id}/mode`` — the owner chose a mode in the editor (H543): ``plan``
+  puts the conversation in plan mode (``kernel/plan_mode.py``, as ``/plan`` does), ``default``
+  takes it out. There is no mode that asks less than the hub's own settings do.
 * ``DELETE /api/acp/sessions/{id}`` — the editor closed the session: its MCP servers are
   removed and the binding forgotten.
 
@@ -42,14 +46,15 @@ import logging
 import re
 import shlex
 from pathlib import Path
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from agents.core.acp import sessions as acp_sessions
 from agents.core.app_state import get_orch
-from agents.core.routers._deps import admin_guard
+from agents.core.routers._deps import admin_guard, audit_door
 from agents.core.web_helpers import nocache_json
 
 logger = logging.getLogger("jarvis.acp")
@@ -61,6 +66,8 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 #: How long the route waits for a session server's first connect before answering; a
 #: slower one keeps connecting and its tools join the offer at a later turn.
 CONNECT_WAIT_SECONDS = 15.0
+#: A conversation's file larger than this holds messages.
+EMPTY_SNAPSHOT_BYTES = 4096
 
 
 _ANY_SESSION = r"^[A-Za-z0-9_-]{1,128}$"
@@ -81,6 +88,18 @@ class AcpMcpBody(BaseModel):
     command: str = Field(min_length=1, max_length=4096)
     args: list[str] = Field(default_factory=list, max_length=64)
     env: dict[str, str] = Field(default_factory=dict, max_length=32)
+
+
+class AcpModeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    mode: Literal["default", "plan"]
+
+
+async def _mode(session_id: str) -> str:
+    """The mode the kernel holds the conversation to now."""
+    from agents.core.kernel import plan_mode
+
+    return "plan" if await asyncio.to_thread(plan_mode.default_store().is_active, session_id) else "default"
 
 
 def _editor_folder(raw: str) -> tuple[Path | None, str | None]:
@@ -120,6 +139,9 @@ async def _open_conversation(orch, session_id: str) -> None:
             conversation.current_session_id = previous
     if getattr(conversation, "persist", False):
         await asyncio.to_thread(conversation._save_snapshot, sid)
+    from agents.core.extensions.events import tell_session_moved
+
+    tell_session_moved(None, sid)
 
 
 _REAPER: asyncio.Task | None = None
@@ -189,21 +211,25 @@ async def acp_open_session(body: AcpSessionBody):
         logger.warning("editor conversation could not be opened", exc_info=True)
         return JSONResponse({"error": "session_unavailable"}, status_code=503)
     _ensure_reaper(orch)
-    return _opened(record, folder)
+    return await _opened(record, folder)
 
 
-def _opened(record, folder: Path, **extra):
+async def _opened(record, folder: Path, **extra):
     """The binding's answer. ``holder`` is the token the editor presents on the lease,
     close and MCP routes (H542 review m1); only this response carries it."""
     return nocache_json({"ok": True, "session_id": record.session_id, "cwd": str(folder),
-                         "holder": record.holder, "lease_seconds": acp_sessions.LEASE_SECONDS, **extra})
+                         "holder": record.holder, "lease_seconds": acp_sessions.LEASE_SECONDS,
+                         "mode": await _mode(record.session_id), **extra})
 
 
-def _holder_refusal(session_id: str, holder: str | None):
-    """None when *holder* holds the live binding of *session_id*; else the refusal."""
+def _holder_refusal(session_id: str, holder: str | None, request: Request | None):
+    """None when *holder* holds the live binding of *session_id*; else the refusal, which is a
+    row in the audit (H512) when it came over HTTP."""
     if acp_sessions.get(session_id) is None:
         return None
     if not acp_sessions.holds(session_id, holder):
+        if request is not None:
+            audit_door(request, "editor", ok=False, supplied=bool(holder))
         return JSONResponse({"error": "not_holder"}, status_code=409)
     return None
 
@@ -229,7 +255,7 @@ async def _load(orch, session_id: str, folder: Path):
         logger.warning("editor conversation could not be loaded", exc_info=True)
         return JSONResponse({"error": "session_unavailable"}, status_code=503)
     _ensure_reaper(orch)
-    return _opened(record, folder, loaded=True)
+    return await _opened(record, folder, loaded=True)
 
 
 def _never_used(orch, session_id: str) -> bool:
@@ -246,10 +272,22 @@ def _never_used(orch, session_id: str) -> bool:
             if conn.execute("SELECT 1 FROM session_continuations WHERE session_id=?",
                             (session_id,)).fetchone() is not None:
                 return False
-    if not (persistence.memory_dir() / f"{session_id}.json").exists():
+    try:
+        if (persistence.memory_dir() / f"{session_id}.json").stat().st_size > EMPTY_SNAPSHOT_BYTES:
+            return False                # not worth reading whole for a list of conversations
+    except FileNotFoundError:
         return True
     snapshot = persistence.load_memory_snapshot(session_id)
     return snapshot.get("turns") == [] and snapshot.get("rewound") is not True
+
+
+def _unwritten(orch, session_id: str) -> bool:
+    """Nobody wrote in this conversation yet. One that cannot be read counts as written in."""
+    try:
+        return not orch.memory.conversation.sessions.get(session_id) and _never_used(orch, session_id)
+    except Exception:
+        logger.debug("whether an editor conversation is empty could not be read", exc_info=True)
+        return False
 
 
 async def _fork(orch, source: str, folder: Path):
@@ -283,7 +321,7 @@ async def _fork(orch, source: str, folder: Path):
     except Exception:
         logger.warning("forked editor conversation could not be listed", exc_info=True)
     _ensure_reaper(orch)
-    return _opened(record, folder, forked_from=source)
+    return await _opened(record, folder, forked_from=source)
 
 
 @router.get("/api/acp/sessions", dependencies=[Depends(admin_guard)])
@@ -299,28 +337,76 @@ async def acp_list_sessions(cwd: str | None = None, cursor: str | None = None):
         if not cursor.isdigit() or len(cursor) > 6:
             return JSONResponse({"error": "invalid_cursor"}, status_code=400)
         offset = int(cursor)
-    rows, following = await asyncio.to_thread(acp_sessions.listing, folder, offset=offset)
+    orch = get_orch()
+    checkpoints = getattr(orch, "checkpoints", None)
+
+    def page():
+        found, rest = acp_sessions.listing(folder, offset=offset)
+        named = getattr(checkpoints, "session_title", None)
+        # The name is the one the HUD shows; an empty conversation is one nobody wrote in yet
+        # (an editor opens one for every chat), and `nerva acp` leaves it out of the editor's list.
+        return [{**row, "title": named(row["session_id"])["title"] if callable(named) else "",
+                 "empty": _unwritten(orch, row["session_id"])} for row in found], rest
+
+    rows, following = await asyncio.to_thread(page)
     return nocache_json({"sessions": rows, "next_cursor": None if following is None else str(following)})
 
 
 @router.post("/api/acp/sessions/{session_id}/lease", dependencies=[Depends(admin_guard)])
-async def acp_renew_session(session_id: str, holder: str | None = Header(None, alias="X-ACP-Holder")):
+async def acp_renew_session(session_id: str, holder: str | None = Header(None, alias="X-ACP-Holder"),
+                            request: Request = None):
     """`nerva acp` renews its sessions' lease while the editor is connected; a session
     whose lease runs out is reaped (its MCP servers removed) and refused from then on.
     Only the editor holding the binding renews it (``X-ACP-Holder``)."""
     if re.fullmatch(_SESSION_ID, session_id) is None:
         return JSONResponse({"error": "invalid session_id"}, status_code=400)
-    refused = _holder_refusal(session_id, holder)
+    refused = _holder_refusal(session_id, holder, request)
     if refused is not None:
         return refused
     if not acp_sessions.renew(session_id):
         return JSONResponse({"error": "editor_session_closed"}, status_code=410)
-    return nocache_json({"ok": True, "lease_seconds": acp_sessions.LEASE_SECONDS})
+    return nocache_json({"ok": True, "lease_seconds": acp_sessions.LEASE_SECONDS, "mode": await _mode(session_id)})
+
+
+@router.post("/api/acp/sessions/{session_id}/mode", dependencies=[Depends(admin_guard)])
+async def acp_set_session_mode(session_id: str, body: AcpModeBody,
+                               holder: str | None = Header(None, alias="X-ACP-Holder"),
+                               request: Request = None):
+    """The mode the owner chose in the editor that holds the conversation (H543). It counts from
+    the next tool call, also in an answer that already runs."""
+    from agents.core.kernel import plan_mode
+
+    if re.fullmatch(_SESSION_ID, session_id) is None:
+        return JSONResponse({"error": "invalid session_id"}, status_code=400)
+    if acp_sessions.get(session_id) is None:
+        return JSONResponse({"error": "editor_session_closed"}, status_code=410)
+    refused = _holder_refusal(session_id, holder, request)
+    if refused is not None:
+        return refused
+    store, audit = plan_mode.default_store(), getattr(get_orch(), "intent_log", None)
+
+    def change() -> None:
+        planning = store.state(session_id) is not None
+        if body.mode == "plan" and not planning:
+            store.enter(session_id, owner=True, by="editor", audit=audit)
+        elif body.mode == "default" and planning:
+            store.exit(session_id, owner=True, by="editor", audit=audit)
+
+    try:
+        await asyncio.to_thread(change)
+    except plan_mode.PlanModeUnreadable:
+        # It holds every conversation read-only. The way out is the owner's own /plan off.
+        return JSONResponse({"error": "plan_mode_unreadable"}, status_code=409)
+    except OSError:
+        logger.warning("the mode of an editor conversation could not be saved", exc_info=True)
+        return JSONResponse({"error": "mode_not_saved"}, status_code=503)
+    return nocache_json({"ok": True, "mode": await _mode(session_id)})
 
 
 @router.post("/api/acp/sessions/{session_id}/mcp", dependencies=[Depends(admin_guard)])
 async def acp_add_session_mcp(session_id: str, body: AcpMcpBody,
-                              holder: str | None = Header(None, alias="X-ACP-Holder")):
+                              holder: str | None = Header(None, alias="X-ACP-Holder"),
+                              request: Request = None):
     """Register an editor-supplied MCP server for this conversation only (H545), for the
     editor holding the binding (``X-ACP-Holder``)."""
     orch = get_orch()
@@ -331,7 +417,7 @@ async def acp_add_session_mcp(session_id: str, body: AcpMcpBody,
     record = acp_sessions.get(session_id)
     if record is None:
         return JSONResponse({"error": "session_not_found"}, status_code=404)
-    refused = _holder_refusal(session_id, holder)
+    refused = _holder_refusal(session_id, holder, request)
     if refused is not None:
         return refused
     from agents.core.routers.mcp import _managed_refusal, _safe_mode_refusal
@@ -388,7 +474,8 @@ async def acp_add_session_mcp(session_id: str, body: AcpMcpBody,
 
 
 @router.delete("/api/acp/sessions/{session_id}", dependencies=[Depends(admin_guard)])
-async def acp_close_session(session_id: str, holder: str | None = Header(None, alias="X-ACP-Holder")):
+async def acp_close_session(session_id: str, holder: str | None = Header(None, alias="X-ACP-Holder"),
+                            request: Request = None):
     """The editor closed the session: remove its MCP servers, forget its folder. Only the
     editor holding the binding closes it (``X-ACP-Holder``); a session no longer held is a
     no-op."""
@@ -397,7 +484,7 @@ async def acp_close_session(session_id: str, holder: str | None = Header(None, a
         return JSONResponse({"error": "not initialized"}, status_code=503)
     if re.fullmatch(_SESSION_ID, session_id) is None:
         return JSONResponse({"error": "invalid session_id"}, status_code=400)
-    refused = _holder_refusal(session_id, holder)
+    refused = _holder_refusal(session_id, holder, request)
     if refused is not None:
         return refused
     removed = await acp_sessions.close(session_id, getattr(orch, "mcp", None))

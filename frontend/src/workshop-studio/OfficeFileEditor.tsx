@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiEditOffice, apiPostOfficePreview } from '../api/client';
+import { isSafeFormula } from './formula';
 
 type Kind = 'docx' | 'xlsx' | 'pptx';
 type Segment = { label: string; text: string; truncated: boolean };
@@ -10,7 +11,6 @@ type BoardFiles = { original: File; current: File; edited: boolean;
 const MAX_FILE = 8 * 1024 * 1024;
 const DB_NAME = 'nerva-workshop-office';
 const STORE = 'board-files';
-const FORMULA = /^=\s*(SUM|AVERAGE|MIN|MAX|COUNT|COUNTA|ROUND)\([A-Z]{1,3}[1-9][0-9]{0,5}(?::[A-Z]{1,3}[1-9][0-9]{0,5})?(?:\s*,\s*(?:[A-Z]{1,3}[1-9][0-9]{0,5}(?::[A-Z]{1,3}[1-9][0-9]{0,5})?|-?[0-9]{1,2}))*\)\s*$/i;
 
 function kindOf(file: File): Kind | null {
   const match = /\.(docx|xlsx|pptx)$/i.exec(file.name);
@@ -148,10 +148,10 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
     if (!selectedTarget || selectedTarget.length > 2048 || replacement.length > 8192 ||
         (kind !== 'xlsx' && !preview.segments[segment]?.text.includes(target)) ||
         (kind === 'xlsx' && (!/^[A-Z]{1,3}[1-9][0-9]{0,6}$/.test(selectedTarget) || !sheet ||
-          (formulaMode && !FORMULA.test(replacement))))) {
+          (formulaMode && !isSafeFormula(replacement))))) {
       setMessage(ro
-        ? 'Verifică mai întâi o țintă și o înlocuire valide. Formulele sigure folosesc SUM, AVERAGE, MIN, MAX, COUNT, COUNTA sau ROUND cu referințe de celule.'
-        : 'Review a valid target and replacement first. Safe formulas use SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, or ROUND with cell references.');
+        ? 'Verifică mai întâi o țintă și o înlocuire valide. Formulele sigure folosesc + - * / ^, paranteze, celule din acest registru (și Foaie!B2) și SUM, AVERAGE, MEDIAN, MIN, MAX, COUNT, COUNTA, ROUND, ABS, RANK, LARGE, SMALL, QUARTILE sau IRR.'
+        : 'Review a valid target and replacement first. Safe formulas use + - * / ^, brackets, cells of this workbook (also Sheet!B2), and SUM, AVERAGE, MEDIAN, MIN, MAX, COUNT, COUNTA, ROUND, ABS, RANK, LARGE, SMALL, QUARTILE, or IRR.');
       return;
     }
     const current = ++generation.current;
@@ -223,10 +223,9 @@ export function OfficeFileEditor({ boardId, lang }: { boardId: string; lang: str
       <pre aria-label={ro ? 'Previzualizare originală' : 'Current preview'}>{preview.segments[segment]?.text}</pre>
       {files.lastEdit && <p>{ro ? 'Ultima editare aplicată' : 'Last applied edit'}: {files.lastEdit.sheet ? `${files.lastEdit.sheet} · ` : ''}
         {files.lastEdit.target} → {files.lastEdit.replacement}</p>}
-      {/* shortcut: XLSX preview does not calculate formulas, upgrade when a trusted local evaluator exists. */}
       {files.lastEdit?.kind === 'xlsx' && files.lastEdit.replacement.startsWith('=') &&
-        <p>{ro ? 'Rezultatul formulei apare după recalcularea fișierului într-o aplicație de calcul tabelar.' :
-          'The formula result appears after a spreadsheet app recalculates the file.'}</p>}
+        <p>{ro ? 'Dacă celula apare goală aici, rezultatul formulei apare când fișierul se deschide într-o aplicație de calcul tabelar.' :
+          'If the cell is empty here, the formula result appears once a spreadsheet app opens the file.'}</p>}
       {preview.segments[segment]?.truncated && <p>{ro ? 'Previzualizare trunchiată; alege un fragment vizibil.' : 'Preview truncated; choose visible text.'}</p>}
       <label>{preview.kind === 'xlsx' ? (ro ? 'Celulă (A1)' : 'Cell (A1)') : (ro ? 'Text exact de înlocuit' : 'Exact text to replace')}
         <input value={target} maxLength={2048} disabled={busy} onChange={event => { setTarget(event.target.value); setCandidate(null); }} />

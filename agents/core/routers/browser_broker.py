@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
@@ -11,10 +13,12 @@ from pydantic import BaseModel, Field
 
 from agents.core.browser_broker import MAX_ARTIFACT_BYTES, BrowserBrokerError
 from agents.core.routers._component import require_component
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, audit_door, user_guard
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["browser-broker"])
+
+POLL_EVERY_S = 0.1
 
 
 def _caller_principal(request: Request) -> str:
@@ -48,7 +52,9 @@ def _extract_ticket(request: Request, header_name: str) -> str:
     return ""
 
 
-def _broker_err(exc: BrowserBrokerError):
+def _broker_err(exc: BrowserBrokerError, request: Request | None = None, header: str = ""):
+    if request is not None and exc.status == 401:   # H512: a wrong controller token or ticket
+        audit_door(request, "browser_broker", ok=False, supplied=bool(_extract_ticket(request, header)))
     return nocache_json(
         {"ok": False, "error": exc.reason, "detail": exc.detail},
         status_code=exc.status,
@@ -61,6 +67,7 @@ class RegisterControllerBody(BaseModel):
     allow_private_urls: bool = False
     lease_ttl_s: float = Field(120.0, ge=10.0, le=3600.0)
     initial_url: str = Field("", max_length=2000)
+    runs_plans: bool = False
 
 
 class DispatchStepBody(BaseModel):
@@ -85,6 +92,12 @@ class VaultFillBody(BaseModel):
 
 class PollCommandsBody(BaseModel):
     limit: int = Field(16, ge=1, le=64)
+    wait_s: float = Field(0.0, ge=0.0, le=10.0)
+
+
+class StartCommandBody(BaseModel):
+    url: str = Field("", max_length=8000)
+    ready: bool = True
 
 
 class CommandResultBody(BaseModel):
@@ -132,8 +145,10 @@ async def broker_status(request: Request):
     _, broker, err = require_component("browser_broker", "browser broker unavailable")
     if err is not None:
         return err
+    from agents.core.session_access import kept_apart
+
     try:
-        return nocache_json(broker.status(principal_id=_caller_principal(request)))
+        return nocache_json(broker.status(principal_id=_caller_principal(request), attached=not kept_apart()))
     except BrowserBrokerError as exc:
         return _broker_err(exc)
 
@@ -152,6 +167,7 @@ async def broker_register_session(request: Request, body: RegisterControllerBody
             allow_private_urls=body.allow_private_urls,
             lease_ttl_s=body.lease_ttl_s,
             initial_url=body.initial_url,
+            runs_plans=body.runs_plans,
         )
         return nocache_json(res)
     except BrowserBrokerError as exc:
@@ -236,6 +252,21 @@ async def broker_handback_session(
             current_url=payload.current_url,
         )
         return nocache_json(res)
+    except BrowserBrokerError as exc:
+        return _broker_err(exc)
+
+
+@router.post(
+    "/api/browser/broker/sessions/{session_id}/plan/stop",
+    dependencies=[Depends(admin_guard)],
+)
+async def broker_stop_plan(session_id: str, request: Request):
+    """H246 — the owner ends the approved plan in an attached browser; the browser stays attached."""
+    _, broker, err = require_component("browser_broker", "browser broker unavailable")
+    if err is not None:
+        return err
+    try:
+        return nocache_json(broker.stop_plan(session_id, principal_id=_caller_principal(request)))
     except BrowserBrokerError as exc:
         return _broker_err(exc)
 
@@ -338,7 +369,7 @@ async def broker_controller_heartbeat(session_id: str, request: Request):
     try:
         return nocache_json(broker.heartbeat(session_id, controller_token=token))
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-controller-token")
 
 
 @router.post(
@@ -352,11 +383,34 @@ async def broker_controller_poll(session_id: str, request: Request, body: PollCo
         return err
     token = _extract_ticket(request, "x-controller-token")
     try:
-        return nocache_json(
-            broker.poll_commands(session_id, controller_token=token, limit=body.limit)
-        )
+        answer = broker.poll_commands(session_id, controller_token=token, limit=body.limit)
+        ends = time.monotonic() + body.wait_s
+        while not answer["commands"] and time.monotonic() < ends and not await request.is_disconnected():
+            await asyncio.sleep(POLL_EVERY_S)
+            if broker.has_news(session_id, controller_token=token):
+                answer = broker.poll_commands(session_id, controller_token=token, limit=body.limit)
+        return nocache_json(answer)
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-controller-token")
+
+
+@router.post(
+    "/api/browser/broker/controller/{session_id}/commands/{command_id}/start",
+    dependencies=[Depends(user_guard)],
+)
+async def broker_controller_start(
+    session_id: str, command_id: str, request: Request, body: StartCommandBody
+):
+    """H246 — an attached browser asks right before it carries a step out whether it may."""
+    _, broker, err = require_component("browser_broker", "browser broker unavailable")
+    if err is not None:
+        return err
+    token = _extract_ticket(request, "x-controller-token")
+    try:
+        return nocache_json(await asyncio.to_thread(        # checks the page's address, which resolves its name
+            broker.start_command, session_id, command_id, controller_token=token, url=body.url, ready=body.ready))
+    except BrowserBrokerError as exc:
+        return _broker_err(exc, request, "x-controller-token")
 
 
 @router.post(
@@ -373,7 +427,8 @@ async def broker_controller_result(
     token = _extract_ticket(request, "x-controller-token")
     try:
         return nocache_json(
-            broker.submit_result(
+            await asyncio.to_thread(        # reading a large page for filled values takes a while
+                broker.submit_result,
                 session_id,
                 command_id,
                 controller_token=token,
@@ -383,7 +438,7 @@ async def broker_controller_result(
             )
         )
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-controller-token")
 
 
 @router.post(
@@ -399,7 +454,7 @@ async def broker_controller_detach(session_id: str, request: Request):
     try:
         return nocache_json(broker.detach_by_controller(session_id, controller_token=token))
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-controller-token")
 
 
 @router.put(
@@ -434,7 +489,7 @@ async def broker_artifact_upload(artifact_id: str, request: Request):
         )
         return nocache_json(res)
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-artifact-ticket")
 
 
 @router.get(
@@ -456,7 +511,7 @@ async def broker_artifact_download(artifact_id: str, request: Request):
             client_host=client_host,
         )
     except BrowserBrokerError as exc:
-        return _broker_err(exc)
+        return _broker_err(exc, request, "x-artifact-ticket")
     return Response(
         content=art["data"],
         media_type=art["mime_type"],

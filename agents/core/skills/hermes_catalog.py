@@ -23,11 +23,18 @@ Nothing here is a second skills system:
   ``required_env`` is declared to the code tool only for a vouched skill
   (``tools.declare_skill_environment``). The injection flags are shown in the listing before
   install, as the local migration's review card shows them.
-* **Code is not carried.** A Hermes skill with a script (``.py``, ``.sh``, ``.mjs`` …) is
-  listed as ``upstream_only`` with its file list, and the catalog refuses to install it:
-  Nerva's import paths copy a SKILL.md and plain data only, and the one path that carries
-  code (a signed marketplace package, ``marketplace.install_from_zip``) is the owner's to
-  take. A skill with other non-data files (HTML, images, PDFs) is ``excluded``.
+* **Code comes another way.** A Hermes skill with a script (``.py``, ``.sh``, ``.mjs`` …) is
+  ``upstream_only``: the index holds the sha256 of each of its files and not the files. An
+  install (:mod:`.catalog_package`) fetches exactly those bytes, scans the whole package and
+  leaves it quarantined until the owner approves its files. :func:`install` and :func:`repair`
+  here refuse it. A skill with other non-data files and no code (HTML, images) is ``excluded``.
+
+Every skill of the catalog, and every one of the older pin (``hermes_pin_v2.json``), has one
+decision with its reason in ``hermes_selection.json`` (H337), three office skills neither lists
+included: ``recommended`` (fits a personal
+assistant and needs nothing more), ``available`` (the owner may want it) or ``excluded``, which
+neither the catalog nor the pinned import installs. The four office skills of
+:data:`REFUSED_BY_OWNER` are not taken from Hermes's repository by any other import either.
 
 Frontmatter is never rewritten: the SKILL.md bytes are upstream's, so a Hermes key Nerva
 does not map is still in the file (and in ``skill_view``). The index names those keys
@@ -37,14 +44,20 @@ declaring them (``undeclared_env_mentions``), so the owner sees both before inst
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import hmac
 import json
+import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import unquote
+
+from . import package_scan, source_lock
 
 VENDOR_ROOT = Path(__file__).resolve().parents[2] / "vendor" / "hermes"
 INDEX_NAME = "SKILLS_CATALOG.json"
@@ -53,6 +66,10 @@ INDEX_FORMAT = "nerva-hermes-skills-catalog/1"
 CATALOG_ROOTS = ("skills", "optional-skills")
 #: What ``POST /skills/import`` takes as ``source`` for a catalog install.
 REQUEST_SOURCE = "hermes-catalog"
+#: ``source_catalog`` of an install record: the vendored bytes, or a package with code whose
+#: files were fetched at the catalog's commit (:mod:`.catalog_package`).
+VENDORED, PACKAGE = "vendored", "package"
+CATALOG_INSTALLS = frozenset({VENDORED, PACKAGE})
 #: The importer's ``source`` for the installed folder: the same as the pinned Hermes import.
 INSTALL_SOURCE = "hermes"
 UPSTREAM_REPOSITORY = "NousResearch/hermes-agent"
@@ -71,6 +88,8 @@ EXECUTABLE_SUFFIXES = frozenset({
     ".so", ".dylib", ".dll", ".exe", ".bin", ".applescript", ".scpt",
 })
 EXECUTABLE_NAMES = frozenset({"Makefile", "Dockerfile", "Justfile", "Rakefile"})
+#: Upstream's ``.gitattributes`` gives these CRLF in a checkout; git holds, and GitHub serves, LF.
+_CRLF_CHECKOUT = frozenset({".ps1", ".bat", ".cmd"})
 #: The largest supporting file a catalog skill may carry (the SKILL.md cap is the validator's).
 MAX_FILE_BYTES = 256 * 1024
 MAX_FILES = 64
@@ -78,6 +97,7 @@ MAX_FILES = 64
 RESERVED_TOP = frozenset({"SKILL.md", "manifest.json", "SKILL.sig", "PENDING_REVIEW",
                           "EXTERNAL_SOURCE", "OWNER_APPROVED_IN_PROCESS"})
 _PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_PACKAGE_PART = re.compile(r"^(?:[A-Za-z0-9_][A-Za-z0-9._-]{0,126}[A-Za-z0-9_-]|[A-Za-z0-9_]|\.gitignore)$")
 _ENV_MENTION = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:API_KEY|TOKEN|SECRET|KEY|PASSWORD)\b")
 _DESCRIPTION_CHARS = 300
 
@@ -97,19 +117,33 @@ def is_executable_file(rel: str) -> bool:
     return name in EXECUTABLE_NAMES or PurePosixPath(rel).suffix.lower() in EXECUTABLE_SUFFIXES
 
 
-def safe_extra_path(rel: str) -> bool:
-    """Whether ``rel`` may be written as a supporting file of an installed skill: a plain
-    relative path of safe parts, data by name, not a hub record at the folder's top."""
+def _safe_path(rel: str, part_name: re.Pattern[str], reserved: frozenset[str]) -> bool:
     if not isinstance(rel, str) or not rel or "\\" in rel or len(rel) > 512:
         return False
     pure = PurePosixPath(rel)
     if pure.is_absolute() or pure.as_posix() != rel or len(pure.parts) > 5:
         return False
-    if any(part in ("", ".", "..") or not _PART.match(part) for part in pure.parts):
+    if any(part in ("", ".", "..") or not part_name.fullmatch(part) for part in pure.parts):
         return False
-    if len(pure.parts) == 1 and pure.name in RESERVED_TOP:
-        return False
-    return is_data_file(rel)
+    # A disk that ignores case reads ``Main.py`` as ``main.py``.
+    return not (len(pure.parts) == 1 and pure.name.casefold() in {name.casefold() for name in reserved})
+
+
+def safe_extra_path(rel: str) -> bool:
+    """Whether ``rel`` may be written as a supporting file of an installed skill: a plain
+    relative path of safe parts, data by name, not a hub record at the folder's top."""
+    return _safe_path(rel, _PART, RESERVED_TOP) and is_data_file(rel)
+
+
+def safe_package_path(rel: str) -> bool:
+    """The same for a file of a package with code, whatever it is by name. A ``main.py`` at the
+    top is refused: it is what the loader runs inside the hub, not in the closed container."""
+    return _safe_path(rel, _PACKAGE_PART, RESERVED_TOP | {"main.py"}) and "__pycache__" not in rel.casefold()
+
+
+def is_catalog_file(rel: Any) -> bool:
+    """A path an install record of the catalog can name."""
+    return isinstance(rel, str) and (rel == "SKILL.md" or safe_extra_path(rel) or safe_package_path(rel))
 
 
 # ── building the index (scripts/hermes_vendor.py catalog) ───────────────────────
@@ -195,7 +229,10 @@ def build_index(upstream: Path, commit: str) -> dict:
             if not linked:
                 for path in sorted(folder.rglob("*")):
                     if path.is_file():
-                        files[path.relative_to(folder).as_posix()] = path.read_bytes()
+                        data = path.read_bytes()
+                        if path.suffix.lower() in _CRLF_CHECKOUT:
+                            data = data.replace(b"\r\n", b"\n")
+                        files[path.relative_to(folder).as_posix()] = data
             nested = [rel for rel in files if rel != "SKILL.md" and PurePosixPath(rel).name == "SKILL.md"]
             try:
                 text = files.get("SKILL.md", b"").decode("utf-8")
@@ -302,6 +339,53 @@ def _installed_hermes(imported: list) -> dict[str, str]:
     return out
 
 
+#: Nerva's decisions about the library, in the order a listing shows them.
+DECISIONS = (RECOMMENDED, AVAILABLE, EXCLUDED) = ("recommended", "available", "excluded")
+
+
+@functools.cache
+def selection() -> dict[str, tuple[str, str]]:
+    """``{slug: (decision, why)}`` for every skill of the catalog and of the older pin (H337)."""
+    held = json.loads(Path(__file__).with_name("hermes_selection.json").read_text(encoding="utf-8"))
+    return {slug: (decision, why) for decision in DECISIONS
+            for why, slugs in held[decision].items() for slug in slugs}
+
+
+def decision(slug: str) -> tuple[str, str]:
+    """The decision about *slug* and its reason."""
+    return selection().get(slug, (AVAILABLE, ""))
+
+
+def pin_decision(slug: str) -> tuple[str, str]:
+    """:func:`decision` for the older pin's import, which copies a SKILL.md and its references
+    only: what carries programs now is not offered there, but from the catalog."""
+    decided, why = decision(slug)
+    if decided != EXCLUDED and slug in _with_code():
+        return EXCLUDED, f"It carries programs, which this import does not copy. Install it from {REQUEST_SOURCE}."
+    return decided, why
+
+
+def _with_code() -> frozenset[str]:
+    try:
+        rows = load().index.get("skills", [])
+    except CatalogError:
+        return frozenset()
+    return frozenset(str(row.get("slug")) for row in rows if row.get("kind") == KIND_UPSTREAM_ONLY)
+
+
+#: Never imported from Hermes, at any commit (docs/decisions/2026-09-01-hermes-evaluation-scope-and-
+#: anthropic-skill-terms.md): only a new decision of the owner takes one off this list.
+REFUSED_BY_OWNER = frozenset({"docx", "pdf", "powerpoint", "xlsx"})
+_REFUSED_ADDRESS = re.compile(
+    rf"https://(?:raw\.githubusercontent|github)\.com/{UPSTREAM_REPOSITORY}(?:\.git)?/(?:.+/)?"
+    rf"(?:{'|'.join(sorted(REFUSED_BY_OWNER))})/[^/?#]+(?:[?#].*)?", re.I)
+
+
+def refused_by_owner(address: str) -> str:
+    """Why no import takes the SKILL.md at ``address`` (what it would download); "" when one may."""
+    return decision("docx")[1] if _REFUSED_ADDRESS.fullmatch(unquote(address)) else ""
+
+
 def listing(imported: list | None = None, root: Path | None = None) -> dict:
     """What the HUD shows: the catalog's counts and one row a skill (no file bytes)."""
     try:
@@ -320,12 +404,16 @@ def listing(imported: list | None = None, root: Path | None = None) -> dict:
         if item.get("kind") == KIND_UPSTREAM_ONLY:
             # What code it carries, by name: the owner sees it before taking the code path.
             row["code_files"] = [f["path"] for f in files if f.get("executable")]
-        row["installable"] = item.get("kind") == KIND_INSTRUCTION
-        if item.get("kind") == KIND_INSTRUCTION and item.get("slug") in installed:
+        row["decision"], row["why"] = decision(str(item.get("slug") or ""))
+        row["carries_code"] = item.get("kind") == KIND_UPSTREAM_ONLY
+        row["installable"] = item.get("kind") != KIND_EXCLUDED and row["decision"] != EXCLUDED
+        if item.get("kind") != KIND_EXCLUDED and item.get("slug") in installed:
             row["installed_commit"] = installed[item["slug"]]
         rows.append(row)
+    rows.sort(key=lambda row: DECISIONS.index(row["decision"]))
     return {"available": True, "source": REQUEST_SOURCE, "repository": catalog.index.get("repository"),
-            "commit": catalog.commit, "counts": catalog.index.get("counts", {}), "skills": rows}
+            "commit": catalog.commit, "counts": catalog.index.get("counts", {}), "skills": rows,
+            "decisions": {name: sum(row["decision"] == name for row in rows) for name in DECISIONS}}
 
 
 # ── installing one (POST /skills/import with source "hermes-catalog") ────────
@@ -382,7 +470,7 @@ def provenance(catalog: Catalog, entry: dict, files: dict[str, bytes]) -> dict:
         "source_commit": commit,
         "source_path": f"{entry['path']}/SKILL.md",
         "content_sha256": hashlib.sha256(files["SKILL.md"]).hexdigest(),
-        "source_catalog": "vendored",
+        "source_catalog": VENDORED,
         "provenance": f"imported from Hermes @{commit[:8]}",
         "source_files": [{"path": rel, "sha256": hashlib.sha256(data).hexdigest()}
                          for rel, data in sorted(files.items())],
@@ -392,7 +480,7 @@ def provenance(catalog: Catalog, entry: dict, files: dict[str, bytes]) -> dict:
 async def install(importer, slug: str, *, root: Path | None = None) -> tuple[bool, InstallRefusal | None]:
     """Install one catalog skill through ``importer._save_skill``. ``(True, None)`` when it
     was written; ``(False, refusal)`` when the catalog refused it before the importer ran
-    (``not_found``, ``upstream_only``, ``excluded``, ``catalog_unavailable``); ``(False,
+    (``not_found``, ``upstream_only``, ``excluded``, ``local_edits``, ``not_plain``, ``catalog_unavailable``); ``(False,
     None)`` when the importer refused it — ``importer.outcome()`` then says why
     (``exists``, ``name_taken``, ``invalid_skill_md``), exactly as for any import."""
     from .importer import _safe_slug
@@ -404,26 +492,65 @@ async def install(importer, slug: str, *, root: Path | None = None) -> tuple[boo
         catalog = load(root)
     except CatalogError as exc:
         return False, InstallRefusal("catalog_unavailable", str(exc))
-    entry = catalog.entry(clean)
-    if entry is None:
-        return False, InstallRefusal("not_found")
-    if entry.get("kind") == KIND_UPSTREAM_ONLY:
-        return False, InstallRefusal(
-            "upstream_only", "this Hermes skill carries code; the catalog installs instructions only",
-            tuple(f["path"] for f in entry.get("files") or [] if f.get("executable")))
-    if entry.get("kind") != KIND_INSTRUCTION:
-        return False, InstallRefusal("excluded", str(entry.get("reason") or ""))
+    entry, refused = _offered(catalog.entry(clean))
+    if refused is not None:
+        return False, refused
     try:
         files = verified_files(catalog, entry)
     except CatalogError as exc:
         return False, InstallRefusal("catalog_unavailable", str(exc))
+    target = Path(importer.skills_dir) / clean
+    refused = await asyncio.to_thread(_may_not_move, target, catalog)
+    if refused is not None:
+        return False, refused
+    record = catalog_record(target, entry)
+    if record is not None:
+        # The importer updates its own earlier import in place: not over the owner's files.
+        edited = file_state(target, record)["edited"]
+        odd = _not_plain(target, [*files, *edited])
+        if odd:
+            return False, InstallRefusal("not_plain", "what is there cannot be replaced by a file", tuple(odd))
+        mine = sorted({*edited, *_in_the_way(target, record, files)})
+        if mine:
+            return False, InstallRefusal("local_edits", "the installed files were edited", tuple(mine))
     raw = files["SKILL.md"]
     extras = {rel: data for rel, data in files.items() if rel != "SKILL.md"}
     ok = await importer._save_skill(
         clean, INSTALL_SOURCE, skill_md_text=raw.decode("utf-8"), skill_md_bytes=raw,
         provenance=provenance(catalog, entry, files), extra_files=extras,
+        trust=package_scan.BUILTIN,
     )
     return bool(ok), None
+
+
+def _may_not_move(target: Path, catalog: Catalog, *, force: bool = False) -> InstallRefusal | None:
+    """H024 — why ``target`` may not move to the catalog's commit: the owner opted that skill
+    out of updates (or the list of those choices cannot be read), or its install record is not
+    the one the hub locked (H335, ``source_lock``). None when it may. At that commit already a
+    write is a repair and not an update: only a record another program changed refuses it, since
+    the record alone says which commit it is."""
+    from .pinned_update import UpdateRefused, refuse_opted_out
+
+    if not target.is_dir():
+        return None
+    try:
+        data = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None                       # no install record: the importer refuses that folder
+    ours = isinstance(data, dict) and bool(data.get("source_catalog"))
+    current = ours and data.get("source_commit") == catalog.commit
+    if not current:
+        try:
+            refuse_opted_out(target)
+        except UpdateRefused as exc:
+            return InstallRefusal(exc.reason, exc.message)
+    # The importer writes over any folder with the catalog's label, so one that lost the mark
+    # of a catalog install is asked about as well.
+    if ours or (isinstance(data, dict) and data.get("source") == INSTALL_SOURCE):
+        refused = source_lock.refusal(target, data, force=force or current or not ours)
+        if refused is not None:
+            return InstallRefusal(*refused)
+    return None
 
 
 # ── the owner's surface (H336): resolve, browse, install, repair ─────────────
@@ -461,10 +588,15 @@ def resolve(catalog: Catalog, ident: str) -> dict | None:
     return found[0] if found else None
 
 
-def browse(rows: list, *, search: str = "", category: str = "", kind: str = "",
+def shown_kind(row: dict) -> str:
+    """The row's kind as the owner meets it: a skill that is left out counts as excluded."""
+    return KIND_EXCLUDED if row.get("installable") is False else str(row.get("kind") or "")
+
+
+def browse(rows: list, *, search: str = "", category: str = "", kind: str = "", decided: str = "",
            limit: int = BROWSE_LIMIT) -> tuple[list, int]:
     """``(shown, matched)``: the listing rows matching ``search`` (in slug, name, category,
-    description or tags, any case), ``category`` and ``kind``, at most ``limit`` of them
+    description or tags, any case), ``category``, ``kind`` and ``decided``, at most ``limit`` of them
     (clamped to 1..``BROWSE_LIMIT``, as Hermes clamps a browse page)."""
     limit = max(1, min(int(limit or BROWSE_LIMIT), BROWSE_LIMIT))
     needle = str(search or "").strip().casefold()
@@ -475,7 +607,7 @@ def browse(rows: list, *, search: str = "", category: str = "", kind: str = "",
             continue
         if cat and str(row.get("category") or "").casefold() != cat:
             continue
-        if kind and row.get("kind") != kind:
+        if (kind and shown_kind(row) != kind) or (decided and row.get("decision") != decided):
             continue
         if needle:
             tags = row.get("tags") if isinstance(row.get("tags"), list) else []
@@ -486,22 +618,26 @@ def browse(rows: list, *, search: str = "", category: str = "", kind: str = "",
     return matched[:limit], len(matched)
 
 
-def _checked_entry(catalog: Catalog, ident: str) -> tuple[dict | None, InstallRefusal | None]:
-    entry = resolve(catalog, ident)
+def _offered(entry: dict | None, *, held: bool = False) -> tuple[dict | None, InstallRefusal | None]:
+    """The entry when it may be written. ``held``: a catalog install of it is on disk already, and a
+    decision made later to leave it out does not take its repair away."""
     if entry is None:
         return None, InstallRefusal("not_found")
+    decided, why = decision(str(entry.get("slug") or ""))
+    if entry.get("kind") == KIND_EXCLUDED:
+        return None, InstallRefusal("excluded", str(entry.get("reason") or ""))
+    if decided == EXCLUDED and not held:
+        return None, InstallRefusal("excluded", why)
     if entry.get("kind") == KIND_UPSTREAM_ONLY:
         return None, InstallRefusal(
-            "upstream_only", "this Hermes skill carries code; the catalog installs instructions only",
+            "upstream_only", "this Hermes skill carries code, so its files are not on this machine",
             tuple(f["path"] for f in entry.get("files") or [] if f.get("executable")))
-    if entry.get("kind") != KIND_INSTRUCTION:
-        return None, InstallRefusal("excluded", str(entry.get("reason") or ""))
     return entry, None
 
 
 def catalog_record(target: Path, entry: dict) -> dict | None:
     """The provenance sidecar of ``target`` when a catalog install of ``entry`` wrote it
-    (plain folder, plain ``manifest.json``, ``source_catalog: vendored``, the entry's
+    (plain folder, plain ``manifest.json``, a ``source_catalog`` of ours, the entry's
     ``source_path`` and a ``source_files`` list); None for anything else: the owner's own
     skill, another source's import, the older network import of Hermes."""
     sidecar = target / "manifest.json"
@@ -512,7 +648,7 @@ def catalog_record(target: Path, entry: dict) -> dict | None:
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not (isinstance(data, dict) and data.get("imported") is True and data.get("source") == INSTALL_SOURCE
-            and data.get("source_catalog") == "vendored"
+            and data.get("source_catalog") in CATALOG_INSTALLS
             and data.get("source_path") == f"{entry['path']}/SKILL.md"
             and isinstance(data.get("source_files"), list)):
         return None
@@ -522,12 +658,12 @@ def catalog_record(target: Path, entry: dict) -> dict | None:
 def file_state(target: Path, record: dict) -> dict[str, list[str]]:
     """Each file the install recorded, against its recorded sha256: ``missing`` (deleted),
     ``edited`` (other bytes, or no longer a plain file) or ``intact``. Files the owner
-    added beside them are not the catalog's and are not looked at."""
+    added beside them are not the catalog's: :func:`added_files` names those."""
     out: dict[str, list[str]] = {"missing": [], "edited": [], "intact": []}
     root = target.resolve()
     for item in record.get("source_files") or []:
         rel = item.get("path") if isinstance(item, dict) else None
-        if not isinstance(rel, str) or (rel != "SKILL.md" and not safe_extra_path(rel)):
+        if not is_catalog_file(rel):
             continue
         parts = PurePosixPath(rel).parts
         if any(target.joinpath(*parts[:i + 1]).is_symlink() for i in range(len(parts))):
@@ -547,6 +683,61 @@ def file_state(target: Path, record: dict) -> dict[str, list[str]]:
         else:
             out["intact"].append(rel)
     return out
+
+
+def added_files(target: Path, record: dict) -> list[str]:
+    """What is in the skill's folder and not in its install record: the owner's own files. A
+    link is named and never followed; the hub's records and Python's caches are left out."""
+    from .signing import _is_link_like
+
+    def unreadable(exc: OSError) -> None:
+        raise exc
+
+    recorded = {item.get("path") for item in record.get("source_files") or [] if isinstance(item, dict)}
+    out = []
+    for current, folders, files in os.walk(target, onerror=unreadable, followlinks=False):
+        here = Path(current)
+        linked = [name for name in folders if _is_link_like(here / name)]
+        folders[:] = [name for name in folders if name not in linked and name != "__pycache__"]
+        for name in [*linked, *files]:
+            rel = (here / name).relative_to(target).as_posix()
+            if rel not in recorded and (rel == "SKILL.md" or rel not in RESERVED_TOP):
+                out.append(rel)
+    return sorted(out)
+
+
+def _in_the_way(target: Path, record: dict, files: dict[str, bytes]) -> list[str]:
+    """The files of the new version that would land on something the install did not write.
+    Asked of the disk, so a name that differs only in case counts where the disk says it is
+    the same file. The very bytes that would be written are not in the way."""
+    recorded = {item.get("path") for item in record.get("source_files") or [] if isinstance(item, dict)}
+    out = []
+    for rel, data in files.items():
+        path = target / rel
+        if rel in recorded or not (path.is_symlink() or path.exists()):
+            continue
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != data:
+            out.append(rel)
+    return sorted(out)
+
+
+def _not_plain(target: Path, rels: Iterable[str]) -> list[str]:
+    """What stands where a file of ``rels`` goes and cannot be replaced by it: a link on the
+    way to it, a folder or special file in its place, or a file where its folder goes. A write
+    would fail there, or land somewhere else, and there is no file to keep a copy of."""
+    from .signing import _is_link_like
+
+    out = set()
+    for rel in rels:
+        parts = PurePosixPath(rel).parts
+        for depth in range(1, len(parts) + 1):
+            path = target.joinpath(*parts[:depth])
+            if not os.path.lexists(path):
+                break
+            if _is_link_like(path) or not (path.is_file() if depth == len(parts) else path.is_dir()):
+                out.add("/".join(parts[:depth]))
+                break
+    return sorted(out)
 
 
 def _back_up(target: Path, rels: list[str], backup_dir: Path) -> list[str]:
@@ -572,20 +763,26 @@ def _back_up(target: Path, rels: list[str], backup_dir: Path) -> list[str]:
 
 
 async def repair(importer, ident: str, *, force: bool = False, backup_dir: Path | None = None,
-                 root: Path | None = None) -> tuple[dict | None, InstallRefusal | None]:
+                 root: Path | None = None, update: bool = False) -> tuple[dict | None, InstallRefusal | None]:
     """Restore an installed catalog skill from the vendored bytes (Hermes's
     ``repair-official --restore``). Only a folder a catalog install of that skill wrote is
     touched (``not_installed`` 404, ``not_from_catalog`` 409 otherwise). Deleted files are
     restored; a file whose bytes differ from what the install recorded is the owner's edit,
     so the repair is refused (``local_edits``, with the files) unless ``force``, which first
-    keeps a copy of each edited file under ``backup_dir``. Nothing to do answers
-    ``status: intact``. ``(None, None)`` when the importer refused the write
+    keeps a copy of each edited file under ``backup_dir``. A file the owner added where the
+    catalog's version has one is such an edit. A link or a folder where a file goes, or a file
+    where a folder goes, is refused with ``force`` and without (``not_plain``): the owner moves
+    it away. Nothing to do answers ``status: intact``.
+    ``update`` (H147, the owner asked for the newer version, not for a repair) counts every
+    deleted and every added file as an edit too, as ``nerva skills update`` does; with
+    ``force`` an added file the new version has no file for stays where it is.
+    ``(None, None)`` when the importer refused the write
     (``importer.outcome()`` says why)."""
     try:
         catalog = load(root)
     except CatalogError as exc:
         return None, InstallRefusal("catalog_unavailable", str(exc))
-    entry, refused = _checked_entry(catalog, ident)
+    entry, refused = _offered(resolve(catalog, ident), held=True)
     if refused is not None:
         return None, refused
     try:
@@ -599,34 +796,45 @@ async def repair(importer, ident: str, *, force: bool = False, backup_dir: Path 
     if record is None:
         return None, InstallRefusal("not_from_catalog",
                                     "this folder was not written by a catalog install of this skill")
+    refused = await asyncio.to_thread(_may_not_move, target, catalog, force=force)
+    if refused is not None:
+        return None, refused
     state = file_state(target, record)
-    update = str(record.get("source_commit") or "") != catalog.commit
+    behind = str(record.get("source_commit") or "") != catalog.commit
     base = {"skill": entry["slug"], "path": entry["path"], "commit": catalog.commit,
             "missing": state["missing"], "edited": state["edited"]}
-    if not state["missing"] and not state["edited"] and not update:
+    if not state["missing"] and not state["edited"] and not behind:
         return {**base, "status": "intact", "changed": False, "restored": [], "replaced": [],
                 "backed_up": [], "backup_dir": ""}, None
-    if state["edited"] and not force:
-        return None, InstallRefusal("local_edits", "the installed files were edited", tuple(state["edited"]))
+    odd = _not_plain(target, [*files, *state["edited"]])
+    if odd:
+        return None, InstallRefusal("not_plain", "what is there cannot be replaced by a file", tuple(odd))
+    taken = _in_the_way(target, record, files)
+    own = [rel for rel in added_files(target, record) if rel in taken or rel not in files] if update else []
+    changed = sorted({*state["edited"], *taken, *own, *(state["missing"] if update else [])})
+    if changed and not force:
+        return None, InstallRefusal("local_edits", "the installed files were edited", tuple(changed))
     backed_up: list[str] = []
-    if state["edited"] and backup_dir is not None:
-        backed_up = _back_up(target, state["edited"], backup_dir)
+    replaced = sorted({*state["edited"], *taken})
+    if replaced and backup_dir is not None:
+        backed_up = _back_up(target, replaced, backup_dir)
     raw = files["SKILL.md"]
     ok = await importer._save_skill(
         entry["slug"], INSTALL_SOURCE, skill_md_text=raw.decode("utf-8"), skill_md_bytes=raw,
         provenance=provenance(catalog, entry, files),
         extra_files={rel: data for rel, data in files.items() if rel != "SKILL.md"},
+        trust=package_scan.BUILTIN,
     )
     if not ok:
         return None, None
-    repaired = bool(state["missing"] or state["edited"])
+    repaired = bool(state["missing"] or replaced)
     return {**base, "status": "repaired" if repaired else "updated", "changed": True,
-            "restored": state["missing"], "replaced": state["edited"], "backed_up": backed_up,
+            "restored": state["missing"], "replaced": replaced, "backed_up": backed_up,
             "backup_dir": str(Path(backup_dir) / target.name) if backed_up and backup_dir is not None else ""}, None
 
 
 async def owner_install(importer, ident: str, *, repair_it: bool = False, force: bool = False,
-                        backup_dir: Path | None = None, root: Path | None = None
+                        backup_dir: Path | None = None, root: Path | None = None, update: bool = False
                         ) -> tuple[dict | None, InstallRefusal | None]:
     """The owner's install (``POST /api/skills/catalog/install``). A skill not on disk yet is
     installed through :func:`install`; one a catalog install already wrote, or any call with
@@ -636,12 +844,15 @@ async def owner_install(importer, ident: str, *, repair_it: bool = False, force:
         catalog = load(root)
     except CatalogError as exc:
         return None, InstallRefusal("catalog_unavailable", str(exc))
-    entry, refused = _checked_entry(catalog, ident)
+    entry = resolve(catalog, ident)
+    target = Path(importer.skills_dir) / str((entry or {}).get("slug") or "")
+    held = entry is not None and catalog_record(target, entry) is not None
+    entry, refused = _offered(entry, held=held)
     if refused is not None:
         return None, refused
-    target = Path(importer.skills_dir) / entry["slug"]
-    if repair_it or catalog_record(target, entry) is not None:
-        result, refused = await repair(importer, entry["slug"], force=force, backup_dir=backup_dir, root=root)
+    if repair_it or held:
+        result, refused = await repair(importer, entry["slug"], force=force, backup_dir=backup_dir, root=root,
+                                       update=update)
         if result is not None:
             result["action"] = "repair"
         return result, refused

@@ -6,13 +6,19 @@ folder (selected by key, never a raw request path) into memory, offline.
 
 import asyncio
 import time
+from typing import Literal
 
-from fastapi import APIRouter, Depends
-from agents.core.routers._deps import user_guard
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+from agents.core.routers._deps import admin_guard, edited_profile, user_guard
+from pydantic import BaseModel, ConfigDict, Field
 
+from agents.core import first_run
+from agents.core.autonomy import first_yes
+from agents.core.autonomy.jobs_suggestions import SuggestionConflict
 from agents.core.llm.local_model_inventory import get_local_model_inventory
-from agents.core.web_helpers import nocache_json
+from agents.core.onboarding_steps import DONE_EVENTS, WIZARD_STEPS
+from agents.core.web_helpers import nocache_json, shown_json
 from agents.core.app_state import get_orch
 
 
@@ -57,26 +63,26 @@ async def local_docs_index(body: LocalDocsIndexBody):
             status_code=404,
         )
 
-    from agents.core.local_docs import LocalDocsIndexer
+    from agents.core.learning.direct_memory import index_folder
+    from agents.core.local_docs import folder_problem
 
-    async def _remember(text: str, metadata: dict):
-        return await orch.memory.remember(text, metadata=metadata)
-
-    summary = await LocalDocsIndexer(_remember).index(folder)
-    status = 400 if summary.get("error") else 200
-    if not summary.get("error"):
+    if problem := await asyncio.to_thread(folder_problem, folder):
+        return nocache_json({"error": problem}, status_code=400)
+    # H424: with memory.write_approval on this answers 202 and waits for the owner.
+    status, summary = await index_folder(orch, folder, origin="local_docs", key=body.key)
+    if status == 200:
         _local_docs_last = summary
     return nocache_json(summary, status_code=status)
 
 
+def note_indexed(summary: dict) -> None:
+    """The last indexing summary after the owner approved a held run."""
+    global _local_docs_last
+    _local_docs_last = summary
+
+
 # ── H23.20 first-run wizard + activation funnel ───────────────────────────────
-_WIZARD_STEPS = [
-    {"key": "intro", "title": "Welcome to Nerva"},
-    {"key": "model", "title": "Connect a model"},
-    {"key": "test_chat", "title": "Say hello"},
-    {"key": "autonomy", "title": "Set your autonomy budget"},
-    {"key": "product_posture", "title": "Choose product posture"},
-]
+_WIZARD_STEPS = WIZARD_STEPS
 _STEP_KEYS = {s["key"] for s in _WIZARD_STEPS}
 _CHAT_ROUTING_PROBE = "Hello Jarvis — first-run check."
 _CLOUD_ROUTE_PROVIDERS = {
@@ -191,12 +197,14 @@ def _provider_residency_state(inventory: dict, provider: str | None) -> str:
 #: router chose a cloud route — Gemini, Claude or the owner's ``cloud-compatible``
 #: adapter — handed back the very backend that route names, and its provider accepted
 #: the key) · ``cloud_rate_limited`` (the provider answered 429: a turn waits, the key
-#: stands).
+#: stands) · ``cloud_not_proven`` (the provider answered, but its answer does not show that
+#: the key is good: the first turn tests it) · ``cloud_listing_denied`` (the provider knows
+#: the key, which may not list models: the same).
 #: ready=False: ``route_unselected`` · ``provider_unresolved`` (the router handed back
 #: a backend that is not the one its route names, or a route this check does not know —
 #: an indirect fallback) · ``provider_offline`` · ``configured_not_resident`` · a key
-#: the route cannot use: ``cloud_auth_failed`` · ``cloud_forbidden`` · ``cloud_refused``
-#: · ``cloud_not_configured``.
+#: the route cannot use: ``cloud_auth_failed`` · ``cloud_malformed_key`` · ``cloud_forbidden``
+#: · ``cloud_refused`` · ``cloud_not_configured``.
 #: ready=None: ``router_unavailable`` · ``inventory_unavailable`` · ``residency_unknown``
 #: · a provider that said nothing about the key: ``cloud_unreachable`` · ``cloud_error``
 #: · ``cloud_no_listing``.
@@ -204,9 +212,11 @@ def _provider_residency_state(inventory: dict, provider: str | None) -> str:
 CLOUD_PROBE_REASONS = frozenset({
     "cloud_auth_failed", "cloud_forbidden", "cloud_rate_limited", "cloud_error",
     "cloud_unreachable", "cloud_refused", "cloud_not_configured", "cloud_no_listing",
+    "cloud_not_proven", "cloud_listing_denied", "cloud_malformed_key",
 })
 #: The probe verdicts that do not make a selected cloud route unrunnable (see above).
-_CLOUD_READY = {"rate_limited": True, "unreachable": None, "error": None, "no_listing": None}
+_CLOUD_READY = {"rate_limited": True, "not_proven": True, "listing_denied": True, "unreachable": None,
+                "error": None, "no_listing": None}
 MODEL_READINESS_REASONS = frozenset({
     "resident", "cloud_selected", *CLOUD_PROBE_REASONS,
     "route_unselected", "provider_unresolved", "provider_offline", "configured_not_resident",
@@ -224,17 +234,19 @@ CLOUD_PROBE_WAIT_SECONDS = 4.0
 async def _cloud_probe(llm_router, provider: str) -> dict | None:
     """H380: the provider's own verdict on the key this route would use (cached and
     rate-limited in ``provider_probe``), or None when no profile names it. The key is the
-    one the route's backend holds: the pool's current key for Claude and Gemini, the
-    compatible adapter's own otherwise. No answer within ``CLOUD_PROBE_WAIT_SECONDS``
+    one the route's backend holds: its pool's current key, the compatible adapter's own
+    when it has no pool. No answer within ``CLOUD_PROBE_WAIT_SECONDS``
     reads ``unreachable``."""
     from agents.core.llm import provider_probe
 
     profile_id = _PROBE_PROFILES.get(provider, provider)
-    pool = {"anthropic": "_anthropic_pool", "gemini": "_gemini_pool"}.get(profile_id)
+    # H372: any provider's pool, not only the two the router names.
+    pool = (getattr(llm_router, "_key_pools", None) or {}).get(
+        profile_id, getattr(llm_router, f"_{profile_id}_pool", None))
     key = None
     try:
-        if pool:
-            key = getattr(getattr(llm_router, pool, None), "current_key", lambda: None)()
+        if pool is not None:
+            key = pool.current_key()
         else:
             key = getattr(getattr(llm_router, "_compatible_backend", None), "api_key", None)
     except Exception:
@@ -285,6 +297,7 @@ async def _model_snapshot() -> dict:
             "selected_model": None,
             "cloud_configured": False,
             "cloud_probe": None,
+            "loads_on_use": False,
         }
 
     cloud_configured = bool(
@@ -365,6 +378,10 @@ async def _model_snapshot() -> dict:
         "reason": reason,
         "selected_provider": provider,
         "selected_model": selected_model if route_selected else None,
+        # H630: not proven runnable only because no message has asked for it yet, or because its
+        # server (llama.cpp's, an older LM Studio) lists its models and not what is loaded.
+        "loads_on_use": reason in ("configured_not_resident", "residency_unknown")
+                        and first_run.loads_on_use(inventory, provider, selected_model),
         "cloud_configured": cloud_configured,
         # H380: what the provider said about the key (no key, no body).
         "cloud_probe": None if probe is None else {
@@ -405,6 +422,10 @@ def _model_hint(model: dict) -> str | None:
         status = probe.get("status_code")
         hint = template.format(name=name, status=f" (HTTP {status})" if status else "")
         return hint[:1].upper() + hint[1:]
+    if model.get("loads_on_use") and model.get("ready") is None:
+        return f"{model['selected_model']} can be asked: its server does not say whether it is loaded."
+    if model.get("loads_on_use"):
+        return f"{model['selected_model']} is on this computer and not loaded: it loads with the first message."
     if model.get("ready") is False:
         return (
             "No conversational model is loaded — load one in LM Studio or Ollama, "
@@ -423,7 +444,7 @@ def _completed_steps() -> list[str]:
 
 
 def _starter_outcomes(
-    *, model_ready: bool | None, model_route: str | None, folders: list[str]
+    *, model_ready: bool | None, model_route: str | None, folders: list[str], records: list | None = None
 ) -> list[dict]:
     """Project runtime truth into three bounded, consumer-facing first outcomes.
 
@@ -434,8 +455,8 @@ def _starter_outcomes(
     """
     from agents.core.observability.capability_registry import build_records
 
-    orch = get_orch()
-    records = build_records(orch)
+    if records is None:
+        records = build_records(get_orch())
     plugin_live = {
         record.id.removeprefix("plugin:"): (
             record.detail.get("honesty", {}).get("status") == "live"
@@ -465,8 +486,8 @@ def _starter_outcomes(
         }
 
     model_setup = (
-        "Start a local model, or connect an API account. ChatGPT Plus and Claude Pro "
-        "subscriptions do not include API access."
+        "Start a local model, connect an API account, or sign in with a ChatGPT Plus or Pro plan. "
+        "Anthropic does not let other apps use a Claude plan: Claude needs an API key."
     )
     google_ready = plugin_live.get("gmail", False) and plugin_live.get(
         "google-calendar", False
@@ -535,6 +556,24 @@ async def onboarding_wizard():
     )
 
 
+def _telegram_state() -> tuple[bool, str | None]:
+    """H118 — whether the bot is connected now, and what is left to do when it is not. Optional:
+    it is no wizard step, so an install that never wants a bot still finishes its onboarding."""
+    from agents.core import channel_config
+    from agents.core.env_config import env_str
+
+    orch = get_orch()
+    adapter = (getattr(orch, "channels", None) or {}).get("telegram") if orch else None
+    state = adapter.health_snapshot().get("state") if callable(getattr(adapter, "health_snapshot", None)) else None
+    if state == "healthy":
+        return True, None
+    if not env_str("TELEGRAM_BOT_TOKEN"):
+        return False, "no bot yet: set one up in Channels"
+    if not channel_config.switched_on("telegram"):
+        return False, "turned off in Channels"
+    return False, "not connected: see Channels"
+
+
 @router.get("/api/onboarding/command-center", dependencies=[Depends(user_guard)])
 async def command_center():
     """0.19 First-Run Command Center — install health + model + first actions, one read.
@@ -543,7 +582,8 @@ async def command_center():
     ``readiness_snapshot``), the model backend truth, the H23.20 wizard state,
     honest FIRST ACTIONS whose ``ready`` flags derive from live state, and three
     bounded consumer outcomes with setup/privacy/effect truth — a
-    chat action is never presented ready without a model, and the local-docs
+    chat action is never presented ready without a model, the one harmless action to
+    say yes to (GAP-0) is read and answered at ``/api/onboarding/first-yes``, and the local-docs
     action stays not-ready (with the reason) until the owner configures a
     folder. The actions point at existing governed endpoints and the outcome
     projection never reads or returns credential values; the model block, though,
@@ -579,7 +619,12 @@ async def command_center():
     else:
         chat_reason = "model not loaded"
     folders = sorted(_configured_doc_folders())
+    phone_ready, phone_reason = await asyncio.to_thread(_telegram_state)
+    # The task's own message loads a model that is only waiting to be used.
+    task_ready = chat_ready or bool(install["ready"] and model["loads_on_use"])
     first_actions = [
+        first_run.first_task(ready=task_ready, reason=None if task_ready else chat_reason),
+        first_yes.first_action(get_orch(), "/api/onboarding/first-yes", started=bool(install["ready"])),
         {
             "key": "say_hello",
             "title": "Say hello",
@@ -606,13 +651,25 @@ async def command_center():
             "folders": folders,
             "reason": None
             if folders
-            else "no folder configured — set local_docs.folders in Admin → settings",
+            else "no folder configured: add one on Memory → Local documents",
+        },
+        {
+            "key": "connect_telegram",
+            "title": "Talk to Nerva from your phone (Telegram)",
+            "kind": "page",
+            "path": "/v2/console/channels-config",
+            "ready": phone_ready,
+            "reason": phone_reason,
         },
     ]
+    from agents.core.observability.capability_registry import build_records
+
+    records = build_records(get_orch())
     starter_outcomes = _starter_outcomes(
-        model_ready=model_ready,
+        model_ready=model_ready or model["loads_on_use"],      # nothing is left to set up for it
         model_route=model.get("route"),
         folders=folders,
+        records=records,
     )
     return nocache_json(
         {
@@ -621,26 +678,121 @@ async def command_center():
             "wizard": wizard,
             "first_actions": first_actions,
             "starter_outcomes": starter_outcomes,
+            "optional_integrations": first_run.optional_integrations(
+                records, telegram=(phone_ready, phone_reason), cloud_model=model["cloud_configured"]),
         }
     )
+
+
+class FirstYesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["accept", "dismiss"]
+    #: The ``revision`` of the offer on screen; required to accept it.
+    revision: str | None = Field(default=None, max_length=64)
+
+
+@router.get("/api/onboarding/first-yes", dependencies=[Depends(admin_guard)])
+async def first_yes_read():
+    """GAP-0: the one harmless action offered to a new person, or what came of the answer."""
+    view = await first_yes.view(get_orch())
+    return shown_json(view, status_code=503 if view["state"] == "unavailable" else 200)
+
+
+@router.post("/api/onboarding/first-yes", dependencies=[Depends(admin_guard)])
+async def first_yes_decide(body: FirstYesBody):
+    """Accept it (scheduled, run once now, its result in the answer) or refuse it for good.
+    A repeated answer gets the same view and does nothing again."""
+    orch = get_orch()
+    if not first_yes.available(orch):
+        return nocache_json({"error": "owner jobs are not available on this hub"}, status_code=503)
+    if body.decision == "accept" and not body.revision:
+        return nocache_json({"error": "send the revision of the offer you read"}, status_code=422)
+    try:
+        if body.decision == "accept":
+            await first_yes.accept(orch, body.revision)
+        else:
+            first_yes.dismiss(orch)
+    except KeyError:
+        return nocache_json({"error": "nothing is offered on this hub"}, status_code=404)
+    except SuggestionConflict as exc:
+        return nocache_json({"error": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return nocache_json({"error": str(exc)}, status_code=422)
+    return shown_json(await first_yes.view(orch))
 
 
 class FunnelBody(BaseModel):
     step: str = Field(..., max_length=64)
     event: str = Field("complete", max_length=32)  # "start" | "complete" | …
+    #: ``test_chat`` is complete only with the conversation that holds the reply.
+    session_id: str | None = Field(None, max_length=128)
+
+
+async def _model_replied(session_id: str | None, request: Request) -> bool:
+    from agents.core.foreign_history import http_owner_guard
+    from agents.core.validation import is_valid_session_id
+
+    orch = get_orch()
+    session = session_id or getattr(orch, "session_id", None)
+    if orch is None or not session or not is_valid_session_id(session):
+        return False
+    await http_owner_guard(getattr(orch, "checkpoints", None), session, request)
+    return await first_run.model_replied(orch, session)
 
 
 @router.post("/api/onboarding/funnel", dependencies=[Depends(user_guard)])
-async def onboarding_funnel(body: FunnelBody):
+async def onboarding_funnel(body: FunnelBody, request: Request):
     """Record one activation-funnel event (`funnel.<step>.<event>`) — first-party, local
-    (H23.20). Unknown steps are rejected so the funnel namespace stays bounded."""
+    (H23.20). The first-run screens send `start` when a step is opened and `complete` when
+    it is done; the partner export reads both (`onboarding_steps.progress`). Unknown steps are rejected so the funnel namespace stays bounded.
+
+    H630: the first task is not taken on the caller's word. `test_chat` is complete when the
+    conversation it names (without one, the hub's current one) holds a reply that a model wrote."""
     if body.step not in _STEP_KEYS:
         return nocache_json(
             {"error": f"unknown step '{body.step}'", "steps": sorted(_STEP_KEYS)},
             status_code=400,
         )
+    if body.step == "test_chat" and body.event in DONE_EVENTS and not await _model_replied(body.session_id, request):
+        return nocache_json({"error": "No model has answered in that conversation yet. "
+                             "Choose a model, then run the first task.", "reason": "no_model_reply"}, status_code=409)
     from agents.core import analytics_store
 
     name = f"funnel.{body.step}.{body.event}"
     analytics_store.record_event(name, props={"step": body.step, "event": body.event})
     return nocache_json({"ok": True, "recorded": name})
+
+
+class PostureBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    posture: Literal["off", "companion_wave1", "design_partner"]
+
+
+@router.post("/api/onboarding/posture", dependencies=[Depends(admin_guard), Depends(edited_profile)])
+async def onboarding_posture(body: PostureBody):
+    """H630: choose how much of Nerva is on, and get the receipt: every setting the choice can
+    change, before and now, and what decides it. The write is the settings page's own, with its
+    checks; the receipt goes into the audit log too."""
+    from agents.core import settings_audit
+    from agents.core.settings_db import managed_setting_names
+
+    from . import admin
+
+    orch = get_orch()
+    if orch is None:
+        return nocache_json({"error": "not initialized"}, status_code=503)
+    before = dict(getattr(orch, "_runtime_settings", {}) or {})
+    wrote = await admin.admin_put_category("product", admin.AdminPutBody(values={"posture": body.posture}))
+    if isinstance(wrote, JSONResponse):
+        return wrote
+    if wrote.get("skipped"):
+        return nocache_json({"error": "the choice was not stored"}, status_code=409)
+    orch.load_runtime_settings()
+    after = dict(getattr(orch, "_runtime_settings", {}) or {})
+    name = after.get("product.posture", body.posture)       # safe mode keeps the cautious one in force
+    rows = first_run.receipt(before, after, name, await asyncio.to_thread(managed_setting_names))
+    audited = await asyncio.to_thread(settings_audit.record, getattr(orch, "audit", None),
+                                      first_run.receipt_line(name, rows), "product_posture_receipt")
+    return nocache_json({"ok": True, "posture": name, "saved": body.posture, "settings": rows, "audited": audited})

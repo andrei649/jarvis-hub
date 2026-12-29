@@ -15,12 +15,15 @@ ceiling. See docs/research/2026-05-31-autonomous-proactive-agents.md.
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
-from typing import Optional
+from typing import Any, Optional
+
+logger = logging.getLogger("jarvis.autonomy.policy")
 
 
 class RiskTier(IntEnum):
@@ -115,6 +118,12 @@ class AutonomyPolicy:
     # uses its own mode; everyone else uses the global ``mode``. Empty by default ⇒
     # every agent behaves exactly as the global mode (zero behavior change).
     agent_modes: dict = field(default_factory=dict)
+    # H484: where the dial and its floors are read from at every check (``mode.read_dial``
+    # on the hub). None: the two fields above are the whole dial.
+    dial_source: Callable[[], Any] | None = field(default=None, repr=False, compare=False)
+    _dial: Any = field(default=None, init=False, repr=False, compare=False)
+    _followed: tuple | None = field(default=None, init=False, repr=False, compare=False)
+    _dial_unread: bool = field(default=False, init=False, repr=False, compare=False)
     # Money guardrails (same currency as the action's `amount`).
     cap_per_action: float = 50.0
     daily_ceiling: float = 200.0
@@ -204,16 +213,66 @@ class AutonomyPolicy:
         return tier
 
     # ── decision ──────────────────────────────────────────────────
-    def effective_mode(self, agent: str | None = None) -> str:
-        """The mode that applies to *agent* — its per-agent override, else the global
-        ``mode``. ``agent=None`` (or an agent with no override) ⇒ the global mode."""
-        from .mode import resolve
+    def __post_init__(self) -> None:
+        self._followed = self._fields()
 
-        # H484: a value the dial does not know is never run as AUTO — it reads as ASK
-        # (with a warning); a YAML 1.1 boolean False is OFF. A global OFF is a floor no
-        # per-agent override loosens; a blank override is no override.
-        overrides = self.agent_modes if isinstance(self.agent_modes, dict) else {}
-        return resolve(self.mode, overrides.get(agent) if agent else None)[0]
+    def _fields(self) -> tuple:
+        return self.mode, dict(self.agent_modes) if isinstance(self.agent_modes, dict) else self.agent_modes
+
+    def follow(self, dial: Any) -> None:
+        """Hold *dial* as the last one known (``mode.sync_policy``, after a write and on
+        every coordinator tick)."""
+        self.mode, self.agent_modes, self._dial = dial.mode, dict(dial.agents), dial
+        self._followed = self._fields()
+
+    def _own_dial(self) -> Any:
+        from .mode import Dial
+
+        return replace(self._dial or Dial(), mode=self.mode, agents=self.agent_modes)
+
+    def _stored_dial(self) -> Any:
+        """The dial as stored now, or None when there is no store or it cannot be read."""
+        if self.dial_source is None:
+            return None
+        try:
+            found = self.dial_source()
+        except Exception:  # noqa: BLE001 — reported once; the check asks
+            if not self._dial_unread:
+                logger.warning("the approval mode cannot be read; actions ask until it can", exc_info=True)
+            self._dial_unread = True
+            return None
+        self._dial_unread = False
+        return found
+
+    def current_dial(self) -> Any:
+        """The dial for a surface to show: as stored now, else the last one known, and the
+        fields when something set them on this policy since."""
+        stored = self._stored_dial()
+        return stored if stored is not None and self._fields() == self._followed else self._own_dial()
+
+    def in_force(self, agent: str | None = None, *, room: str | None = None) -> Any:
+        """The mode of this check and what sets it (``mode.InForce``), read now. *room*
+        defaults to the one the turn, the running task or a remote member is in. A dial that
+        cannot be read asks, and a stricter mode set on this policy itself still holds."""
+        from .mode import InForce, current_room, resolve_dial, stricter
+
+        room = room or current_room(agent)
+        own = resolve_dial(self._own_dial(), agent, room)
+        if self.dial_source is None:
+            return own
+        stored = self._stored_dial()
+        if stored is None:
+            return InForce(stricter(own.mode, "ask"), "unreadable", own.floor, stricter(own.overall, "ask"))
+        found = resolve_dial(stored, agent, room)
+        if self._fields() == self._followed or stricter(found.mode, own.mode) == found.mode:
+            return found
+        return own
+
+    def effective_mode(self, agent: str | None = None, *, room: str | None = None) -> str:
+        """The mode that applies to *agent* now — its per-agent override, else the global
+        ``mode``, raised to the hub's, the administrator's and the room's floor. A value the
+        dial does not know is never run as AUTO; a global OFF is a floor of its own."""
+        return self.in_force(agent, room=room).mode
 
     def decide(
         self,
@@ -228,11 +287,14 @@ class AutonomyPolicy:
         # override uses it; everyone else uses the global mode. OFF makes everything
         # wait; ASK makes everything with a side-effect wait (pure READ_ONLY still
         # auto-acts). AUTO falls through to the balanced per-tier logic below.
-        mode = self.effective_mode(action.get("agent"))
+        found = self.in_force(action.get("agent"))
+        mode = found.mode
+        why = {"managed": " (administrator's policy)", "floor": " (hub floor)", "room": " (room policy)",
+               "unreadable": " (the stored mode could not be read)"}.get(found.source, "")
         if mode == "off":
-            return Decision(ASK, tier, f"{MODE_REASON}off → ask", urgent=False)
+            return Decision(ASK, tier, f"{MODE_REASON}off → ask{why}", urgent=False)
         if mode == "ask" and tier != RiskTier.READ_ONLY:
-            return Decision(ASK, tier, f"{MODE_REASON}ask → ask", urgent=False)
+            return Decision(ASK, tier, f"{MODE_REASON}ask → ask{why}", urgent=False)
         if invalid_floor:
             return Decision(ASK, tier, "invalid trusted tier floor → ask", urgent=False)
         # Money special-case: auto-act if within per-action cap AND daily budget.

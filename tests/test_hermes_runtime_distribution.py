@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import io
 import json
@@ -91,9 +92,11 @@ def test_archive_hash_checked_before_extraction(tmp_path, monkeypatch) -> None:
     archive = tmp_path / "source.tar.gz"
     _archive(archive, {"LICENSE": b"MIT"})
     monkeypatch.setattr(distribution, "load_pin", lambda: {
-        "archive_url": archive.as_uri(), "archive_sha256": "0" * 64,
+        "archive_url": "https://archive.example/source.tar.gz", "archive_sha256": "0" * 64,
         "archive_root": "hermes-agent-test", "tree_sha1": "0" * 40,
     })
+    monkeypatch.setattr(distribution.outbound, "download",
+                        lambda *_args, **_kwargs: contextlib.nullcontext(iter([archive.read_bytes()])))
     with pytest.raises(ValueError, match="archive hash"):
         distribution.prepare_source(tmp_path / "source")
     assert not (tmp_path / "source").exists()

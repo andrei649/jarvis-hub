@@ -7,7 +7,7 @@
    · the SAME empty rollup must produce DIFFERENT sentences depending on what
      /api/health/components says about the run_history component — the route answers 200
      {agents: []} for "no orchestrator", "component failed" and "genuinely idle" alike;
-   · total_cost === 0 must never reach the screen as a spend figure;
+   · a run without a known price must never reach the screen as a spend figure;
    · a 503 and a 404 on the match read must be two visibly different, non-empty states;
    · apiPost throws on 4xx, so the run/vote refusals must render via onErr, VERBATIM, and
      "invalid vote" must not be expanded into "already voted";
@@ -37,7 +37,7 @@ function mockRoutes(handlers) {
 
 const HISTORY = {
   agents: [
-    { agent_id: 'planner', runs: 13, last_ts: Date.now() / 1000 - 120, ok_rate: 0.923, avg_latency_ms: 812.4, total_cost: 0.0 },
+    { agent_id: 'planner', runs: 13, last_ts: Date.now() / 1000 - 120, ok_rate: 0.923, avg_latency_ms: 812.4, total_cost: 0.0, unpriced_runs: 13 },
     { agent_id: 'coder', runs: 4, last_ts: Date.now() / 1000 - 7200, ok_rate: 0.5, avg_latency_ms: 1904.0, total_cost: 0.0 },
   ],
 };
@@ -72,11 +72,28 @@ describe('AgentsArenaPanel — the fleet run-history rollup', () => {
     expect(screen.getByText('812.4 ms avg')).toBeTruthy();
     expect(screen.getByText('50% ok')).toBeTruthy();
 
-    // total_cost is structurally 0.0 (the recorder never passes `cost`) — never a figure.
+    // Every run without a known price (the second row: an older hub that does not say) — never a figure.
     expect(screen.getAllByText('cost —').length).toBe(2);
     expect(screen.queryByText(/\$/)).toBeNull();
     // and the numbers are never called all-time
     expect(screen.getByText(/last ≤100 retained runs/)).toBeTruthy();
+  });
+
+  it('shows what the meter took, and how many runs the dollars leave out', async () => {
+    const row = (agent_id, total_cost, unpriced_runs) => ({
+      agent_id, runs: 5, last_ts: Date.now() / 1000, ok_rate: 1, avg_latency_ms: 10, total_cost, unpriced_runs });
+    mockRoutes([
+      { match: '/api/agents/history', body: { agents: [
+        row('cloudy', 1.234, 0), row('mixed', 0.002, 2), row('homely', 0, 0)] } },
+      { match: '/api/health/components', body: HEALTH_OK },
+    ]);
+    render(<AgentsArenaPanel />);
+
+    await waitFor(() => expect(screen.getByText('$1.23 cost')).toBeTruthy());
+    expect(screen.getByText('$0.002000 cost')).toBeTruthy();
+    expect(screen.getAllByText('+ 2 without a price').length).toBe(1);
+    expect(screen.getByText('$0.00 cost')).toBeTruthy();   // five local runs: measured, and free
+    expect(screen.queryByText('cost —')).toBeNull();
   });
 
   it('says "component failed" for an empty rollup when the health read reports run_history failed', async () => {

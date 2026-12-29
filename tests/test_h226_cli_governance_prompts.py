@@ -13,7 +13,7 @@ request_secret tools. Pinned from the owner's side:
   another credential's question, and cannot decide an approval;
 * approval cards the turn queued are decided through the admin decision route;
 * a script (piped stdin) or `--no-prompts` is never asked anything;
-* both tools register only while the clarify preview setting is on (H316), and neither
+* the model has both tools only while the owner's setting is on (H316), and neither
   can be reached by a delegated child or a job.
 """
 
@@ -335,6 +335,8 @@ async def test_non_owner_turn_is_never_asked_for_a_secret(tmp_path, monkeypatch)
     store = TokenStore(str(tmp_path / "tokens.db"))
     user = store.issue("user")
     store.issue("admin")  # the box has an owner credential, and this terminal does not hold it
+    # A real hub puts this request on a conversation of the guests' own (H435); this stand-in has one.
+    monkeypatch.setattr("agents.core.session_access.guest_may_read", lambda *_a, **_k: True)
     orch, cap, stream = await _host(tmp_path, monkeypatch, store=store)
     orch.secret_broker = SecretBroker()
     _declare_skill_keys(orch)
@@ -555,21 +557,20 @@ def test_secret_is_not_sent_to_a_remote_plain_http_hub():
     assert not any(p == "/api/secrets/broker" for _m, p, _b in hub.calls)
 
 
-# ── registration follows the preview setting (H316) ───────────────────────────
+# ── the offer follows the owner's setting (H316) ───────────────────────────
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_tools_register_only_while_the_preview_setting_is_on(enabled):
+def test_the_model_is_offered_the_tools_only_while_the_setting_is_on(enabled):
     from agents.core.channels.pending_input_runtime import register_clarify_tool
     from agents.core.tool_rpc import ToolRPCServer
 
     server = ToolRPCServer()
     orch = SimpleNamespace(get_setting=lambda key, default=None: enabled
                            if key == "channels.pending_inputs_enabled" else default)
-    assert register_clarify_tool(server, orch) is enabled
+    assert register_clarify_tool(server, orch)
     for name in ("clarify", "request_secret"):
-        assert server.allows(name) is enabled
-        if enabled:
-            assert server.declares_untrusted_output(name) is True
+        assert (name in {tool["name"] for tool in server.tools()}) is enabled
+        assert server.declares_untrusted_output(name) is True
 
 
 def test_children_and_jobs_cannot_reach_the_secret_prompt():
@@ -713,6 +714,16 @@ def test_a_key_shaped_clarify_answer_is_never_sent():
     sent = [b for _m, _p, b in hub.calls]
     assert sent == [{"answer": "blue"}]
     assert "looks like a key or token" in err.getvalue()
+
+
+def test_a_typed_passphrase_is_not_sent_as_an_answer_and_a_file_path_is():
+    from agents.cli.chat_prompts import _answer_clarify
+
+    path = "/home/ana/Documents/Facturi/2026-12/factura-raiffeisen.pdf"
+    hub = _FakeHub({"POST /chat/pending/" + "a" * 32 + "/answer": {"ok": True}})
+    ctx = SimpleNamespace(err=io.StringIO(), inp=_Tty(f"my code is Vessel-Captain-Anthem4-Meadow-Dove\n{path}\n"))
+    assert _answer_clarify(ctx, hub, {"id": "a" * 32, "question": "Which file?"}) == "answered"
+    assert [body for _m, _p, body in hub.calls] == [{"answer": path}]
 
 
 def test_cards_and_the_approvals_list_strip_bidi_and_zero_width():

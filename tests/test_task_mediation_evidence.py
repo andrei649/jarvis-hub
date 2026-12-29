@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -1545,7 +1546,9 @@ def test_worker_refuses_classified_task_when_authority_is_unavailable(
 
     queue, worker, _bridge = _mediated_worker(tmp_path / failure, kernel)
 
-    with pytest.raises(TaskQueueError, match="mediation"):
+    # A kernel that raises has denied the request; one that is not there gave no answer at all.
+    said = "the kernel could not decide" if failure == "raised" else "mediation authority is unavailable"
+    with pytest.raises(TaskQueueError, match=said):
         worker.govern_enqueue(
             "ultron", "filesystem.write", "Write bounded report", payload=_worker_payload()
         )
@@ -1560,7 +1563,7 @@ def test_worker_persists_kernel_deny_without_creating_task(tmp_path, monkeypatch
         tmp_path, _kernel_decision(Verdict.DENY, reason="halted")
     )
 
-    with pytest.raises(TaskQueueError, match="kernel denied"):
+    with pytest.raises(TaskQueueError, match="the Action Kernel refused it: halted"):
         worker.govern_enqueue(
             "ultron", "filesystem.write", "Write bounded report", payload=_worker_payload()
         )
@@ -2059,3 +2062,177 @@ def test_valid_b7_receipt_execution_is_excluded_from_the_qa4_observational_count
 
     assert summary["done"] == 1
     assert KERNEL_METRICS.snapshot()["ungoverned_by_kind"] == {}
+
+
+# ── a signed record lasts a day: a card that comes later is expired, not quarantined ──────
+
+@pytest.fixture
+def day(tmp_path, monkeypatch):
+    """The hub's own default policy, queue, worker, kernel and head file under ``enforce``, and one
+    clock the test moves. ``start()`` again is a restart on the same data."""
+    from datetime import UTC, datetime
+
+    from agents.core.autonomy.mediation_head_store import make_task_mediation_anchor
+    from agents.core.autonomy.policy import AutonomyPolicy
+    from agents.core.kernel.binding import make_action_kernel
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")
+    KERNEL_METRICS.reset()
+    began = int(time.time() * 1000)
+    box = SimpleNamespace(began=began, now=began, ran=[], audit=[], queue=None)
+    monkeypatch.setattr(queue_module, "_approval_now",
+                        lambda now=None: now or datetime.fromtimestamp(box.now / 1000, UTC))
+
+    async def execute(task):
+        box.ran.append(task.kind)
+        return {"status": "ok"}
+
+    def start(mode="enforce"):
+        if box.queue is not None:
+            box.queue.close()
+        box.queue = TaskQueue(str(tmp_path / "tasks.db"), mediation_mode=mode, mediation_signer=_signer(),
+                              mediation_head_anchor=make_task_mediation_anchor(), mediation_scope="*",
+                              mediation_policy_revision="nerva.action.v1",
+                              mediation_clock_ms=lambda: box.now).initialize()
+        box.worker = AutonomyWorker(
+            box.queue, policy=AutonomyPolicy(), executor=execute, mediation_clock_ms=lambda: box.now,
+            clock=lambda: box.now / 1000, running_ttl_seconds=0,
+            audit=SimpleNamespace(log=lambda event, detail: box.audit.append((event, detail))))
+        box.orch = SimpleNamespace(autonomy=box.worker, autonomy_queue=box.queue)
+        box.worker.bind_mediation(make_action_kernel(box.orch), _signer())
+
+    def ask():
+        from agents.core.autonomy import irreversible
+
+        return irreversible.enqueue(box.orch, "files.delete", title="Delete a.txt",
+                                    payload={"path": "a.txt"}, preview={"action": "delete"})["pending"]
+
+    def nothing_ran_and_nothing_is_suspicious():
+        stats = box.queue.verified_mediation_stats()
+        assert stats["valid"] is True and stats["ungoverned_detected"] == 0 and stats["governed"] == 0
+        assert box.ran == [] and KERNEL_METRICS.snapshot()["ungoverned_actions"] == 0
+
+    box.start, box.ask, box.clean = start, ask, nothing_ran_and_nothing_is_suspicious
+    box.at = lambda hours: setattr(box, "now", began + int(hours * 3_600_000))
+    box.accept = lambda task: asyncio.run(box.worker.apply_decision(task, "accept", decided_by="admin"))
+    box.tick = lambda: asyncio.run(box.worker.tick())
+    box.sql = lambda text, *values: (box.queue._conn.execute(text, values), box.queue._conn.commit())
+    start()
+    yield box
+    box.queue.close()
+    KERNEL_METRICS.reset()
+
+
+def test_every_card_under_enforce_ends_with_its_signed_record(day):
+    from datetime import datetime
+
+    def seconds_left():
+        task = day.queue.get(day.ask())
+        return datetime.fromisoformat(task.approval_deadline_at).timestamp() - day.began / 1000
+
+    assert seconds_left() == pytest.approx(86_400, abs=0.01)
+    day.worker.approval_expiry = lambda: 1800.0        # the owner's own, shorter limit wins
+    assert seconds_left() == pytest.approx(1800, abs=60)
+
+
+@pytest.mark.parametrize("earlier", ["waiting", "postponed", "queued before cards had a deadline"])
+def test_an_accept_after_25_hours_is_refused_as_expired(day, earlier):
+    task = day.ask()
+    if earlier == "postponed":
+        asyncio.run(day.worker.apply_decision(task, "defer", decided_by="admin"))
+    elif earlier != "waiting":
+        day.sql("UPDATE tasks SET approval_deadline_at=NULL WHERE id=?", task)
+    day.at(25)
+    for _ in range(2):                   # a second yes hears the same
+        with pytest.raises(queue_module.TaskExpired) as refused:
+            day.accept(task)
+        assert queue_module.decision_refusal(refused.value)["reason"] == "request_expired"
+    day.tick()
+    assert day.queue.get(task).status == "expired"
+    day.clean()
+
+
+@pytest.mark.parametrize("held_by", ["a busy hub", "a restart", "a restart in hold", "hold and back"])
+def test_a_card_accepted_after_20_hours_and_held_until_hour_26_ends_as_expired(day, held_by):
+    task = day.ask()
+    day.at(20)
+    assert day.accept(task).status == "approved"
+    if held_by == "hold and back":
+        day.start("hold")
+    day.at(26)
+    if held_by != "a busy hub":
+        day.start("hold" if held_by == "a restart in hold" else "enforce")
+    for _ in range(3):
+        day.tick()
+    ended = day.queue.get(task)
+    assert ended.status == "expired" and ended.expired_at and ended.decision == "accept"
+    from agents.core.autonomy import approval_contract as contract
+
+    told = contract.describe_answer(contract.view(day.orch, str(task)))
+    assert "approved" in told and "did not run" in told and "without an answer" not in told
+    day.clean()
+    assert [detail["resolution"] for event, detail in day.audit if event == "autonomy.approval.expired"] == [
+        "expired_after_approval"]
+
+
+def test_a_card_nobody_answers_expires_by_itself_after_a_day(day):
+    cards = [day.ask(), day.ask()]
+    day.sql("UPDATE tasks SET approval_deadline_at=NULL WHERE id=?", cards[0])
+    day.at(23)
+    day.tick()
+    assert {day.queue.get(card).status for card in cards} == {"blocked"}
+    day.at(24.1)
+    day.tick()
+    assert {day.queue.get(card).status for card in cards} == {"expired"}
+    day.clean()
+
+
+def test_an_accept_after_2_hours_runs_once(day):
+    task = day.ask()
+    day.at(2)
+    day.accept(task)
+    day.tick()
+    day.tick()
+    assert day.queue.get(task).status == "done" and day.ran == ["files.delete"]
+    stats = day.queue.verified_mediation_stats()
+    assert (stats["governed"], stats["ungoverned_detected"]) == (1, 0)
+
+
+@pytest.mark.parametrize("hours", [2, 26])
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("change", ["payload", "longer record", "another record", "no event"])
+def test_a_record_that_was_changed_is_still_quarantined_however_old_it_is(day, change, hours, restart):
+    task, other = day.ask(), day.ask()
+    day.accept(task)
+    record = dict(day.queue.get(task).mediation_receipt)
+    if change == "payload":
+        day.sql("UPDATE tasks SET payload=? WHERE id=?", json.dumps({"path": "b.txt"}), task)
+    elif change == "longer record":
+        record["expires_at_ms"] += 1
+        day.sql("UPDATE tasks SET mediation_receipt=? WHERE id=?", json.dumps(record), task)
+    elif change == "another record":
+        day.sql("UPDATE tasks SET mediation_receipt=(SELECT mediation_receipt FROM tasks WHERE id=?) WHERE id=?",
+                other, task)
+    else:
+        day.sql("UPDATE tasks SET mediation_task_sha256=? WHERE id=?", "0" * 64, task)
+    day.at(hours)
+    if restart:
+        day.start()
+    day.tick()
+    assert day.queue.get(task).status == "quarantined" and day.ran == []
+    assert day.queue.verified_mediation_stats()["ungoverned_detected"] == 1
+
+
+def test_a_task_that_was_running_when_the_hub_stopped_is_not_quarantined_a_day_later(day):
+    task = day.ask()
+    day.accept(task)
+    assert day.queue.claim_mediated(task, execution_id="f0c5e7a5-7a25-4c43-9b0a-6f6d1f6a1c11").status == "running"
+    day.at(30)
+    day.start()
+    running = day.queue.get(task)
+    assert running.status == "running" and day.queue.verified_mediation_stats()["ungoverned_detected"] == 0
+    assert not day.queue.validate_mediated_execution(running, day.queue.execution_fingerprint(running))
+    day.worker.running_ttl_seconds = 60.0
+    day.tick()
+    assert day.queue.get(task).status == "failed" and day.ran == []

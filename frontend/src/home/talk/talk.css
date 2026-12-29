@@ -38,6 +38,16 @@
   min-height: 0;
   overflow: hidden;
 }
+/* A tall foot (waiting questions, a staged file) leaves the running reply and its Stop on screen: the
+   conversation page scrolls instead (n-areapage__body). Home and the floating window have no scroller
+   around them: there the conversation starts from this height and takes what is left over, and the foot
+   gives way, first the part above the message box (n-composer__above), then the text field down to one
+   line. The least the conversation has is 5.25rem, a reply's status line with its Stop; 8rem from a
+   window of 760px. */
+.n-talk--chat .n-talk__body { min-height: min(8rem, 20vh); }
+.n-talk--home .n-talk__body, .n-talk--floating .n-talk__body { flex: 1 0 clamp(5.25rem, 40vh - 11rem, 8rem); }
+.n-talk--home > .n-register__main > .n-register__foot,
+.n-talk--floating > .n-talk__foot { flex: 0 1 auto; display: flex; flex-direction: column; min-height: 0; }
 /* one run of text ("with Jarvis · Prime Orchestrator · Orchestrated"): inline-block, never a flex
    box, which would make each run an item and drop the spaces at its edges */
 .n-talk__with {
@@ -105,6 +115,11 @@
 .n-turn__saved-fragment { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); }
 .n-turn__saved-fragment p { margin: var(--n-s-1) 0; color: var(--n-text-2); }
 .n-turn__saved-fragment pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.n-turn__unanswered { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); }
+.n-turn__unanswered p { margin: 0 0 var(--n-s-2); color: var(--n-text-2); }
+.n-turn__unanswered div { display: flex; flex-wrap: wrap; gap: var(--n-s-2); }
+.n-turn__failure { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); overflow-wrap: anywhere; }
+.n-turn__failure p { margin: 0; }
 .n-turn__tool-outcomes { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); overflow-wrap: anywhere; }
 .n-turn__tool-outcomes p { margin: var(--n-s-1) 0; color: var(--n-text-2); }
 .n-turn__tool-outcomes ul { margin: var(--n-s-1) 0 0; padding-inline-start: var(--n-s-4); }
@@ -224,7 +239,14 @@
 }
 .n-working__tools li { display: inline-flex; align-items: center; gap: 5px; }
 .n-working__tools li[data-state="failed"] { color: var(--n-text); font-weight: var(--n-w-semi); }
+/* the line with Stop stays in the conversation's window while its reply is there: at the top when the
+   text runs on under it, at the foot when a message starts to wait and the window gets lower */
 .n-working__line {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(var(--n-panel-bg), var(--n-panel-bg)) var(--n-bg);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -262,6 +284,7 @@
 }
 .n-footnote__usage summary { cursor: pointer; padding-block: 0.3rem; }
 .n-footnote__usage { overflow-wrap: anywhere; }
+.n-footnote__committee { margin: 0.4rem 0 0; padding-inline-start: 1.1rem; }
 .n-footnote__line {
   display: flex;
   flex-wrap: wrap;
@@ -420,6 +443,22 @@
 }
 .n-tmenu__help { padding: 0 var(--n-s-3) var(--n-s-2); }
 
+/* ---- what waits above the message box ----------------------------------------------------------- */
+.n-composer__above { display: contents; }
+.n-composer-wrap--home > .n-composer__above, .n-composer-wrap--floating > .n-composer__above {
+  display: block;
+  flex: 0 1000 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--n-rule-2) transparent;
+}
+/* never so low that what waits cannot be read and scrolled */
+.n-composer__above:has(> .n-composer__staged) { min-height: 3rem; }
+:is(.n-register__foot, .n-talk__foot) > .n-history-recovery { flex: 0 1000 auto; min-height: 3rem; }
+/* the text field gives way next: a flex column down to it, so it can be lower than what is written */
+:is(.n-composer-wrap--home, .n-composer-wrap--floating) :is(.n-composer, .n-composer__field) { display: flex; flex-direction: column; min-height: 0; }
+
 /* ---- the composer: the one other framed surface, because it is where you write ------------------- */
 .n-composer-wrap { flex: none; }
 .n-composer {
@@ -568,6 +607,8 @@
   font-size: var(--n-fs-own);
   line-height: var(--n-lh-own);
 }
+/* on Home two lines from a window of 750px, one in a lower one */
+.n-composer-wrap--home .n-composer__input { min-height: clamp(var(--n-lh-own) + 14px, 20vh - 92px, var(--n-lh-own) * 2 + 12px); }
 .n-composer__input::placeholder { color: var(--n-text-3); opacity: 1; }
 .n-composer__count {
   display: block;
@@ -616,7 +657,7 @@
 }
 .n-composer__stt { color: var(--n-text-3); font-weight: var(--n-w-reg); font-size: var(--n-fs-meta); }
 /* a muted or unsupported microphone is said in words (never by fading the control) */
-.n-composer__vstate { color: var(--n-text); font-weight: var(--n-w-semi); font-size: var(--n-fs-meta); }
+.n-composer__vstate { color: var(--n-text); font-weight: var(--n-w-semi); font-size: var(--n-fs-meta); text-align: left; }
 .n-composer__keys {
   display: inline-flex;
   gap: var(--n-s-3);
@@ -677,9 +718,10 @@
 .n-composer-wrap--chat .n-composer__staged,
 .n-composer-wrap--floating .n-composer__staged { margin: 0 0 var(--n-s-2); }
 .n-composer__staged p { margin: 0 0 var(--n-s-1); }
-.n-composer__staged[data-staged="held-followups"] { max-height: 32vh; overflow: auto; }
+.n-composer__staged:is([data-staged="held-followups"], [data-staged="held-on-hub"]) { max-height: 32vh; overflow: auto; }
 .n-composer__held-item { padding: var(--n-s-1) 0; border-top: var(--n-hair) solid var(--n-rule-2); }
 .n-composer__held-actions { display: flex; flex-wrap: wrap; gap: var(--n-s-2); }
+.n-composer__held-edit textarea { box-sizing: border-box; display: block; width: 100%; margin: var(--n-s-1) 0; padding: var(--n-s-2); font: inherit; color: var(--n-text); background: var(--n-bg); border: var(--n-hair) solid var(--n-rule); resize: vertical; }
 .n-composer__held-item small { display: block; overflow-wrap: anywhere; }
 .n-composer__staged[data-staged="missing-chat"] { max-height: 32vh; overflow: auto; }
 .n-composer__staged pre {
@@ -699,15 +741,19 @@
   .n-turn { grid-template-columns: 44px 68px minmax(0, 1fr); column-gap: 16px; }
   .n-turn--owner { margin-top: 22px; padding-top: 20px; }
   .n-turn--reply { margin-top: 9px; }
-  .n-composer__input { min-height: calc(var(--n-lh-own) * 3 + 14px); }
+  .n-composer__input, .n-composer-wrap--home .n-composer__input { min-height: calc(var(--n-lh-own) * 3 + 14px); }
 }
 /* the 1280 window: tighter columns; the field starts at one line and grows to six */
 @media (max-width: 1339px) {
   .n-turn { grid-template-columns: 38px 64px minmax(0, 1fr); column-gap: 12px; }
-  .n-composer__input { min-height: calc(var(--n-lh-own) + 14px); }
+  .n-composer__input, .n-composer-wrap--home .n-composer__input { min-height: calc(var(--n-lh-own) + 14px); }
 }
 @media (max-width: 1099px) {
   .n-composer__means { display: none; }
+  /* Home is one column and the page scrolls: nothing has to give way */
+  .n-talk--home .n-talk__body { flex: 1 1 auto; }
+  .n-composer-wrap--home > .n-composer__above { display: contents; }
+  .n-composer-wrap--home .n-composer { flex: none; }
 }
 @media (max-width: 759px) {
   /* the head's meta has its own line here (home/home.css): "with Jarvis · <policy>" and "Search
@@ -728,8 +774,8 @@
   min-height: 0;
   padding: 0 var(--n-s-3);
 }
-.n-talk--floating .n-talk__body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: hidden; }
-.n-talk--floating .n-talk__foot { flex: none; }
+.n-talk--floating .n-talk__body { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.n-talk--floating .n-working__line { background: var(--n-bg); }
 .n-talk--floating .n-turn { grid-template-columns: 34px 58px minmax(0, 1fr); column-gap: var(--n-s-2); }
 .n-talk--floating .n-steps { grid-auto-flow: row; grid-auto-columns: auto; row-gap: var(--n-s-1); }
 .n-composer-wrap--floating .n-composer__input { min-height: calc(var(--n-lh-own) + 14px); }
@@ -762,3 +808,40 @@
   color: inherit;
   font: inherit;
 }
+
+/* the files a reply handed over (ReplyFiles.tsx) */
+.n-files ul { margin: var(--n-s-1) 0 0; padding: 0; list-style: none; display: grid; gap: var(--n-s-1); }
+.n-file img, .n-file video { display: block; max-width: 100%; max-height: 24rem; margin-bottom: var(--n-s-1); }
+.n-file audio { display: block; width: 100%; max-width: 28rem; margin-bottom: var(--n-s-1); }
+.n-file__line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--n-s-1); font-size: var(--n-fs-meta); }
+.n-file__name { font-weight: var(--n-w-semi); overflow-wrap: anywhere; }
+
+/* ---- what a reply did, in order (H194): tool calls, thinking, approvals --------------------------- */
+.n-tevents { margin: var(--n-s-2) 0 0; font-size: var(--n-fs-meta); color: var(--n-text-2); overflow-wrap: anywhere; }
+.n-tevents > summary { width: fit-content; min-height: 24px; cursor: pointer; }
+.n-tevents > summary:focus-visible, .n-tevents__thought > summary:focus-visible { outline: 2px solid var(--n-focus); outline-offset: 2px; }
+.n-tevents__list { margin: var(--n-s-1) 0 0; padding: 0; list-style: none; border-left: var(--n-hair) solid var(--n-rule); }
+.n-tevents__list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-height: 24px; padding: 2px 0 2px var(--n-s-3); }
+.n-tevents__list > li[data-state="failed"], .n-tevents__list > li[data-state="waiting"] { color: var(--n-text); font-weight: var(--n-w-semi); }
+.n-tevents__list code { font-family: var(--n-font-mono); }
+.n-tevents__title { color: var(--n-text); font-weight: var(--n-w-semi); }
+.n-tevents__label { font-weight: var(--n-w-semi); }
+.n-tevents__why { margin: 0; color: var(--n-text-2); font-weight: var(--n-w-reg); }
+.n-tevents__thought { flex: 1 1 100%; min-width: 0; }
+.n-tevents__thought > summary { cursor: pointer; }
+.n-tevents__thought pre { max-height: 320px; margin: var(--n-s-1) 0; padding: var(--n-s-2); overflow: auto; white-space: pre-wrap; font-family: var(--n-font-ui); font-size: var(--n-fs-meta); color: var(--n-text); background: var(--n-bg-2); }
+/* The docket's entry in the width of a reply: one column, the hand beside the title while it is closed. */
+.n-tevents__card { --docket-risk-w: 0px; --docket-hand-w: auto; --docket-gap: var(--n-s-3); flex: 1 1 100%; min-width: 0; font-size: var(--n-fs-ui); color: var(--n-text); }
+.n-tevents__card :is(.n-docket__table, .n-docket__list, .n-entry) { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(45%); column-gap: var(--n-s-3); }
+.n-tevents__card .n-docket__list { margin: 0; padding: 0; list-style: none; }
+.n-tevents__card .n-entry > .n-entry__risk { grid-column: 1 / -1; grid-row: auto; }
+.n-tevents__card .n-entry:not(.n-entry--open) > .n-entry__main { grid-column: 1; grid-row: 2; }
+.n-tevents__card .n-entry:not(.n-entry--open) > .n-entry__hand { grid-column: 2; grid-row: 2; }
+.n-tevents__card .n-entry--open > .n-entry__main { grid-column: 1 / -1; }
+
+/* ---- going back to a message (H194) ----------------------------------------------------------------- */
+.n-revise { margin-top: var(--n-s-2); padding: var(--n-s-2); border: var(--n-hair) solid var(--n-rule); font-size: var(--n-fs-meta); }
+.n-revise textarea { box-sizing: border-box; width: 100%; resize: vertical; }
+.n-revise p { margin: var(--n-s-1) 0; color: var(--n-text-2); }
+.n-revise p[role="alert"] { color: var(--n-text); font-weight: var(--n-w-semi); }
+.n-revise__acts { display: flex; flex-wrap: wrap; gap: var(--n-s-2); }

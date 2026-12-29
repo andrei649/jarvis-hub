@@ -19,7 +19,8 @@
    - saveOrder sends the ungated one of `retention` / `memory` first in a Settings save. */
 import React, { useEffect, useState } from 'react';
 import { apiPut } from '../api/client';
-import { note, refusalReason, useApi } from '../panel-kit';
+import { note, listedReasons, localModelRefusal, refusalReason, useApi } from '../panel-kit';
+import { inTwo, useRomanian } from '../page-lang';
 
 export const RETENTION_STATE_PATH = '/api/admin/retention';
 export const RETENTION_SETTINGS_PATH = '/api/admin/settings/retention';
@@ -66,9 +67,12 @@ export function sentFor(cat: string, r: any): string[] {
   return r && r.pending != null ? [`${cat}: ${approvalNote(r)}`] : [];
 }
 
-/** A refusal as a person reads it: the body's `reason` (why the queue could not take it,
-    what a refused undo needs), then its `error`, then the generic fallback. */
+/** A refusal as a person reads it: what the hub lists as wrong, one sentence for each value; else the
+    body's `reason` (why the queue could not take it, what a refused undo needs), then its `error`,
+    then the generic fallback. */
 export function refusedWhy(err: any, fallback = 'refused'): string {
+  const unsafe = localModelRefusal(err) || listedReasons(err);
+  if (unsafe) return unsafe;
   for (const key of ['reason', 'error']) {
     const v = err?.body?.[key];
     if (typeof v === 'string' && v.trim()) return v.trim();
@@ -106,7 +110,7 @@ export function RetentionBanner({ refresh = 0 }: { refresh?: number }) {
   </div>;
 }
 
-const days = (n: any) => (typeof n === 'number' ? `${n} days` : 'kept forever');
+const days = (n: any, ro: boolean) => (typeof n === 'number' ? `${n} ${ro ? (n === 1 ? 'zi' : n >= 20 ? 'de zile' : 'zile') : 'days'}` : ro ? 'se păstrează mereu' : 'kept forever');
 /** One would-delete count: `{count, more}` (more: the hub stopped at its limit, so "N+"),
     `{counted: false}` (the hub cannot count this kind), or an older card's plain number. */
 const count = (n: any, one: string, many: string) => {
@@ -120,6 +124,8 @@ const count = (n: any, one: string, many: string) => {
 
 /** The Decision Inbox card of a `settings.retention` task, from the preview it carries. */
 export function RetentionCard({ task }: { task: any }) {
+  const ro = useRomanian();
+  const t = inTwo(ro);
   const preview = task?.payload?.preview;
   if (!preview || typeof preview !== 'object') return null;
   const after = preview.horizons && typeof preview.horizons === 'object' ? preview.horizons : {};
@@ -127,17 +133,17 @@ export function RetentionCard({ task }: { task: any }) {
   const widened: string[] = Array.isArray(preview.widened) ? preview.widened.map(String) : [];
   const gone = preview.would_delete || {};
   return <div data-testid="retention-card" style={{ margin: '3px 0 7px 12px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-    {!approved && <div style={{ color: 'var(--amber)' }}>nothing approved yet: retention deletes nothing until this is accepted</div>}
+    {!approved && <div style={{ color: 'var(--amber)' }}>{t('nothing approved yet: retention deletes nothing until this is accepted', 'încă nu s-a aprobat nimic: nu se șterge nimic până nu accepți')}</div>}
     {/* "audit: kept forever → 30 days": a data class and its horizons in words, not identifiers. */}
     {Object.keys(after).map((name) => <div key={name} style={note}>
-      {name}: {days(approved ? approved[name] : null)} → {days(after[name])}
-      {widened.includes(name) && <span style={{ color: 'var(--red)' }}> · deeper</span>}
+      {name}: {days(approved ? approved[name] : null, ro)} → {days(after[name], ro)}
+      {widened.includes(name) && <span style={{ color: 'var(--red)' }}> · {t('deeper', 'șterge mai mult')}</span>}
     </div>)}
-    <div style={{ marginTop: 2 }}>would delete: {count(gone.archived_chats, 'archived chat', 'archived chats')} past the horizon now (gone within 7 days)
-      {gone.chats_to_archive !== undefined && <>{' · '}{count(gone.chats_to_archive, 'chat', 'chats')} archived by the next sweep, deleted 7 days later</>}
-      {' · '}{count(gone.audit_rows, 'audit row', 'audit rows')}
-      {gone.ingestion !== undefined && <>{' · '}{count(gone.ingestion, 'ingestion root', 'ingestion')}</>}
-      {gone.attachments !== undefined && <>{' · '}{count(gone.attachments, 'attachment', 'attachments')}</>}</div>
-    <div style={{ color: 'var(--red)', marginTop: 2 }}>accepting lets the sweep delete this data; what it deletes cannot be undone</div>
+    <div style={{ marginTop: 2 }}>{t('would delete:', 'ar șterge:')} {count(gone.archived_chats, t('archived chat', 'conversație arhivată'), t('archived chats', 'conversații arhivate'))} {t('past the horizon now (gone within 7 days)', 'trecute deja de termen (dispar în 7 zile)')}
+      {gone.chats_to_archive !== undefined && <>{' · '}{count(gone.chats_to_archive, t('chat', 'conversație'), t('chats', 'conversații'))} {t('archived by the next sweep, deleted 7 days later', 'arhivate la următoarea trecere, șterse 7 zile mai târziu')}</>}
+      {' · '}{count(gone.audit_rows, t('audit row', 'rând de audit'), t('audit rows', 'rânduri de audit'))}
+      {gone.ingestion !== undefined && <>{' · '}{count(gone.ingestion, t('ingestion root', 'sursă importată'), t('ingestion', 'surse importate'))}</>}
+      {gone.attachments !== undefined && <>{' · '}{count(gone.attachments, t('attachment', 'atașament'), t('attachments', 'atașamente'))}</>}</div>
+    <div style={{ color: 'var(--red)', marginTop: 2 }}>{t('accepting lets the sweep delete this data; what it deletes cannot be undone', 'dacă accepți, aceste date vor fi șterse; ce se șterge nu mai poate fi recuperat')}</div>
   </div>;
 }

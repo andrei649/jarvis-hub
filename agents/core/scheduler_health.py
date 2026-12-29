@@ -22,12 +22,26 @@ _STALE = 3 * _INTERVAL
 PULSE_ID = "scheduler-pulse"
 
 
-def install_pulse(scheduler) -> None:
-    """Only a dispatched callback can attest to progress in this hub process."""
+def install_pulse(scheduler, *, owner=None, recover=None) -> None:
+    """Only a dispatched callback can attest to progress in this hub process.
+
+    ``owner`` is the profile's SchedulerOwner. Each beat refreshes its record, or takes
+    over from an owner that ended. While this process is the owner, each beat also calls
+    ``recover`` to close what any ended process left open: that process need not have been
+    the owner, and an attempt that failed is made again on the next beat."""
     started = monotonic()
+    scheduler._nerva_owner = owner
 
     async def beat():
         scheduler._nerva_pulse = (started, getpid(), datetime.now(UTC), monotonic())
+        try:
+            if owner is not None and owner.beat():
+                logger.info("This process took over the scheduler of its profile")
+            if owner is not None and owner.held and recover is not None:
+                recover()
+        except Exception:
+            # The pulse and the jobs go on; diagnostics show what the owner record lacks.
+            logger.warning("Scheduler owner heartbeat failed", exc_info=True)
 
     scheduler._nerva_pulse = (started, None, None, None)
     scheduler.add_job(beat, "interval", seconds=_INTERVAL, id=PULSE_ID,
@@ -55,6 +69,18 @@ def read_pulse(scheduler) -> dict:
     elif getattr(scheduler, "state", 1) != 1:
         result["state"] = "paused"
     return result
+
+
+def read_owner(scheduler, store) -> dict:
+    """The process that owns this profile's scheduler, even when it is not this one."""
+    from .autonomy.jobs_owner import SchedulerOwner, unverified_report
+
+    try:
+        return (getattr(scheduler, "_nerva_owner", None) or SchedulerOwner(store._path)).read()
+    except Exception:
+        # A failed lookup must not hide the job controls, nor pass for a healthy owner.
+        logger.warning("Scheduler owner could not be read", exc_info=True)
+        return unverified_report()
 
 
 def _returned_status(value) -> str:

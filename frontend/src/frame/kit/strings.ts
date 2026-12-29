@@ -2,6 +2,7 @@
    Marks and risk tiers have their words in ./marks.ts. */
 import { defineStrings, fmt, pick, type Lang } from '../strings';
 import type { Basis, ReadingReason, ReadingState } from '../../signals/types';
+import { showHour } from '../../clock';
 
 export const KIT_STRINGS = defineStrings({
   en: {
@@ -64,11 +65,8 @@ export const KIT_STRINGS = defineStrings({
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
-/** HH:MM in local time, 24-hour, the same in both languages ("checked 10:50"). */
-export function clockTime(at: number | Date): string {
-  const d = at instanceof Date ? at : new Date(at);
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
+/** HH:MM on the owner's clock, 24-hour, the same in both languages ("checked 10:50"). */
+export const clockTime = (at: number | Date): string => showHour(at);
 
 /** The word for a reading state. */
 export function stateWord(state: ReadingState, lang: Lang | string = 'en'): string {

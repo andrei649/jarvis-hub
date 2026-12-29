@@ -5,7 +5,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-PROVIDERS = frozenset({'lm-studio', 'ollama', 'gemini', 'anthropic', 'openrouter', 'openai-compatible'})
+
+def pinnable_providers():
+    """The declared providers a job or a sub-agent may name: every one that answers chats, but
+    not a sign-in (the ChatGPT plan answers the owner's own web messages only)."""
+    from .providers import list_profiles
+
+    return tuple(profile.id for profile in list_profiles()
+                 if profile.auth_type != 'oauth' and (profile.answers_chats or 'local' in profile.capabilities))
 
 
 class SelectionError(RuntimeError):
@@ -16,6 +23,8 @@ class SelectionError(RuntimeError):
 class _Lifetime:
     open: bool = True
     resolved: tuple | None = None
+    # How the pinned window is known, a key of effective_window.SOURCES; "" is the provider's own.
+    window_origin: str = ''
 
 
 @dataclass(frozen=True)
@@ -41,7 +50,7 @@ def validate_pins(options):
         provider = options['provider']
         if not isinstance(provider, str):
             raise ValueError('provider must name a configured model adapter')
-        if provider not in PROVIDERS:
+        if provider not in pinnable_providers():
             from .provider_selection import read_selection
             selected = read_selection()
             if selected is None or selected.binding.provider_id != provider:
@@ -58,18 +67,18 @@ def model_problem(router, agent_id, options) -> str | None:
     if isinstance(model, str) and model.startswith('moa:') and provider:
         return 'Remove the provider pin from the MoA job.'
 
-    from ..env_config import env_flag
     from .hybrid_router import (
         CLOUD_ONLY_AGENTS,
-        HOWARD_OLLAMA_MODEL,
         LOCAL_ONLY_AGENTS,
         HybridRouter,
+        LocalBackendUnavailableError,
     )
+    from .local_turn import strict_local
 
     if not isinstance(router, HybridRouter) or not hasattr(router, '_backend_name'):
         return None
     local_providers = {'lm-studio', 'ollama'}
-    strict = env_flag('JARVIS_STRICT_LOCAL', False)
+    strict = strict_local()
     local = getattr(router, '_local_available', False) or getattr(router, '_ollama_available', False)
     cloud = any(getattr(router, name, None) is not None
                 for name in ('_gemini_backend', '_claude_backend', '_compatible_backend'))
@@ -83,6 +92,9 @@ def model_problem(router, agent_id, options) -> str | None:
         return 'Choose a cloud provider for this cloud-only agent.'
     if provider and provider not in local_providers and (agent_id in LOCAL_ONLY_AGENTS or strict):
         return 'Choose a local provider for this local-only agent.'
+    if options.get('reasoning_effort') and (
+            provider in local_providers or agent_id in LOCAL_ONLY_AGENTS or strict or not cloud):
+        return 'Remove the reasoning effort. This job runs on a local model, which refuses one.'
 
     runtime = getattr(router, '_selected_provider_runtime', None)
     if (provider and provider not in local_providers and getattr(router, '_selected_provider_required', False)
@@ -114,13 +126,19 @@ def model_problem(router, agent_id, options) -> str | None:
         elif (getattr(router, '_ollama_available', False)
                 and getattr(router, '_ollama_backend', None) is not None):
             backend = router._ollama_backend
-            baseline_model = HOWARD_OLLAMA_MODEL
+            try:
+                baseline_model = router.ollama_default_model()
+            except LocalBackendUnavailableError:
+                return 'Install a model in Ollama for this job.'
         else:
             return 'Start the configured Ollama provider for this job.'
     elif provider == 'gemini' and getattr(router, '_gemini_backend', None) is None:
         return 'Configure the Gemini provider for this job.'
     elif provider == 'anthropic' and getattr(router, '_claude_backend', None) is None:
         return 'Configure the Anthropic provider for this job.'
+    elif (provider and provider == getattr(router, '_compatible_provider_id', None)
+          and getattr(router, '_compatible_backend', None) is None and getattr(router, '_routing_refusal', '')):
+        return 'Correct the OpenRouter routing settings (llm.openrouter_…) before running this job.'
     elif (provider and provider not in local_providers | {'gemini', 'anthropic'}
           and (getattr(router, '_compatible_backend', None) is None
                or getattr(router, '_compatible_provider_id', None) != provider)):
@@ -145,6 +163,11 @@ def current_selection():
     if selection is not None:
         selection.check()
     return selection
+
+
+def pinned():
+    """Whether this context runs under a job's pin, closed or not; never raises."""
+    return _selection.get() is not None
 
 
 @contextmanager
@@ -252,6 +275,8 @@ def apply_selection(router, agent_id, backend, model, route):
         resolved = selection.lifetime.resolved
         if resolved is not None and (resolved[0] is not backend or resolved[1:] != (model, window)):
             raise SelectionError('job provider/model/window changed during execution')
+        guessed = not callable(probe) or getattr(backend, 'window_is_a_default', False) is True
+        selection.lifetime.window_origin = 'default' if guessed else ''
         selection.lifetime.resolved = (backend, model, window)
         return scoped_backend(backend, model), model, route
     if route.startswith(('local', 'ollama')):
@@ -268,7 +293,7 @@ def apply_selection(router, agent_id, backend, model, route):
         if wanted == 'lm-studio' and router._local_available and router._backend_name == wanted:
             backend, model, route = router._backend, router._local_model, 'local'
         elif wanted == 'ollama' and router._ollama_available:
-            backend, model, route = router._ollama_backend, router.get_howard_model(), 'local-ollama'
+            backend, model, route = router._ollama_backend, router.ollama_default_model(), 'local-ollama'
         else:
             raise SelectionError('requested provider is unavailable or not selected by agent policy')
     if selection.model:
@@ -284,22 +309,44 @@ def apply_selection(router, agent_id, backend, model, route):
                 raise SelectionError('pinned model is not one Gemini serves')
             model = name
     from ..context_compressor import MODEL_WINDOWS, window_for
+    from .effective_window import given_by, listed_window, table_source
     probe = getattr(backend, 'context_window', None)
     window = probe(model) if callable(probe) else None
+    origin = given_by(backend)
     if type(window) is not int or window <= 0:
         name = model.lower().rsplit('/', 1)[-1]
         if route.startswith(('local', 'ollama')) and (backend is not baseline_backend or model != baseline_model):
             raise SelectionError('changed local model requires a known loaded context window')
-        if not any(name.startswith(family) for family in MODEL_WINDOWS) and model != baseline_model:
+        listed = listed_window(backend, model)
+        if listed is None and not any(name.startswith(family) for family in MODEL_WINDOWS) and model != baseline_model:
             raise SelectionError('pinned model context window is unknown')
-        window = window_for(model)
+        window = listed or window_for(model)
+        origin = 'list' if listed else table_source(model)
     if window < 2048:
         raise SelectionError('pinned context window is too small for the job runtime')
     resolved = selection.lifetime.resolved
     if resolved is not None and (resolved[0] is not backend or resolved[1:] != (model, window)):
         raise SelectionError('job provider/model/window changed during execution')
+    selection.lifetime.window_origin = origin
     selection.lifetime.resolved = (backend, model, window)
     return scoped_backend(backend, model), model, route
+
+
+def reply_share(window):
+    """How much of a job's window its answer may take: a quarter, and no more than the model list
+    says this model can write (H369), which a vendor would refuse."""
+    from . import model_catalog
+    from .effective_window import listed_provider
+    share = window // 4
+    backend, model, _window = current_selection().lifetime.resolved
+    row = model_catalog.row(listed_provider(backend), model)
+    return min(share, row.output) if row is not None and row.output else share
+
+
+def selected_window_origin():
+    """How the window of :func:`selected_window` is known (H673)."""
+    selection = current_selection()
+    return selection.lifetime.window_origin if selection is not None else ''
 
 
 def selected_window(model=None):

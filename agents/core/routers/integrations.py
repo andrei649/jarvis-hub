@@ -1,10 +1,16 @@
 """Integrations endpoints (transcripts / write-back / social / webhook channels) — extracted from web.py (CLN-3)."""
 
+import asyncio
+from functools import partial
+from typing import Annotated
+
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.channels.media_delivery import MAX_FILES_PER_REPLY
+from agents.core.routers._component import task_intake
+from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
 
 from agents.core.web_helpers import nocache_json
 from agents.core.app_state import get_orch
@@ -24,14 +30,19 @@ async def transcript_ingest(body: TranscriptIngestBody):
     """H12.25 — meeting transcript → action items → approval queue (governed).
 
     Nothing is created externally here; each item lands as an ask-tier task the
-    owner approves. Without a live queue, returns an extraction-only preview."""
+    owner approves, or says why it was refused. Without a live queue, returns an
+    extraction-only preview."""
     orch = get_orch()
     from agents.core.autonomy.transcript_watcher import TranscriptWatcher
     from agents.core.routers.capture import _get_capture
 
-    q = getattr(orch, "autonomy_queue", None) if orch else None
-    watcher = TranscriptWatcher(enqueue=q.enqueue if q is not None else None)
-    out = dict(watcher.ingest(body.transcript, source=body.source, target=body.target))
+    intake = task_intake(orch)
+    # One meeting can leave a hundred cards: they wait in the inbox and the digest, and do
+    # not take the day's interruptions. Off the loop, because each is signed and stored.
+    watcher = TranscriptWatcher(
+        enqueue=partial(intake, attention_mode="digest") if intake is not None else None)
+    out = await asyncio.to_thread(
+        watcher.ingest, body.transcript, source=body.source, target=body.target)
     try:
         out["capture"] = _get_capture().sync_transcript(
             body.transcript, source=body.source or "transcript"
@@ -73,8 +84,7 @@ async def writeback_request(body: WriteBackBody):
     from agents.core.writeback import WriteBackBroker
     wb = getattr(orch, "writeback", None) if orch else None
     if wb is None:
-        q = getattr(orch, "autonomy_queue", None) if orch else None
-        wb = WriteBackBroker(enqueue=q.enqueue if q is not None else None)
+        wb = WriteBackBroker(enqueue=task_intake(orch))
     result = wb.request(
         body.target,
         body.action,
@@ -117,8 +127,7 @@ async def social_request(body: SocialActionBody):
     from agents.core.social import SocialBroker
     sb = getattr(orch, "social", None) if orch else None
     if sb is None:
-        q = getattr(orch, "autonomy_queue", None) if orch else None
-        sb = SocialBroker(enqueue=q.enqueue if q is not None else None)
+        sb = SocialBroker(enqueue=task_intake(orch))
     result = sb.request(body.platform, body.action, body.fields,
                         agent=body.agent, source=body.source)
     return nocache_json(result, status_code=200 if result.get("ok") else 422)
@@ -133,6 +142,12 @@ class ChannelReplyBody(BaseModel):
 def _channel_inbox(orch=None):
     orch = get_orch() if orch is None else orch
     return getattr(orch, "channel_inbox", None) if orch else None
+
+
+def _phone_chats_refused() -> JSONResponse | None:
+    """H435: the inbox holds what was said in the owner's own chats, word for word, so a guest
+    who is kept apart from the owner neither reads a thread nor answers in one."""
+    return refused_to_guests("the channel inbox holds the owner's chats")
 
 
 @router.get("/api/channels/inbox/status", dependencies=[Depends(user_guard)])
@@ -160,7 +175,10 @@ async def channels_inbox_status():
 
 @router.get("/api/channels/inbox", dependencies=[Depends(user_guard)])
 async def channels_inbox_list(limit: int = 50):
-    """Safe Comms v0: list persisted telegram/web inbox threads."""
+    """Safe Comms v0: list persisted telegram/web inbox threads. A guest gets none, and
+    ``owner_only`` says why (H435)."""
+    if _phone_chats_refused() is not None:
+        return nocache_json({"threads": [], "owner_only": True})
     inbox = _channel_inbox()
     if inbox is None:
         return nocache_json({"threads": []})
@@ -169,7 +187,10 @@ async def channels_inbox_list(limit: int = 50):
 
 @router.get("/api/channels/inbox/{thread_id}", dependencies=[Depends(user_guard)])
 async def channels_inbox_thread(thread_id: str, limit: int = 50):
-    """Safe Comms v0: read messages in one persisted inbox thread."""
+    """Safe Comms v0: read messages in one persisted inbox thread (H435: the owner's)."""
+    refused = _phone_chats_refused()
+    if refused is not None:
+        return refused
     inbox = _channel_inbox()
     if inbox is None:
         return JSONResponse({"error": "channel inbox unavailable"}, status_code=503)
@@ -189,6 +210,9 @@ async def channels_inbox_reply(thread_id: str, body: ChannelReplyBody):
     Nothing sends here. The reply is executed only if the owner approves the
     task in the existing autonomy decision inbox.
     """
+    refused = _phone_chats_refused()
+    if refused is not None:
+        return refused
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "not initialized"}, status_code=503)
@@ -224,8 +248,9 @@ async def channels_send_rate_limit():
 async def channels_deliveries(limit: int = 50, state: str = ""):
     """H081 — delivery receipts: what happened to each outbound reply (sent, failed,
     partial, unknown, skipped), the counts per state, the chats registered as gone, and
-    each channel's connection health (H100). No message text is stored or returned:
-    a row carries the channel, the chat it went to, its length and the failure kind.
+    each channel's connection health (H100). No message text is returned:
+    a row carries the channel, the chat it went to, its length and the failure kind,
+    and ``kept`` when its reply still waits, encrypted, to be sent again (``resend`` has the limits).
     ``state`` filters to one state (``unknown``, ``failed`` …)."""
     from agents.core.channels import delivery_ledger
     store = delivery_ledger.store()
@@ -265,10 +290,17 @@ async def channels_dead_target_clear(body: DeadTargetClearBody):
 
 class ChannelSendBody(BaseModel):
     channel: str = Field(..., max_length=32)
-    text: str = Field(..., max_length=4_000)
+    #: May be empty only when a file is attached.
+    text: str = Field("", max_length=4_000)
     #: One line, sent as the first line of the message (H480 `-s`).
     subject: str = Field("", max_length=200)
     source: str = Field("api", max_length=64)
+    #: H018: names this delivery. The same key for the same destination is not sent twice within
+    #: 24 hours while an earlier try arrived or may have.
+    key: str = Field("", max_length=100)
+    #: H480: files on the hub's machine, each in a folder Nerva may send from.
+    attachments: list[Annotated[str, Field(min_length=1, max_length=1_024)]] = Field(
+        default_factory=list, max_length=MAX_FILES_PER_REPLY)
 
 
 @router.get("/api/channels/targets", dependencies=[Depends(admin_guard)])
@@ -278,27 +310,39 @@ async def channels_targets():
     Lists every direct-send channel, whether it is ready and, when it is not, the
     missing piece by name (`no owner chat is configured (autonomy.owner_chat_id)`).
     Unready channels are listed rather than hidden: an empty list would read as "this
-    hub cannot send", which is a different and usually wrong diagnosis."""
-    from agents.core.channels.outbound import configured_targets
+    hub cannot send", which is a different and usually wrong diagnosis. ``names`` lists
+    the names the owner declared (H062); a send takes one in place of a channel."""
+    from agents.core.channels.outbound import configured_names, configured_targets
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "no orchestrator on this hub"}, status_code=503)
-    return nocache_json({"targets": configured_targets(orch)})
+    return nocache_json({"targets": configured_targets(orch), "names": configured_names(orch)})
 
 
 @router.post("/api/channels/send", dependencies=[Depends(admin_guard)])
 async def channels_send(body: ChannelSendBody):
-    """H018/H480 — send one message to a configured destination.
+    """H018/H480 — send one message to a configured destination: a channel id, or a name the
+    owner declared (``#dev``, H062).
 
     Admin-guarded and reversible-tier: a bare outbound message to the owner's own
     channel does not queue for approval, so the IntentLog record is its only trace and
     `audited` is reported back rather than assumed. A reply into a live conversation is
-    a different action (`channel.reply`, KERNEL) and does not come through here."""
+    a different action (`channel.reply`, KERNEL) and does not come through here.
+
+    ``receipt`` says how the words ended, on a 422 too: ``state`` (``sent``, ``already_sent``, ``silent``,
+    ``failed``, ``partial``, ``held``, or ``unknown``: it may have arrived), the platform's ids of
+    the messages it confirmed, and the end of the chat's number.
+
+    ``attachments`` (H480) go only to the owner's private chat, after the file policy of
+    ``media_delivery`` and, when it is on, the Action Kernel. One that may not leave sends
+    nothing (422). 502: the channel did not take everything; the reason says what arrived."""
     from agents.core.channels.outbound import send_to_target
     orch = get_orch()
     if orch is None:
         return JSONResponse({"error": "no orchestrator on this hub"}, status_code=503)
-    result = await send_to_target(orch, body.channel, body.text, subject=body.subject, source=body.source)
+    result = await send_to_target(orch, body.channel, body.text, subject=body.subject, source=body.source,
+                                  key=body.key, attachments=body.attachments)
     if not result.get("ok"):
-        return JSONResponse({"error": result.get("reason", "send refused"), **result}, status_code=422)
+        return JSONResponse({"error": result.get("reason", "send refused"), **result},
+                            status_code=502 if "partial" in result else 422)
     return nocache_json(result)

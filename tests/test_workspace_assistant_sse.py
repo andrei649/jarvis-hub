@@ -108,7 +108,7 @@ def test_sources_list_every_retrieved_passage_and_done_keeps_only_the_cited(cast
     done = events[-1][1]["assistant_message"]
     assert done["content"].endswith("[1]")
     # Numbering exactly as streamed; the stored answer also says the reader may open it.
-    assert done["citations"] == [{**sources[0], "can_open": True}]
+    assert done["citations"] == [{**sources[0], "can_open": True, "ocr": False}]
     row = message_row(cast.conn, done["id"])
     assert row["status"] == "complete" and json.loads(row["citations_json"]) == [sources[0]]
 

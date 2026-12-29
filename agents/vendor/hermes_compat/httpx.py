@@ -131,6 +131,9 @@ class EgressCall:
     abandoned: threading.Event = field(default_factory=threading.Event)
     #: Slice 4: one sub-call per fan-out task (``bind_child``), each with its own latch.
     children: list = field(default_factory=list)
+    #: The answers of this call, when the adapter asked to keep them (a list): it reads there
+    #: what the vendored code leaves out of its result.
+    answers: list | None = None
 
     def abandon(self) -> None:
         self.abandoned.set()
@@ -212,6 +215,8 @@ def request(method: str, url: str, *, params: Any = None, headers: Any = None,
     resp = _wait(call, future, timeout)
     wrapped = Response.from_egress(resp)
     call.statuses.append(wrapped.status_code)
+    if call.answers is not None:
+        call.answers.append(wrapped)
     if wrapped.status_code >= 400:
         call.failure = call.failure or f"http_{wrapped.status_code}"
     return wrapped

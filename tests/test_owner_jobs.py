@@ -160,7 +160,8 @@ class _Scheduler:
         self.jobs: dict[str, dict] = {}
 
     def add_job(self, func, trigger, **kwargs):
-        self.jobs[kwargs["id"]] = {"func": func, "trigger": trigger, **kwargs}
+        fields = {field.name: str(field) for field in getattr(trigger, "fields", ())}
+        self.jobs[kwargs["id"]] = {"func": func, "trigger": trigger, **kwargs, **fields}
 
     def remove_job(self, job_id):
         del self.jobs[job_id]
@@ -230,6 +231,8 @@ async def test_a_reminder_is_delivered_and_recorded(store, no_estop):
     assert [r.status for r in store.runs(job.id)] == ["ok"]
     snapshot = runner.snapshot()
     assert snapshot.pop("pulse")["state"] == "unavailable"
+    assert snapshot.pop("owner")["state"] == "unowned"
+    assert snapshot.pop("wake")["trigger"] == "off"            # H459
     assert snapshot.pop("recovery") == {
         "scan": "not_run", "checked_at": None, "failures": 0, "recent": [], "more": False,
     }
@@ -303,6 +306,41 @@ async def test_a_brief_job_uses_the_digest_builders(store, no_estop, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_scheduled_morning_brief_brings_the_real_queue_to_the_owners_chat_only(store, no_estop, tmp_path):
+    from agents.core.autonomy.queue import TaskQueue
+
+    queue = TaskQueue(tmp_path / "queue.db").initialize()
+    try:
+        finished = queue.enqueue(agent="jarvis", kind="note", title="Archive the invoices", payload={}, risk_tier=1)
+        for status in ("approved", "running", "done"):
+            queue.transition(finished, status)
+        waiting = queue.enqueue(agent="jarvis", kind="note", title="Reply to the landlord", payload={}, risk_tier=2)
+        queue.transition(waiting, "blocked")
+        telegram = _Telegram()
+        orch = _orch(telegram=telegram)
+        orch.autonomy_queue = queue
+        runner, scheduler = _runner(store, orch)
+        name, when, action = instantiate_blueprint("morning_brief")
+        job = runner.create(name=name, schedule_text=when, action=action, blueprint="morning_brief")
+
+        armed = scheduler.jobs[f"job-{job.id}"]
+        await armed["func"](*armed.get("args", ()), **armed.get("kwargs", {}))    # as the clock does at 07:00
+
+        ((text, chat),) = telegram.sent
+        assert chat == 777
+        done, open_decisions = text.split("Așteaptă decizia ta")
+        assert f"Archive the invoices `#{finished}`" in done and "Reply to the landlord" not in done
+        assert f"`#{waiting}` Reply to the landlord" in open_decisions
+        (run,) = store.runs(job.id)
+        assert (run.status, run.summary, run.error) == ("ok", "morning brief delivered to telegram", None)
+        (receipt,) = store.deliveries.list(job_id=job.id)
+        assert (receipt["run_id"], receipt["target"], receipt["status"]) == (run.id, "telegram", "sent")
+        assert orch.process.calls == [], "the brief comes from the queue, not from a model"
+    finally:
+        queue.close()
+
+
+@pytest.mark.asyncio
 async def test_a_task_job_goes_through_the_governed_queue_never_around_it(store, no_estop):
     orch = _orch()
     runner, _ = _runner(store, orch)
@@ -350,13 +388,13 @@ async def test_three_failures_pause_the_job_and_raise_one_incident(store, no_est
     import agents.core.autonomy.error_logger as error_logger
 
     monkeypatch.setattr(error_logger, "persist_problem", lambda log: incidents.append(log))
-    runner, scheduler = _runner(store, _orch(owner_chat="", telegram=_Telegram()))  # no owner chat → cannot deliver
+    runner, scheduler = _runner(store, _orch(telegram=_Telegram(ok=False)))  # refused by Telegram each time
     job = runner.create(name="stand up", schedule_text="every day at 9", action=REMIND)
 
     runs = [await runner.fire(job.id) for _ in range(MAX_FAILURES)]
 
     assert [r.status for r in runs] == ["failed"] * MAX_FAILURES
-    assert "owner chat" in runs[0].error
+    assert "refused the message" in runs[0].error
     after = store.get(job.id)
     assert after.consecutive_failures == MAX_FAILURES and after.paused_reason.startswith("3 consecutive failures")
     assert f"job-{job.id}" not in scheduler.jobs

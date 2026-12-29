@@ -27,7 +27,7 @@ _REVISION_RE = re.compile(r"[0-9a-f]{64}\Z")
 _ID_RE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _MANIFEST_KEYS = {
     "manifest_version", "api_version", "id", "version", "capabilities",
-    "tools", "commands", "events", "requires", "command_requires_args",
+    "tools", "commands", "events", "requires", "command_requires_args", "channels",
 }
 _ROW_KEYS = {"manifest", "package_hash", "declared_digest", "grant_revision"}
 _TOP_KEYS = {"version", "hints"}
@@ -65,7 +65,7 @@ def _json_no_duplicates(pairs):
 
 
 def _manifest_data(manifest: ExtensionManifest) -> dict[str, Any]:
-    return {
+    data = {
         "manifest_version": 1,
         "api_version": 1,
         "id": manifest.id,
@@ -80,6 +80,9 @@ def _manifest_data(manifest: ExtensionManifest) -> dict[str, Any]:
         },
         "command_requires_args": list(manifest.command_requires_args),
     }
+    if manifest.channels:
+        data["channels"] = [channel.as_dict() for channel in manifest.channels]
+    return data
 
 
 def _manifest(value: Any, *, require_normalized: bool) -> ExtensionManifest:

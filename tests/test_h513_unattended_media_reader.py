@@ -8,6 +8,7 @@ from agents.core.channels.media_reader import InboundImageReader
 from agents.core.llm import data_handling as dh
 from agents.core.llm import vision_policy as vp
 from agents.core.llm import vlm
+from tests.test_composer_vision import PICTURE
 from tests.test_h513_data_handling import Audit, router
 from tests.test_h513_interactive_local_vision import rig
 
@@ -54,7 +55,7 @@ def test_predownload_refusal_does_not_inherit_other_grant(state):
 @pytest.mark.asyncio
 async def test_audited_read_uses_native_wire_and_closes(state):
     grant(state)
-    out = await InboundImageReader.from_env()(b'image')
+    out = await InboundImageReader.from_env()(PICTURE)
     assert out.ok and '<<UNTRUSTED' in out.text
     assert len(state.sent) == 1 and state.built[0].client.is_closed
     assert state.built[0]._composer_auth
@@ -67,7 +68,7 @@ async def test_old_reader_live_rotation_refuses_before_construction(state, field
     reader = InboundImageReader.from_env()
     state.current[0] = replace(state.current[0], **{field:value})
     # lmstudio changes the policy to safe local, so it can run against the new live target.
-    result = await reader(b'image')
+    result = await reader(PICTURE)
     if field == 'backend':
         assert result.ok and len(state.sent) == 1
     else:
@@ -88,7 +89,7 @@ async def test_physical_revocation_is_remembered_when_adapter_swallows(state, mo
         backend.client.event_hooks['request'].insert(0, revoke)
         return backend
     monkeypatch.setattr(vlm, 'VLMBackend', hooked_factory)
-    result = await InboundImageReader.from_env()(b'image')
+    result = await InboundImageReader.from_env()(PICTURE)
     assert not result.ok and result.reason == 'vision_owner_configuration_required'
     assert state.sent == [] and state.built[0].client.is_closed
 
@@ -168,7 +169,7 @@ async def test_earlier_hook_mutation_refuses_before_transport(state, monkeypatch
         backend.client.event_hooks['request'].insert(0, mutate)
         return backend
     monkeypatch.setattr(vlm, 'VLMBackend', hooked)
-    out = await InboundImageReader.from_env()(b'image')
+    out = await InboundImageReader.from_env()(PICTURE)
     assert not out.ok and out.reason == 'vision_owner_configuration_required'
     assert state.sent == [] and state.built[0].client.is_closed
 
@@ -191,7 +192,7 @@ async def test_awaited_cleanup_revocation_discards_description(state, monkeypatc
         backend.aclose = close_and_mutate
         return backend
     monkeypatch.setattr(vlm, 'VLMBackend', changing)
-    out = await InboundImageReader.from_env()(b'image')
+    out = await InboundImageReader.from_env()(PICTURE)
     assert not out.ok and not out.text and out.reason == 'vision_owner_configuration_required'
     assert len(state.sent) == 1 and state.built[0].client.is_closed
 
@@ -205,7 +206,7 @@ async def test_scope_entry_refusal_closes_owned_client(state, monkeypatch):
         state.current[0] = replace(state.current[0], api_key='new')
         return backend
     monkeypatch.setattr(vlm, 'VLMBackend', changing)
-    out = await InboundImageReader.from_env()(b'image')
+    out = await InboundImageReader.from_env()(PICTURE)
     assert not out.ok and out.reason == 'vision_owner_configuration_required'
     assert not state.sent and state.built[0].client.is_closed
 
@@ -229,7 +230,7 @@ async def test_policy_swallow_still_denies_at_scope_exit(state, monkeypatch):
         backend.client.event_hooks['request'].insert(0, revoke)
         return backend
     monkeypatch.setattr(vlm, 'VLMBackend', swallowing)
-    out = await InboundImageReader.from_env()(b'image')
+    out = await InboundImageReader.from_env()(PICTURE)
     assert not out.ok and out.reason == 'vision_owner_configuration_required'
     assert not state.sent and state.built[0].client.is_closed
 
@@ -238,7 +239,7 @@ async def test_policy_swallow_still_denies_at_scope_exit(state, monkeypatch):
 async def test_actual_local_dispatch_without_scope_secret(state, monkeypatch):
     state.current[0] = replace(state.current[0], backend='lmstudio')
     monkeypatch.setattr(dh, '_scope_key', lambda: (_ for _ in ()).throw(RuntimeError('unavailable')))
-    out = await InboundImageReader.from_env()(b'image')
+    out = await InboundImageReader.from_env()(PICTURE)
     assert out.ok and len(state.sent) == 1 and state.built[0].client.is_closed
 
 
@@ -257,7 +258,7 @@ async def test_unattended_warning_has_own_role_notice(state):
     grant(state)
     sink, token = open_turn_notices()
     try:
-        assert (await InboundImageReader.from_env()(b'image')).ok
+        assert (await InboundImageReader.from_env()(PICTURE)).ok
     finally:
         reset_turn_notices(token)
     assert [row['code'] for row in sink] == ['data_handling:role:telegram_media_reader']
@@ -297,7 +298,7 @@ async def test_retry_rechecks_after_first_actual_request(state, monkeypatch):
         backend._test_sent = sent
         return backend
     monkeypatch.setattr(vlm, 'VLMBackend', retrying)
-    out = await InboundImageReader.from_env()(b'image')
+    out = await InboundImageReader.from_env()(PICTURE)
     assert not out.ok and out.reason == 'vision_owner_configuration_required'
     assert len(state.built[0]._test_sent) == 1 and state.built[0].client.is_closed
 

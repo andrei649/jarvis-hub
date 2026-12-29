@@ -17,7 +17,9 @@ from typing import Any
 
 import httpx
 
+from ..env_config import env_str
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 
 logger = logging.getLogger("jarvis.plugins.revenuecat")
 
@@ -30,8 +32,11 @@ _NOT_CONFIGURED = (
 class RevenueCatPlugin:
     """Read-only client for the RevenueCat REST API v2 overview metrics."""
 
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    api_key = Configured(env="REVENUECAT_API_KEY")
+
     def __init__(self, api_key: str = "", project_id: str = "", client=None):
-        self.api_key = api_key or os.getenv("REVENUECAT_API_KEY", "")
+        self.api_key = api_key or env_str("REVENUECAT_API_KEY")
         self.project_id = project_id or os.getenv("REVENUECAT_PROJECT_ID", "")
         # Injectable network client (the host seam) — offline tests pass a fake.
         self._client = client or PluginHTTPClient.for_plugin("revenuecat")

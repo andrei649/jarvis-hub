@@ -39,9 +39,10 @@ async def test_real_coordinator_routes_checkpoint_tasks_to_controller_instead_of
 
 
 @asynccontextmanager
-async def make_pipeline(tmp_path, monkeypatch):
+async def make_pipeline(tmp_path, monkeypatch, sid=None):
+    """The owner's hub over *tmp_path*; with the *sid* of an earlier one it is that hub, started again."""
     root = tmp_path / "project"
-    root.mkdir()
+    root.mkdir(exist_ok=sid is not None)
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("JARVIS_FILE_ROOTS", str(root))
     monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_ROOTS", str(root))
@@ -52,10 +53,13 @@ async def make_pipeline(tmp_path, monkeypatch):
     cp.initialize()
     memory = MemoryManager()
     memory.set_checkpoint_manager(cp)
-    sid = await memory.new_session("approved_checkpoint")
-    for role, text in [("user", "keep"), ("assistant", "kept answer"),
-                       ("user", "current edit"), ("assistant", "current answer")]:
-        await memory.add_turn(sid, role, text)
+    if sid is None:
+        sid = await memory.new_session("approved_checkpoint")
+        for role, text in [("user", "keep"), ("assistant", "kept answer"),
+                           ("user", "current edit"), ("assistant", "current answer")]:
+            await memory.add_turn(sid, role, text)
+    else:
+        await memory.get_history(sid)
     signer = DetachedHMACSigner(lambda data: hmac.new(b"fixture", data, hashlib.sha256).hexdigest())
     queue_path = tmp_path / "queue.db"
     queue = TaskQueue(str(queue_path), mediation_signer=signer,
@@ -524,3 +528,15 @@ async def test_memory_rewire_revokes_effect_and_discards_ticket_from_original_ma
     assert note.read_text() == "after"
     assert not original_memory._rollback_tickets
     assert len(await original_memory.get_history(sid)) == 4
+
+
+@checkpoint_history_posix
+@pytest.mark.asyncio
+async def test_a_restore_the_action_kernel_denies_answers_with_its_reason(pipeline):
+    orch, root, snapshots, _sid = pipeline
+    _, cid = await checkpoint(root, snapshots)
+    orch.kill_switch.engage("global", reason="check")
+    outcome, notices = await command(orch, f"/checkpoints restore {cid} --execute")
+    answer = json.loads(outcome.reply)
+    assert [n["code"] for n in notices] == ["checkpoint.refused"] and answer["reason"] == "kernel_denied", answer
+    assert "kill-switch engaged" in answer["detail"] and orch.autonomy_queue.list() == []

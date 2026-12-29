@@ -39,14 +39,23 @@ deleted. It is a door onto the owner's disk, so every rule refuses by default:
   :data:`PREVIEW_BYTES`; a download or an upload at most ``JARVIS_FILE_BROWSER_MAX_BYTES``
   (100 MiB by default, never above 1 GiB).
 * **Writes.** An upload or a new folder is created in an approved folder and never
-  replaces anything (``exists``): the upload is written to a hidden temporary file and
-  linked into place without overwriting. **A rename or a delete is never applied by a
-  request**: it is queued as a ``files.rename`` / ``files.delete`` card at the approval
+  replaces anything by itself (``exists``): the upload is written to a hidden temporary file
+  and linked into place without overwriting. The refusal shows the file that is there and a
+  mark of it (:func:`mark_of`); an upload sent again with that mark is the owner's yes to
+  replace this very file, which first goes to the trash (``os_trash``), whole and recoverable.
+  A file that changed since, or a place without a trash, is refused with nothing changed.
+* **A rename, a move or a delete is never applied by a request**: it is queued as a
+  ``files.rename`` / ``files.move`` / ``files.delete`` card at the approval
   queue's irreversible tier (``autonomy.irreversible``; governed intake, so the Action
   Kernel mediates it when task mediation is on) and applied only from a human's accept,
   after the target is re-walked and found to be the same file the card showed (inode,
   device, size and modification time); anything else is ``changed_since_request``. A
-  folder is deleted only when it is empty.
+  folder is deleted only when it is empty. A move goes to another approved folder; what has
+  the name there stays unless the card names it as the file to replace, and that one goes to
+  the trash. To another disk a file is copied whole first and removed here last.
+* **To the trash** (H184): a ``files.trash`` card, pinned and applied like a delete, puts a file or a
+  whole folder in the trash of the computer; where there is none it is refused, never deleted instead.
+  **Show in folder** (:func:`shown_path`) only names the checked path for ``os_reveal``.
 
 Refusals are bounded reason codes (:data:`REASONS`), never an echo of the request.
 """
@@ -61,6 +70,7 @@ import logging
 import os
 import re
 import stat
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -68,6 +78,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.core import os_trash
 from agents.core.env_config import env_int, env_str
 
 logger = logging.getLogger("jarvis.file_browser")
@@ -83,9 +94,18 @@ MAX_PARTS = 64
 MAX_NAME_CHARS = 255
 CHUNK = 64 * 1024
 
+#: One replace at a time in this hub: from the last look at the file that goes to the new one in its
+#: place. Two requests with the mark of one file are then one yes, not two.
+_replacing = threading.RLock()
+
+#: A move to another disk copies the file whatever its size: no request waits for it.
+MAX_MOVE_BYTES = 1 << 62
+
 KIND_DELETE = "files.delete"
 KIND_RENAME = "files.rename"
-APPROVAL_KINDS = (KIND_DELETE, KIND_RENAME)
+KIND_MOVE = "files.move"
+KIND_TRASH = "files.trash"
+APPROVAL_KINDS = (KIND_DELETE, KIND_RENAME, KIND_MOVE, KIND_TRASH)
 
 #: reason → (HTTP status, what the owner is told). The request is never echoed.
 REASONS: dict[str, tuple[int, str]] = {
@@ -100,11 +120,21 @@ REASONS: dict[str, tuple[int, str]] = {
     "not_a_directory": (400, "it is not a folder"),
     "not_a_file": (400, "it is not a regular file"),
     "too_large": (413, "it is larger than the file browser's limit"),
+    "not_showable": (415, "it is not a picture, sound or video that a browser can show"),
+    "too_large_to_show": (413, "it is too large to be shown here; it can be downloaded"),
     "exists": (409, "something with that name already exists"),
     "not_empty": (409, "the folder is not empty"),
     "unreadable": (500, "it could not be read"),
     "unwritable": (500, "it could not be written"),
     "changed_since_request": (409, "it changed since the request"),
+    "no_trash": (409, "it cannot be kept in the trash of the computer, so it stays as it is"),
+    "not_this_computer": (409, "only a browser on the computer Nerva runs on can open a folder there"),
+    "no_desktop": (409, "no folder can be opened on the computer Nerva runs on"),
+    "stopped": (403, "the Action Kernel does not let Nerva change files now (is the emergency stop on?)"),
+    "same_place": (409, "it is already in that folder"),
+    "into_itself": (400, "a folder cannot be moved into itself"),
+    "other_disk": (409, "a folder can only be moved on its own disk; move its files instead"),
+    "source_left": (500, "the copy is in the new folder, but the original could not be removed"),
     "payload_invalid": (400, "the request is not one the file browser made"),
 }
 
@@ -112,8 +142,9 @@ REASONS: dict[str, tuple[int, str]] = {
 class FileBrowserError(Exception):
     """A refusal; ``reason`` is a bounded public code from :data:`REASONS`."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, **facts: Any) -> None:
         self.reason = reason if reason in REASONS else "bad_path"
+        self.facts = facts      # what the owner needs to choose: never contents, never the request
         super().__init__(self.reason)
 
     @property
@@ -121,7 +152,10 @@ class FileBrowserError(Exception):
         return REASONS[self.reason][0]
 
     def payload(self) -> dict:
-        return {"error": self.reason, "detail": REASONS[self.reason][1]}
+        facts = dict(self.facts)
+        because = facts.pop("because", None)
+        detail = REASONS[self.reason][1] + (f": {because}" if because else "")
+        return {**facts, "error": self.reason, "detail": detail}
 
 
 # ── the denylist ───────────────────────────────────────────────────────────────
@@ -130,7 +164,7 @@ class FileBrowserError(Exception):
 DENIED_NAMES = frozenset({
     "security", "tokens", "token", "vault", "vaults", "secrets", "secret", "keys", "keyring",
     "keyrings", "ssh", "gnupg", "gpg", "credentials", "pairing", "mcp-tokens", "auth.json",
-    "config.yaml", "settings.db",
+    "config.yaml", "settings.db", "skill_ledger",
 })
 _STORE_SUFFIX = re.compile(r"(\.(db|sqlite|sqlite3|db3|enc|kdbx|wal)|-(wal|shm|journal))$")
 
@@ -232,9 +266,11 @@ def _code_locations() -> list[Path]:
     import sys
 
     from agents.core.paths import data_path
+    from agents.core.skills.loader import _writable_skills_dir
 
     places = [Path(__file__).resolve().parents[2], Path(sys.prefix), Path(sys.exec_prefix),
-              Path(sys.base_prefix), data_path("skills"), data_path("plugins"),
+              Path(sys.base_prefix), data_path("skills"), _writable_skills_dir(),
+              data_path("plugins"),
               data_path("hooks")]   # G17: the owner's hook definitions and their run folder
     with contextlib.suppress(Exception):      # a virtualenv without the helper
         places += [Path(p) for p in site.getsitepackages()]
@@ -303,6 +339,12 @@ def roots() -> list[Root]:
             continue
         out.append(Root(id=_root_id(real), path=real, label=real.name or str(real)))
     return out
+
+
+def standing() -> dict[str, object]:
+    """What the page needs to say why no folder is shown, and how one is listed on this system."""
+    return {"supported": SUPPORTED, "separator": os.pathsep,
+            "listed": any(part.strip() for part in env_str(DIRS_ENV).split(os.pathsep))}
 
 
 def root_for(root_id: object) -> Root:
@@ -491,8 +533,64 @@ def list_dir(root_id: object, rel: object = "") -> dict:
             "truncated": truncated, "max_bytes": max_bytes()}
 
 
+#: A picture, sound or video larger than this is downloaded instead of shown.
+SHOW_BYTES = 50 * 1024 * 1024
+_MP4_VIDEO = {b"isom", b"iso2", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"M4V ", b"MSNV", b"dash"}
+
+
+def media_type(head: bytes) -> str | None:
+    """What a browser may show of a file that starts with *head*, told by its content and never by its name.
+
+    Only formats that carry no script: an SVG or an HTML page is text here."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head[:4] == b"RIFF":
+        return {b"WEBP": "image/webp", b"WAVE": "audio/wav"}.get(head[8:12])
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        return ("image/avif" if brand == b"avif" else "audio/mp4" if brand in {b"M4A ", b"M4B "}
+                else "video/mp4" if brand in _MP4_VIDEO else None)
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video/webm" if b"webm" in head[:64] else None
+    if head.startswith(b"OggS"):
+        return "audio/ogg" if any(codec in head[:128] for codec in (b"\x01vorbis", b"OpusHead", b"\x7fFLAC")) else None
+    if head.startswith(b"fLaC"):
+        return "audio/flac"
+    # An MP3 starts with a tag, or with a frame of layer III (a UTF-16 text also starts with FF).
+    if (head[:3] == b"ID3" and head[3:4] in {b"\x02", b"\x03", b"\x04"}) or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE6 == 0xE2):
+        return "audio/mpeg"
+    return None
+
+
+def prepare_show(root_id: object, rel: object) -> tuple[Download, str]:
+    """A picture, sound or video to show in the page, and its type. From the one descriptor that was checked."""
+    root = root_for(root_id)
+    parts = split_path(rel)
+    fd, fst = _open_file(root, parts)
+    try:
+        head = os.read(fd, 128)
+        os.lseek(fd, 0, os.SEEK_SET)
+        kind = media_type(head)
+        if kind is None:
+            raise FileBrowserError("not_showable")
+        if fst.st_size > min(SHOW_BYTES, max_bytes()):
+            raise FileBrowserError("too_large_to_show")
+    except OSError:
+        os.close(fd)
+        raise FileBrowserError("unreadable") from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return Download(root, parts, fd, fst.st_size), kind
+
+
 def read_preview(root_id: object, rel: object) -> dict:
-    """At most :data:`PREVIEW_BYTES` of a file as text, or ``binary: true``."""
+    """At most :data:`PREVIEW_BYTES` of a file as text, or ``binary: true``. ``media`` is the type of a picture,
+    sound or video that :func:`prepare_show` hands out."""
     root = root_for(root_id)
     parts = split_path(rel)
     fd, fst = _open_file(root, parts)
@@ -505,8 +603,9 @@ def read_preview(root_id: object, rel: object) -> dict:
     truncated = len(data) > PREVIEW_BYTES
     data = data[:PREVIEW_BYTES]
     body: dict[str, Any] = {"root": root.id, "path": "/".join(parts), "size": fst.st_size,
-                            "modified": fst.st_mtime, "truncated": truncated}
-    if b"\x00" in data:
+                            "modified": fst.st_mtime, "truncated": truncated,
+                            "media": media_type(data[:128]) if fst.st_size <= min(SHOW_BYTES, max_bytes()) else None}
+    if b"\x00" in data or body["media"]:
         return {**body, "binary": True, "text": None}
     try:
         text = data.decode("utf-8")
@@ -565,7 +664,87 @@ def prepare_download(root_id: object, rel: object) -> Download:
     return Download(root, parts, fd, fst.st_size)
 
 
-# ── writes that replace nothing ────────────────────────────────────────────────
+# ── a name that is taken ───────────────────────────────────────────────────────
+
+def _found(root: Root, parts: tuple[str, ...]) -> dict | None:
+    """The identity of what is at ``root/parts…`` (a link is its own entry), or None when nothing is."""
+    try:
+        if os.name == "nt":
+            from .file_browser_windows import target_identity_win
+
+            return {**target_identity_win(root.path, parts), "mode": 0}
+        dfd, st = _target(root, parts)
+        os.close(dfd)
+        return {**_identity(st), "mode": st.st_mode, "links": st.st_nlink}
+    except FileBrowserError as exc:
+        if exc.reason == "not_found":
+            return None
+        raise FileBrowserError("exists" if exc.reason == "not_a_file" else exc.reason) from None
+
+
+def mark_of(root: Root, path: str, found: dict) -> str:
+    """A mark of one version of one file: it stands for the owner's yes to replace exactly that one."""
+    seen = [root.id, path, *(str(found[key]) for key in ("ino", "dev", "size", "mtime_ns", "kind"))]
+    return hashlib.sha256("\n".join(seen).encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def _collision(root: Root, parts: tuple[str, ...], name: str, found: dict) -> dict:
+    """What the owner sees of a taken name: the file that is there, whether it can be replaced
+    (only a file, and only when a trash can keep it), and a free name to keep both."""
+    path = "/".join((*parts, name))
+    facts: dict[str, Any] = {
+        "existing": {"path": path, "kind": found["kind"], "modified": found["mtime_ns"] / 1e9,
+                     "mark": mark_of(root, path, found),
+                     **({"size": found["size"]} if found["kind"] == "file" else {})},
+        "can_replace": found["kind"] == "file", "free_name": free_name(root, parts, name)}
+    if facts["can_replace"]:
+        because = os_trash.refusal(root.path.joinpath(*parts), name)
+        if because:
+            facts.update(can_replace=False, because=because)
+    return facts
+
+
+def free_name(root: Root, parts: tuple[str, ...], name: str) -> str:
+    """*name*, or ``name (2).ext`` and so on: the first that nothing has in that folder."""
+    stem, dot, suffix = name.rpartition(".")
+    if not stem:
+        stem, dot, suffix = name, "", ""
+    candidate = name
+    for number in range(2, 1000):
+        if _found(root, (*parts, candidate)) is None:
+            return candidate
+        tail = f" ({number}){dot}{suffix}"
+        head = stem
+        while head and len((head + tail).encode("utf-8", "surrogatepass")) > MAX_NAME_CHARS:
+            head = head[:-1]
+        candidate = _check_write_name(head + tail)
+    raise FileBrowserError("exists")
+
+
+def _to_trash(root: Root, parts: tuple[str, ...], expected: dict) -> os_trash.Trashed:
+    """Put this very file (or folder) in the trash, or refuse with nothing changed."""
+    folder, name = root.path.joinpath(*parts[:-1]), parts[-1]
+    try:
+        if os.name == "nt":
+            from .file_browser_windows import target_identity_win
+
+            if not _same_identity(target_identity_win(root.path, parts), expected):
+                raise FileBrowserError("changed_since_request")
+            return os_trash.trash(folder, name)
+        dfd, st = _target(root, parts)
+        try:
+            if not _same(st, expected):
+                raise FileBrowserError("changed_since_request")
+            return os_trash.trash(folder, name, dir_fd=dfd)
+        finally:
+            os.close(dfd)
+    except os_trash.TrashUnavailable as exc:
+        raise FileBrowserError("no_trash", because=str(exc)) from None
+    except FileBrowserError as exc:
+        raise FileBrowserError("changed_since_request" if exc.reason == "not_found" else exc.reason, **exc.facts) from None
+
+
+# ── writes that replace nothing by themselves ──────────────────────────────────
 
 def make_dir(root_id: object, rel_dir: object, name: object) -> dict:
     root = root_for(root_id)
@@ -590,19 +769,39 @@ def make_dir(root_id: object, rel_dir: object, name: object) -> dict:
 
 class Upload:
     """One upload: a hidden temporary file in the target folder, linked into place by
-    :meth:`commit` without replacing anything. Always :meth:`close` it."""
+    :meth:`commit` without replacing anything. Always :meth:`close` it.
 
-    def __init__(self, root_id: object, rel_dir: object, name: object, *, limit: int | None = None):
+    ``replaces`` is the mark of the file the owner agreed to replace (:func:`mark_of`); that file
+    goes to the trash when the whole upload is here. ``keep_both`` takes the next free name."""
+
+    def __init__(self, root_id: object, rel_dir: object, name: object, *, limit: int | None = None,
+                 replaces: str | None = None, keep_both: bool = False):
         self.root = root_for(root_id)
         self.parts = split_path(rel_dir)
         self.name = _check_write_name(name)
         self.limit = max_bytes() if limit is None else int(limit)
         self.size = 0
+        self.kept: str | None = None        # where the replaced file is now
+        self._replaces: dict | None = None
+        self._mode: int | None = None       # the permissions it gets; none: only this account's
+        there = _found(self.root, (*self.parts, self.name))
+        if there is not None and keep_both:
+            self.name = free_name(self.root, self.parts, self.name)
+        elif there is not None:
+            facts = _collision(self.root, self.parts, self.name, there)
+            if replaces is None:
+                raise FileBrowserError("exists", **facts)
+            if not facts["can_replace"]:
+                raise FileBrowserError("no_trash" if facts.get("because") else "exists", **facts)
+            if replaces != facts["existing"]["mark"]:
+                raise FileBrowserError("changed_since_request", **facts)
+            self._replaces, self._mode = there, there["mode"] & 0o777
         self._win = None
         if os.name == "nt":
             from .file_browser_windows import WinUploadBackend
 
-            self._win = WinUploadBackend(self.root.path, self.parts, self.name, _UPLOAD_PREFIX)
+            self._win = WinUploadBackend(self.root.path, self.parts, self.name, _UPLOAD_PREFIX,
+                                         replaces=self._replaces is not None)
             self._dfd = None
             self._fd = None
             self._tmp = ""
@@ -611,7 +810,7 @@ class Upload:
         self._tmp = f"{_UPLOAD_PREFIX}{uuid.uuid4().hex}.part"
         self._dfd = _open_dir(self.root, self.parts)
         try:
-            if self._exists(self.name):
+            if self._replaces is None and self._exists(self.name):
                 raise FileBrowserError("exists")
             self._fd: int | None = os.open(self._tmp, _NEW_FILE_FLAGS, 0o600, dir_fd=self._dfd)
         except FileBrowserError:
@@ -649,20 +848,53 @@ class Upload:
         except OSError:
             raise FileBrowserError("unwritable") from None
 
+    def keep_dates(self, fst: Any) -> None:
+        """Give the new file the modification time and the permissions of the file it is a copy of."""
+        if self._fd is not None and os.utime in os.supports_fd:
+            self._mode = fst.st_mode & 0o777
+            with contextlib.suppress(OSError):
+                os.utime(self._fd, ns=(fst.st_mtime_ns, fst.st_mtime_ns))
+
     def commit(self) -> dict:
+        """Publish it. A file that is replaced goes to the trash first, and comes back when this fails."""
         if self._win is not None:
-            self._win.commit()
-            self._linked = True
-            return {"root": self.root.id, "path": "/".join((*self.parts, self.name)), "kind": "file",
-                    "size": self.size}
+            self._win.flush()
+        else:
+            self._flush()
+        if self._replaces is None:
+            return self._publish()
+        with _replacing:
+            return self._replace(self._replaces)
+
+    def _replace(self, old: dict) -> dict:
+        trashed = _to_trash(self.root, (*self.parts, self.name), old)
+        self.kept = trashed.where
+        try:
+            return {**self._publish(), "replaced_kept_in": self.kept}
+        except FileBrowserError as exc:
+            if not trashed.put_back():
+                raise FileBrowserError(exc.reason, replaced_kept_in=trashed.where) from None
+            self.kept = None
+            raise
+
+    def _flush(self) -> None:
         if self._fd is None:
             raise FileBrowserError("unwritable")
         try:
+            if self._mode is not None and os.chmod in os.supports_fd:
+                os.chmod(self._fd, self._mode)
             os.fsync(self._fd)
         except OSError:
             raise FileBrowserError("unwritable") from None
         os.close(self._fd)
         self._fd = None
+
+    def _publish(self) -> dict:
+        if self._win is not None:
+            self._win.commit()
+            self._linked = True
+            return {"root": self.root.id, "path": "/".join((*self.parts, self.name)), "kind": "file",
+                    "size": self.size}
         try:
             os.link(self._tmp, self.name, src_dir_fd=self._dfd, dst_dir_fd=self._dfd,
                     follow_symlinks=False)
@@ -702,10 +934,16 @@ class Upload:
             self._dfd = None
 
 
-# ── rename / delete: an approval card, applied from a human's accept ───────────
+# ── rename / move / delete: an approval card, applied from a human's accept ────
+
+def card_id(value: Any) -> Any:
+    """An inode or volume number as a card carries it: text above 63 bits (a Windows volume
+    serial, a network share's inode), which a signed card cannot hold as a number."""
+    return str(value) if isinstance(value, int) and value >= 1 << 63 else value
+
 
 def _identity(st: os.stat_result) -> dict:
-    return {"ino": st.st_ino, "dev": st.st_dev, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
+    return {"ino": card_id(st.st_ino), "dev": card_id(st.st_dev), "size": st.st_size, "mtime_ns": st.st_mtime_ns,
             "kind": _kind(st.st_mode)}
 
 
@@ -820,21 +1058,327 @@ def rename_request(root_id: object, rel: object, new_name: object) -> dict:
             "preview": preview}
 
 
+def _when(mtime_ns: int) -> str:
+    from agents.core import owner_clock
+
+    return owner_clock.shown(mtime_ns / 1e9)
+
+
+def _pinned(found: dict) -> dict:
+    return {key: found[key] for key in ("ino", "dev", "size", "mtime_ns", "kind")}
+
+
+def _movable(root: Root, parts: tuple[str, ...]) -> dict:
+    """The identity of a file or folder that may move. A link would point elsewhere from its new
+    place, and what has other names (hard links) may be a protected file: neither moves."""
+    if not parts:
+        raise FileBrowserError("bad_path")
+    found = _found(root, parts)
+    if found is None:
+        raise FileBrowserError("not_found")
+    if found["kind"] == "link":
+        raise FileBrowserError("symlink")
+    if found["kind"] == "file":
+        if os.name == "nt":
+            os.close(_open_file(root, parts)[0])        # it refuses a hard link
+        elif found["links"] > 1:
+            raise FileBrowserError("hard_link")
+    elif found["kind"] != "dir":
+        raise FileBrowserError("not_a_file")
+    return found
+
+
+def _folder_identity(root: Root, parts: tuple[str, ...]) -> dict:
+    """The identity of a folder; ``()`` is the approved folder itself."""
+    if os.name == "nt":
+        from .file_browser_windows import folder_identity_win
+
+        return folder_identity_win(root.path, parts)
+    fd = _open_dir(root, parts)
+    try:
+        return _identity(os.fstat(fd))
+    finally:
+        os.close(fd)
+
+
+def move_request(root_id: object, rel: object, dest_root_id: object, dest_rel: object,
+                 on_conflict: str = "ask") -> dict:
+    """``{title, payload, preview}`` for a ``files.move`` card to another folder (nothing moves).
+
+    A taken name is refused with what is there (*on_conflict* ``ask``), or the card names a free
+    name (``keep_both``) or the very file that goes to the trash for it (``replace``)."""
+    root, dest = root_for(root_id), root_for(dest_root_id)
+    parts, dest_parts = split_path(rel), split_path(dest_rel)
+    source = _movable(root, parts)
+    name = _check_write_name(parts[-1])
+    folder = _folder_identity(dest, dest_parts)
+    home = _folder_identity(root, parts[:-1])
+    if (folder["ino"], folder["dev"]) == (home["ino"], home["dev"]):
+        raise FileBrowserError("same_place")
+    here = root.path.joinpath(*parts)
+    there = dest.path.joinpath(*dest_parts)
+    if source["kind"] == "dir" and (there == here or here in there.parents):
+        raise FileBrowserError("into_itself")
+    other_disk = folder["dev"] != source["dev"]
+    if other_disk and source["kind"] == "dir":
+        raise FileBrowserError("other_disk")
+    replaces = None
+    found = _found(dest, (*dest_parts, name))
+    if found is not None:
+        facts = _collision(dest, dest_parts, name, found)
+        if source["kind"] != "file":
+            facts["can_replace"] = False
+        if on_conflict == "keep_both":
+            name = facts["free_name"]
+        elif on_conflict != "replace":
+            raise FileBrowserError("exists", **facts)
+        elif not facts["can_replace"]:
+            raise FileBrowserError("no_trash" if facts.get("because") else "exists", **facts)
+        else:
+            replaces = _pinned(found)
+    path, new_path = "/".join(parts), "/".join((*dest_parts, name))
+    place = f"{dest.label}/{new_path}"
+    title = f"Move {path} from {root.label} to {place}"
+    preview = {"action": "Move the file" if source["kind"] == "file" else "Move the folder and everything in it",
+               "folder": root.label, "folder_path": str(root.path), "path": path, "kind": source["kind"],
+               "to_folder": dest.label, "to_folder_path": str(dest.path), "new_path": new_path, "irreversible": True}
+    if source["kind"] == "file":
+        preview["size"] = _human_size(source["size"])
+    if other_disk:
+        preview["other_disk"] = "It is copied there first, and removed here when the copy is whole."
+    if replaces:
+        size = _human_size(replaces["size"])
+        title = (f"Replace {place} ({size}, changed {_when(replaces['mtime_ns'])}; it goes to the trash) "
+                 f"with {path} from {root.label}")
+        preview["replaces"] = f"{place} · {size} · changed {_when(replaces['mtime_ns'])}. It goes to the trash."
+    payload = {"op": "move", "root_id": root.id, "root_path": str(root.path), "path": path, "target": place,
+               "source": _pinned(source), "dest_root_id": dest.id, "dest_root_path": str(dest.path),
+               "dest_path": "/".join(dest_parts), "new_name": name, "replaces": replaces}
+    return {"title": title, "payload": payload, "preview": preview}
+
+
+def _apply_move(payload: dict) -> dict:
+    """Move what the card names, as it was on the card, or refuse with both ends as they were."""
+    root, dest = root_for(payload.get("root_id")), root_for(payload.get("dest_root_id"))
+    if str(root.path) != payload.get("root_path") or str(dest.path) != payload.get("dest_root_path"):
+        return _refused("root_changed")
+    parts, dest_parts = split_path(payload.get("path")), split_path(payload.get("dest_path"))
+    name = _check_write_name(payload.get("new_name"))
+    replaces = payload.get("replaces")
+    if replaces is not None and (not isinstance(replaces, dict) or payload["source"].get("kind") != "file"):
+        return _refused("payload_invalid")
+    source = _movable(root, parts)
+    if not _same_identity(source, payload["source"]):
+        return _refused("changed_since_request")
+    here, there = root.path.joinpath(*parts), dest.path.joinpath(*dest_parts)
+    if here == there or here in there.parents:
+        return _refused("into_itself")
+    found = _found(dest, (*dest_parts, name))
+    if replaces is None and found is not None:
+        return _refused("exists")
+    if replaces is not None and (found is None or not _same_identity(found, replaces)):
+        return _refused("changed_since_request")
+    done = {"status": "ok", "kind": KIND_MOVE, "moved": "/".join(parts),
+            "to": f"{dest.label}/{'/'.join((*dest_parts, name))}"}
+    if _folder_identity(dest, dest_parts)["dev"] != source["dev"]:
+        return _move_to_other_disk(root, parts, dest, dest_parts, name, source, replaces, done)
+    with _replacing if replaces is not None else contextlib.nullcontext():
+        return _move_here(root, parts, dest, dest_parts, name, source, replaces, done)
+
+
+def _move_here(root: Root, parts: tuple[str, ...], dest: Root, dest_parts: tuple[str, ...], name: str,
+               source: dict, replaces: dict | None, done: dict) -> dict:
+    """Rename it into the other folder of the same disk; a file it replaces goes to the trash first."""
+    trashed = _to_trash(dest, (*dest_parts, name), replaces) if replaces is not None else None
+    try:
+        if os.name == "nt":
+            from .file_browser_windows import move_win
+
+            move_win(root.path, parts, dest.path, dest_parts, name, source)
+        else:
+            _move_posix(root, parts, dest, dest_parts, name, source)
+    except (FileBrowserError, OSError) as exc:
+        lost = trashed is not None and not trashed.put_back()
+        if getattr(exc, "errno", None) == errno.EXDEV and not lost:     # one disk, mounted twice
+            return _move_to_other_disk(root, parts, dest, dest_parts, name, source, replaces, done)
+        reason = exc.reason if isinstance(exc, FileBrowserError) else "unwritable"
+        logger.warning("an approved move could not be applied (%s)", reason)
+        return {**_refused(reason), **({"replaced_kept_in": trashed.where} if lost and trashed else {})}
+    return {**done, **({"replaced_kept_in": trashed.where} if trashed else {})}
+
+
+def _move_posix(root: Root, parts: tuple[str, ...], dest: Root, dest_parts: tuple[str, ...], name: str,
+                source: dict) -> None:
+    sfd, st = _target(root, parts)
+    try:
+        dfd = _open_dir(dest, dest_parts)
+        try:
+            if not _same(st, source):
+                raise FileBrowserError("changed_since_request")
+            _rename_no_replace(sfd, parts[-1], dfd, name, st)
+        finally:
+            os.close(dfd)
+    finally:
+        os.close(sfd)
+
+
+def _move_to_other_disk(root: Root, parts: tuple[str, ...], dest: Root, dest_parts: tuple[str, ...], name: str,
+                        source: dict, replaces: dict | None, done: dict) -> dict:
+    """Copy the whole file there, publish it, and only then remove the original."""
+    if source["kind"] != "file":
+        return _refused("other_disk")
+    fd, fst = _open_file(root, parts)
+    try:
+        mark = mark_of(dest, "/".join((*dest_parts, name)), replaces) if replaces is not None else None
+        copy = Upload(dest.id, "/".join(dest_parts), name, limit=MAX_MOVE_BYTES, replaces=mark)
+        try:
+            while copy.size <= source["size"] and (block := os.read(fd, 1024 * 1024)):
+                copy.write(block)
+            if copy.size != source["size"] or not _same_identity(_movable(root, parts), source):
+                return _refused("changed_since_request")
+            copy.keep_dates(fst)
+            made = copy.commit()
+        finally:
+            copy.close()
+    except OSError:
+        return _refused("unreadable")
+    finally:
+        os.close(fd)
+    if os.name == "nt":
+        with contextlib.suppress(OSError):      # its handle cannot take the date before it is published
+            os.utime(dest.path.joinpath(*dest_parts, name), (fst.st_mtime, fst.st_mtime))
+    kept = {"replaced_kept_in": copy.kept} if copy.kept else {}
+    gone = apply_payload({"op": "delete", "root_id": root.id, "root_path": str(root.path), "path": "/".join(parts),
+                          "target": source}, kind=KIND_DELETE)
+    if gone.get("status") != "ok":
+        return {"status": "failed", "reason": "source_left", "copied_to": made["path"], **kept}
+    return {**done, **kept}
+
+
+def shown_path(root_id: object, rel: object) -> Path:
+    """The full path of a file or folder that the browser shows, walked and checked now; the approved
+    folder itself for ``""``. For the file manager of the hub's own computer."""
+    root, parts = root_for(root_id), split_path(rel)
+    if parts:
+        found = _found(root, parts)
+        if found is None:
+            raise FileBrowserError("not_found")
+        if found["kind"] not in {"file", "dir"}:
+            raise FileBrowserError("symlink" if found["kind"] == "link" else "not_a_file")
+    return root.path.joinpath(*parts)
+
+
+#: The size of a folder on a trash card is counted up to this many files.
+MAX_COUNTED = 20_000
+
+
+def _holds(folder: Path) -> str:
+    """How much a folder holds, for its card: names that the browser hides are counted and said."""
+    files = hidden = size = 0
+    for base, folders, names in os.walk(folder):
+        hidden += sum(denied_name(name) for name in (*folders, *names))
+        for name in names:
+            files += 1
+            with contextlib.suppress(OSError):
+                size += os.lstat(os.path.join(base, name)).st_size
+        if files > MAX_COUNTED:
+            return f"more than {MAX_COUNTED} files"
+    said = f"{files} file{'' if files == 1 else 's'}, {_human_size(size)}"
+    return f"{said}, {hidden} of the names in it hidden on the Files page" if hidden else said
+
+
+def trash_request(root_id: object, rel: object) -> dict:
+    """``{title, payload, preview}`` for a ``files.trash`` card (nothing moves yet)."""
+    root, parts = root_for(root_id), split_path(rel)
+    if not parts:
+        raise FileBrowserError("bad_path")
+    here, found = shown_path(root_id, rel), _found(root, parts)
+    if found is None:
+        raise FileBrowserError("not_found")
+    because = os_trash.refusal(here.parent, parts[-1])
+    if because:
+        raise FileBrowserError("no_trash", because=because)
+    path, folder = "/".join(parts), found["kind"] == "dir"
+    holds = _holds(here) if folder else _human_size(found["size"])
+    what = f"the folder {path} with everything in it ({holds})" if folder else path
+    preview = {"action": f"Move the {'folder and everything in it' if folder else 'file'} to the trash of the computer",
+               "folder": root.label, "folder_path": str(root.path), "path": path, "kind": found["kind"], "size": holds,
+               "undo": "It can be put back from the trash until the trash is emptied."}
+    payload = {"op": "trash", "root_id": root.id, "root_path": str(root.path), "path": path,
+               "target": "the trash of the computer", "source": _pinned(found)}
+    return {"title": f"Move {what} from {root.label} to the trash", "payload": payload, "preview": preview}
+
+
+def _apply_trash(payload: dict) -> dict:
+    root = root_for(payload.get("root_id"))
+    if str(root.path) != payload.get("root_path"):
+        return _refused("root_changed")
+    parts = split_path(payload.get("path"))
+    if not parts or payload["source"].get("kind") not in {"file", "dir"}:
+        return _refused("payload_invalid")
+    trashed = _to_trash(root, parts, payload["source"])
+    return {"status": "ok", "kind": KIND_TRASH, "trashed": "/".join(parts), "kept_in": trashed.where}
+
+
 def _refused(reason: str) -> dict:
     return {"status": "refused", "reason": reason}
 
 
 def _same(st: os.stat_result, target: dict) -> bool:
-    now = _identity(st)
+    return _same_identity(_identity(st), target)
+
+
+def _same_identity(now: dict, target: dict) -> bool:
     keys = ("ino", "dev", "kind", "mtime_ns") + (("size",) if now["kind"] == "file" else ())
-    return all(now[k] == target.get(k) for k in keys)
+    return all(card_id(now[k]) == card_id(target.get(k)) for k in keys)
+
+
+def _rename_no_replace(sfd: int, name: str, dfd: int, new_name: str, st: os.stat_result) -> None:
+    """Give *name* of the folder *sfd* the name *new_name* in the folder *dfd*; ``exists`` when it is taken."""
+    try:
+        os.stat(new_name, dir_fd=dfd, follow_symlinks=False)
+        raise FileBrowserError("exists")
+    except FileNotFoundError:
+        pass
+    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
+        # No-replace for a file: a second name, then drop the first.
+        try:
+            os.link(name, new_name, src_dir_fd=sfd, dst_dir_fd=dfd, follow_symlinks=False)
+        except FileExistsError:
+            raise FileBrowserError("exists") from None
+        except OSError:
+            os.rename(name, new_name, src_dir_fd=sfd, dst_dir_fd=dfd)
+        else:
+            try:
+                os.unlink(name, dir_fd=sfd)
+            except OSError:
+                # A folder this account may only read keeps the old name: the new one goes again.
+                with contextlib.suppress(OSError):
+                    if os.stat(new_name, dir_fd=dfd, follow_symlinks=False).st_ino == st.st_ino:
+                        os.unlink(new_name, dir_fd=dfd)
+                raise
+    else:
+        # A folder (or a link) has no link-based no-replace: the absence of the new name
+        # was checked inside this same directory fd just above; the residual race is only
+        # against a write in this folder between that check and the rename. Python has
+        # no renameat2(RENAME_NOREPLACE) binding, which would close it.
+        os.rename(name, new_name, src_dir_fd=sfd, dst_dir_fd=dfd)
 
 
 def apply_payload(payload: object, *, kind: str) -> dict:
     """Apply an accepted card's payload after re-walking it (sync; see apply_approved)."""
-    if not isinstance(payload, dict) or not isinstance(payload.get("target"), dict):
+    if not isinstance(payload, dict):
         return _refused("payload_invalid")
     op = payload.get("op")
+    apply = {(KIND_MOVE, "move"): _apply_move, (KIND_TRASH, "trash"): _apply_trash}.get((kind, str(op)))
+    if apply is not None and isinstance(payload.get("source"), dict):
+        try:
+            return apply(payload)
+        except FileBrowserError as exc:
+            reason = {"unknown_root": "root_changed", "not_found": "changed_since_request"}.get(exc.reason, exc.reason)
+            return {**_refused(reason), **{k: v for k, v in exc.facts.items() if k == "replaced_kept_in"}}
+    if not isinstance(payload.get("target"), dict):
+        return _refused("payload_invalid")
     if (kind, op) not in {(KIND_DELETE, "delete"), (KIND_RENAME, "rename")}:
         return _refused("payload_invalid")
     try:
@@ -867,28 +1411,11 @@ def apply_payload(payload: object, *, kind: str) -> dict:
             else:
                 os.unlink(name, dir_fd=dfd)
             return {"status": "ok", "kind": kind, "deleted": "/".join(parts)}
-        try:
-            os.stat(new_name, dir_fd=dfd, follow_symlinks=False)
-            return _refused("exists")
-        except FileNotFoundError:
-            pass
-        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1:
-            # No-replace for a file: a second name, then drop the first.
-            try:
-                os.link(name, new_name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
-                os.unlink(name, dir_fd=dfd)
-            except FileExistsError:
-                return _refused("exists")
-            except OSError:
-                os.rename(name, new_name, src_dir_fd=dfd, dst_dir_fd=dfd)
-        else:
-            # A folder (or a link) has no link-based no-replace: the absence of the new name
-            # was checked inside this same directory fd just above; the residual race is only
-            # against a write in this folder between that check and the rename. Python has
-            # no renameat2(RENAME_NOREPLACE) binding, which would close it.
-            os.rename(name, new_name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        _rename_no_replace(dfd, name, dfd, new_name, st)
         return {"status": "ok", "kind": kind, "renamed": "/".join(parts),
                 "to": "/".join((*parts[:-1], new_name))}
+    except FileBrowserError as exc:
+        return _refused(exc.reason)
     except OSError as exc:
         if exc.errno in {errno.ENOTEMPTY, errno.EEXIST}:
             return _refused("not_empty" if op == "delete" else "exists")
@@ -901,7 +1428,7 @@ def apply_payload(payload: object, *, kind: str) -> dict:
 
 
 async def apply_approved(task: Any, orch: Any) -> dict:
-    """Apply a ``files.delete`` / ``files.rename`` task a human accepted
+    """Apply a ``files.delete`` / ``rename`` / ``move`` / ``trash`` task a human accepted
     (``irreversible.execute`` checked who decided), then audit it."""
     kind = str(getattr(task, "kind", "") or "")
     result = await asyncio.to_thread(apply_payload, getattr(task, "payload", None), kind=kind)
@@ -909,7 +1436,7 @@ async def apply_approved(task: Any, orch: Any) -> dict:
     await audit(orch, f"{kind} task {getattr(task, 'id', None)} by {getattr(task, 'decided_by', '')}: "
                       f"{result.get('status')} {result.get('reason', '')} "
                       f"{payload.get('path', '') if isinstance(payload, dict) else ''}".strip(),
-                "file_browser_" + ("delete" if kind == KIND_DELETE else "rename"))
+                "file_browser_" + kind.removeprefix("files."))
     return result
 
 
@@ -928,7 +1455,7 @@ async def audit(orch: Any, preview: str, action: str) -> None:
         logger.warning("a file browser audit row could not be written (%s)", action)
 
 
-__all__ = ["APPROVAL_KINDS", "DIRS_ENV", "Download", "FileBrowserError", "KIND_DELETE", "KIND_RENAME",
+__all__ = ["APPROVAL_KINDS", "DIRS_ENV", "Download", "FileBrowserError", "KIND_DELETE", "KIND_MOVE", "KIND_RENAME", "KIND_TRASH",
            "MAX_BYTES_ENV", "REASONS", "Root", "Upload", "apply_approved", "apply_payload", "audit",
-           "delete_request", "denied_name", "list_dir", "make_dir", "max_bytes", "prepare_download",
-           "read_preview", "rename_request", "root_for", "roots", "split_path"]
+           "delete_request", "denied_name", "free_name", "list_dir", "make_dir", "mark_of", "max_bytes", "move_request", "prepare_download",
+           "read_preview", "rename_request", "root_for", "roots", "shown_path", "split_path", "trash_request"]

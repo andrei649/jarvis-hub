@@ -62,6 +62,12 @@ describe('SandboxPanel session kernels (K3)', () => {
     expect(screen.queryByRole('button', { name: /reset kernel/i })).toBeNull();
   });
 
+  it('names the machine a session runs on when it is another one', async () => {
+    stub({ ...SESSION, kernel: { ...KERNEL, machine: 'far-box' } });
+    render(<SandboxPanel />);
+    await waitFor(() => expect(screen.getByText('on far-box')).toBeTruthy());
+  });
+
   it('reports a reset that destroyed a kernel', async () => {
     stub({ ...SESSION, kernel: KERNEL }, () => response({ reset: true, mode: 'session' }));
     render(<SandboxPanel />);

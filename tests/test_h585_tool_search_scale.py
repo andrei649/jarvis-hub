@@ -291,22 +291,67 @@ def test_particles_still_tell_sibling_tools_apart():
 
 
 def test_the_rarest_word_filters_unless_a_tool_without_it_covers_strictly_more():
-    """``ToolCatalog.search``'s gate, as its docstring states it. "in" is the rarest word of
-    the request the catalog knows, and only list_channels carries it. While list_zone
-    covers as many of the request's known words (list, zone) as list_channels does (list,
-    in), the gate still filters and list_channels alone comes back: a particle used as a
-    preposition can hide the intended tool. Once list_zone covers strictly more (its
-    description names records), the gate yields."""
-    others = [_mcp_row("s", "list_channels", "List the channels in the workspace."),
+    """``ToolCatalog.search``'s gate, as its docstring states it. "area" is the rarest word
+    of the request the catalog knows, and only list_channels carries it. While
+    list_zone covers as many of the request's known words (list, zone) as list_channels
+    does (list, area), the gate still filters and list_channels alone comes back. Once
+    list_zone covers strictly more (its description names records), the gate yields and
+    list_zone comes first."""
+    others = [_mcp_row("s", "list_channels", "List the channels in the area."),
               _mcp_row("s", "get_zone", "Get zone."), _mcp_row("s", "delete_zone", "Delete zone."),
               _mcp_row("s", "list_queue", "List queue."), _mcp_row("s", "get_queue", "Get queue.")]
 
     def found(description):
         catalog = ToolCatalog([*others, _mcp_row("s", "list_zone", description)])
-        return [entry.name for entry in catalog.search("list the records in my zone", 25)]
+        return [entry.name for entry in catalog.search("list the records in my area zone", 25)]
 
     assert found("List zone.") == ["mcp__s__list_channels"]
-    assert set(found("List zone records.")) == {"mcp__s__list_channels", "mcp__s__list_zone"}
+    yielded = found("List zone records.")
+    assert yielded[0] == "mcp__s__list_zone" and "mcp__s__list_channels" in yielded
+
+
+@pytest.mark.parametrize("sentence", [
+    "{verb} the {thing}s in my account",
+    "I need to {verb} a {thing} for this site",
+    "please {verb} my {thing}",
+    "{verb} all of the {thing}s on the zone",
+    "can you {verb} the {thing} that we use",
+])
+def test_every_api_tool_comes_first_for_a_plain_sentence_about_it(sentence):
+    """The discovery rate over a whole catalog, not over chosen requests: each of the 600
+    API tools is asked for in five everyday sentences, in the singular and the plural."""
+    catalog = ToolCatalog(_catalog())
+    missed = {}
+    for resource in _RESOURCES:
+        for verb in _VERBS:
+            request = sentence.format(verb=verb, thing=resource.replace("_", " "))
+            first = [entry.name for entry in catalog.search(request)][:1]
+            if first != [f"mcp__cloudflare__{verb}_{resource}"]:
+                missed[request] = first
+    assert missed == {}
+
+
+def test_small_words_plurals_and_swapped_verbs_do_not_hide_the_tool():
+    """Requests that used to return another tool, or none: a small word decided ("in" is
+    only in list_channels' description), "zones" and "zone" were two words, or the tool's
+    author wrote another verb. A small word still counts where a tool's name uses it."""
+    rows = [*_catalog(), _mcp_row("github", "get_me", "Get my own user profile."),
+            _mcp_row("hass", "turn_on", "Turn on a light or a switch.")]
+    catalog = ToolCatalog(rows)
+    expected = {
+        "list my zones": "mcp__cloudflare__list_zone",
+        "list the queues in my account": "mcp__cloudflare__list_queue",
+        "get the images in my account": "mcp__cloudflare__get_image",
+        "show all certificates": "mcp__cloudflare__get_certificate",
+        "add a DNS record": "mcp__cloudflare__create_dns_record",
+        "remove a worker script": "mcp__cloudflare__delete_worker_script",
+        "change the dns record": "mcp__cloudflare__update_dns_record",
+        "find files about the budget in drive": "mcp__gdrive__search_files",
+        "show me my profile on github": "mcp__github__get_me",
+        "get me the zones": "mcp__cloudflare__get_zone",
+    }
+    found = {request: [entry.name for entry in catalog.search(request)][:1] for request in expected}
+    assert found == {request: [name] for request, name in expected.items()}
 
 
 # ── required tools under pressure ─────────────────────────────────────────────

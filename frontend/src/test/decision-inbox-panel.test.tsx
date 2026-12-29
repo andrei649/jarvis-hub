@@ -34,6 +34,34 @@ function accept(index = 0) {
 }
 const posts = (fn) => fn.mock.calls.filter(([, init]) => init?.method === 'POST');
 
+it('shows the privacy note of a request on its card, and never one an argument wrote', async () => {
+  mockFetch({ tasks: [
+    { id: 81, title: 'Recorded run', kind: 'toolrpc.browser_run', status: 'blocked', payload: { privacy_note: 'The video shows everything.' } },
+    { id: 82, title: 'Plain run', kind: 'toolrpc.browser_run', status: 'blocked', payload: { args: { privacy_note: 'Nothing is kept.' } } },
+  ] });
+  render(<DecisionInboxPanel />);
+  await screen.findByText('Plain run');
+  expect(screen.getAllByRole('note', { name: 'Privacy' }).map((el) => el.textContent)).toEqual(['The video shows everything.']);
+});
+
+it('shows every step of a browser plan whole in its preview', async () => {
+  const effects = Array.from({ length: 6 }, (_, n) => ({ field: `step ${n + 1}`, value: `click {"selector": "#button-${n + 1}"}` }));
+  mockFetch({ tasks: [{ id: 83, title: 'Browser plan', kind: 'toolrpc.browser_run', status: 'blocked' }], effects });
+  render(<DecisionInboxPanel />);
+  fireEvent.click(await screen.findByTitle('dry-run preview'));
+  await screen.findByText(effects[0].value);
+  effects.forEach(({ value }) => expect(screen.getByText(value)).toBeTruthy());
+});
+
+it.each(['toolrpc.file_write', 'toolrpc.file_delete'])('names the copy and the branch that a %s of a sub-agent is held to', async kind => {
+  const effects = [{ field: 'tree', value: '/p/app/.worktrees/sub-1' }, { field: 'branch', value: 'sub/sub-1' }];
+  mockFetch({ tasks: [{ id: 84, title: 'An edit', kind, status: 'blocked' }], effects });
+  render(<DecisionInboxPanel />);
+  fireEvent.click(await screen.findByTitle('dry-run preview'));
+  await screen.findByText('/p/app/.worktrees/sub-1');
+  expect(screen.getByText('sub/sub-1')).toBeTruthy();
+});
+
 it.each([true, false])('previews complete pending questions or explains a lost binding: %s', async available => {
   const text = 'Full question ' + 'x'.repeat(17000);
   mockFetch({ tasks: [{ id: 75, title: 'Native question', kind: 'channel.reply', status: 'blocked' }],
@@ -299,6 +327,24 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     ).toBe(true));
   });
 
+  it('takes a rejected request off the list without a reload of the page', async () => {
+    // The hub's queue: a rejected request is no longer blocked, so the next read leaves it out.
+    let waiting = [{ id: 21, title: 'Delete the old folder', kind: 'k', risk_tier: 3, status: 'blocked' },
+      { id: 22, title: 'Restart the service', kind: 'k', risk_tier: 1, status: 'blocked' }];
+    const fn = vi.fn(async (url, init) => {
+      const decided = init?.method === 'POST' && /^\/autonomy\/tasks\/(\d+)\/decision$/.exec(String(url));
+      if (decided) waiting = waiting.filter((task) => task.id !== Number(decided[1]));
+      return { ok: true, status: 200, json: async () => (decided ? { ok: true } : { tasks: waiting, total: waiting.length }) };
+    });
+    global.fetch = fn;
+    render(<DecisionInboxPanel />);
+    await screen.findByText('Delete the old folder');
+    fireEvent.click(screen.getAllByTitle('reject')[0]);
+    await waitFor(() => expect(screen.queryByText('Delete the old folder')).toBeNull());
+    expect(screen.getByText('Restart the service')).toBeTruthy();      // the other one still waits
+    expect(posts(fn).map(([url, init]) => [url, init.body])).toEqual([['/autonomy/tasks/21/decision', '{"action":"reject"}']]);
+  });
+
   it('shows the honest all-clear state when nothing is blocked', async () => {
     mockFetch({ tasks: [], total: 0 });
     render(<DecisionInboxPanel />);
@@ -356,6 +402,69 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(await screen.findByText('return units * price')).toBeTruthy();
     expect(screen.getByText('calc.py')).toBeTruthy();
     expect(screen.getByText('false')).toBeTruthy();
+  });
+
+  it.each([
+    ['toolrpc.channel_send', { args: { channel: '#dev', destination: '-1001:topic:7', text: 'build is green\nship it' } }, '#dev (-1001:topic:7)'],
+    ['channel.reply', { channel: 'telegram', text: 'build is green\nship it' }, 'telegram'],
+    ['writeback.github.review_pull', { fields: { repo: 'acme/widgets', pull: '12', commit: 'b'.repeat(40), body: 'build is green\nship it' } },
+      `acme/widgets#12, a comment-only review of commit ${'b'.repeat(40)}`],
+    ['toolrpc.text_to_speech', { args: { text: 'build is green\nship it', voice: 'en-GB-RyanNeural' }, text_is_sent_to: 'Microsoft Edge voices (cloud)' },
+      'Microsoft Edge voices (cloud), en-GB-RyanNeural'],
+  ])('shows the whole message of a %s card and where it goes, without a click', async (kind, payload, to) => {
+    mockFetch({ tasks: [{ id: 8, title: 'Send', kind, risk_tier: 2, status: 'blocked', payload }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Message to send' });
+    expect(region.textContent).toContain('build is green\nship it');
+    expect(region.textContent).toContain(to);
+  });
+
+  it('shows the picture, the question and the model of a card that sends a picture, without a click', async () => {
+    mockFetch({ tasks: [{ id: 8, title: 'Send a picture', kind: 'toolrpc.vision_analyze_cloud', risk_tier: 2, status: 'blocked', payload: {
+      model: 'far-model', address: 'https://vision.example', args: { source: '/files/meter.png', question: 'Which number\nis on it?',
+        region: { x: 8, y: 9, width: 20, height: 10 } } } }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Picture to send' });
+    for (const shown of ['far-model (https://vision.example)', '/files/meter.png', 'Which number\nis on it?', 'x 8, y 9, width 20, height 10 px'])
+      expect(region.textContent).toContain(shown);
+  });
+
+  it('shows the whole code of a card that runs code, where it runs and what the yes covers, without a click', async () => {
+    const code = `total = 0\nfor n in range(3):\n    total += n\n${'# long\n'.repeat(400)}print(total)`;
+    mockFetch({ tasks: [{ id: 8, title: 'Run code', kind: 'toolrpc.execute_code_run', risk_tier: 3, status: 'blocked', payload: {
+      args: { code, place: 'far-box', account: 'me@far.test:22', image: 'python@sha256:ab', given: 'a token in place of MAP_KEY', covers: 'session', idle_seconds: 900 } } }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Code to run' });
+    for (const shown of [code, 'far-box (me@far.test:22)', 'a token in place of MAP_KEY', 'later code of the same conversation', '15 minutes']) expect(region.textContent).toContain(shown);
+  });
+
+  it.each(['media.present', 'media.restore'])('shows what a %s card plays and where before the decision', async (kind) => {
+    const film = `/media/${'long/'.repeat(120)}film.mp4`;
+    mockFetch({ tasks: [{ id: 9, title: 'Play …', kind, risk_tier: 3, status: 'blocked',
+      payload: { preview: { content: film, device: 'Desk player (desk)' } } }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Media request' });
+    expect(region.textContent).toContain(film);
+    expect(region.textContent).toContain('Desk player (desk)');
+  });
+
+  it('shows each picture and clip a storyboard render joins, and nothing extra on another video card', async () => {
+    mockFetch({ tasks: [
+      { id: 9, title: 'Join 2 scenes', kind: 'media.video', risk_tier: 2, status: 'blocked',
+        payload: { render: 'vr-0123456789abcdef', preview: { 'scene 1': 'picture md-aaaaaaaaaaaa, 2 s', 'scene 2': 'clip md-bbbbbbbbbbbb, 5 s' } } },
+      { id: 10, title: 'A cloud video', kind: 'media.video', risk_tier: 2, status: 'blocked', payload: { preview: { 'scene 1': 'made up' } } }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Media request' });
+    expect(region.textContent).toContain('picture md-aaaaaaaaaaaa, 2 s');
+    expect(region.textContent).toContain('clip md-bbbbbbbbbbbb, 5 s');
+  });
+
+  it.each(['toolrpc.execute_code_run', 'skills.publish', 'skills.publish_target', 'ui_plugins.install', 'git.action', 'extensions.install', 'extensions.source_add'])('the preview of a %s card shows every line of what it approves', async (kind) => {
+    const effects = ['repository', 'folder', 'licence', 'file', 'file', 'check'].map((field, i) => ({ field, value: `value ${i}` }));
+    mockFetch({ tasks: [{ id: 7, title: 'Publish', kind, risk_tier: 3, status: 'blocked' }], summary: 'Read it', effects });
+    render(<DecisionInboxPanel />);
+    fireEvent.click(await screen.findByTitle('dry-run preview'));
+    for (const each of effects) expect(await screen.findByText(each.value)).toBeTruthy();
   });
 
   it('preview GETs the dry-run and shows the consequences (effects + irreversible + would-execute)', async () => {
@@ -450,6 +559,28 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(screen.getByTitle('dry-run preview')).toBeTruthy();
     expect(screen.queryByText(/Changes require a fresh proposal/)).toBeNull();
   });
+});
+
+it.each([
+  [{ only: ['azure', 'openai'], ignore: ['deepinfra'], order: ['openai'], sort: 'price', data_collection: 'deny' },
+    'Provider limits · only azure, openai · never deepinfra · first openai · ranked by price · never a provider that stores or trains on prompts'],
+  [{ data_collection: 'allow', require_parameters: true, zdr: true },
+    'Provider limits · also providers that store or train on prompts · only providers that apply every setting of the request · zdr: true'],
+  [{}, 'Provider limits · none'],
+  [undefined, 'Provider limits · unavailable'],
+])('shows the provider limits an OpenRouter image approval is bound to: %j', async (provider_routing, line) => {
+  mockFetch({tasks:[{id:24,kind:'plugin.egress',title:'Image',payload:{plugin:'cloud-image-openrouter',method:'POST',
+    url:'https://openrouter.ai/api/v1/images',image:{body:{model:'openai/gpt-image-2',prompt:'a limited picture',size:'1024x1024'},provider_routing}}}]});
+  render(<DecisionInboxPanel/>);
+  await screen.findByText('a limited picture');
+  expect(screen.getByText(line)).toBeTruthy();
+});
+
+it('names no provider limits on a picture that does not go through OpenRouter', async () => {
+  mockFetch({tasks:[{id:25,kind:'plugin.egress',title:'Paid image',payload:{plugin:'cloud-image',method:'POST',url:'https://api.openai.com/v1/images/generations',image:{body:{model:'gpt-image-1.5',prompt:'a direct picture',size:'1024x1024'}}}}]});
+  render(<DecisionInboxPanel/>);
+  await screen.findByText('a direct picture');
+  expect(screen.queryByText(/Provider limits/)).toBeNull();
 });
 
 it('shows exact paid cloud proposal and immutable task return link',async()=>{
@@ -654,6 +785,16 @@ describe('H277 Decision Inbox advisory judge', () => {
     for (const title of ['accept', 'reject', 'defer', 'edit']) {
       expect(screen.getByTitle(title).disabled).toBe(false);
     }
+  });
+
+  it('names a file edit as a file edit in a guardian verdict', async () => {
+    queueFetch(() => ({ tasks: [{ ...task, kind: 'toolrpc.file_write', judge: {
+      decision: 'deny', advisory: false, judge: { provider: 'lm-studio', model: 'guardian', local: true },
+    } }] }));
+    await mount();
+    expect(screen.getByLabelText('Guardian verdict on a file edit')).toBeTruthy();
+    expect(screen.getByText(/Guardian denied this file edit · awaiting your decision/)).toBeTruthy();
+    expect(screen.getByTitle('accept').disabled).toBe(false);
   });
 
   it('labels an opted-in pending terminal review as guardian work', async () => {

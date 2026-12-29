@@ -5,7 +5,8 @@
    health verdict (the same useVerdict call the Home day register and day band make, so they can
    never disagree), where work ran (a count with its basis, never a large percentage), and what is
    next on the calendar. Under them, this tab's working reply, and a foot with the running head
-   as marks and the emergency stop. There is no sign, approve, resume or verdict control here:
+   as marks and the emergency stop. A running permission for file edits (H192) is said there with its
+   end and its own stop. There is no sign, approve, resume or verdict control here:
    the stop only stops. Large figures are drawn in the second ink; the whole sheet steps a few
    pixels every ten minutes (instantly, and not at all with reduced motion) to spare OLED panels.
    Esc, or the return control, goes back to the page.
@@ -22,12 +23,14 @@ import { hubReading } from '../frame/types';
 import { useDocketSummary } from '../docket/links';
 import { useVerdict } from '../signals/hooks';
 import { RunningHead } from '../frame/RunningHead';
+import { ChatEdits } from '../frame/ChatEdits';
 import { useKillSwitch } from '../frame/useKillSwitch';
 import type { HubSnapshot, TabTurn, VerdictState } from '../signals/types';
 import { rosterAgents } from './agent-states';
 import { ageWords } from './WorkOverview';
 import { PageLink } from './common';
 import './pages.css';
+import { dayMinutes, show } from '../clock';
 
 export const GLANCE_STRINGS = defineStrings({
   en: {
@@ -121,6 +124,8 @@ export const GLANCE_STRINGS = defineStrings({
 export interface GlanceProps {
   hub: HubSnapshot; lang: Lang | string; demo: boolean; clock: Date; turns: readonly TabTurn[];
   onExit: () => void; navigate: (path: string) => void;
+  /** Which profile the command sheet and the agent files opened over this page change (H203). */
+  scope?: React.ReactNode;
 }
 
 /** Ten-minute steps for the OLED shift: pixels, never animated. */
@@ -132,7 +137,7 @@ const minutesOf = (hhmm: string): number | null => {
   return m ? Number(m[1]) * 60 + Number(m[2]) : null;
 };
 
-export function Glance({ hub, lang, demo, clock, turns, onExit, navigate }: GlanceProps) {
+export function Glance({ hub, lang, demo, clock, turns, onExit, navigate, scope = null }: GlanceProps) {
   const s = pick(GLANCE_STRINGS, lang);
   const root = useRef<HTMLElement>(null);
   const docket = useDocketSummary();
@@ -170,7 +175,7 @@ export function Glance({ hub, lang, demo, clock, turns, onExit, navigate }: Glan
     return () => window.clearInterval(timer);
   }, []);
 
-  const dateWords = (() => { try { return clock.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }); } catch { return clock.toDateString(); } })();
+  const dateWords = show(clock, { weekday: 'long', day: 'numeric', month: 'long' }, lang);
   const weather = hub.weather as { city?: string; temp?: string | number; desc?: string } | null;
   const weatherLine = weather ? [weather.city, weather.temp !== undefined && weather.temp !== '—' ? `${weather.temp}°` : null, weather.desc && weather.desc !== '—' ? weather.desc : null].filter(Boolean).join(' · ') : null;
 
@@ -183,7 +188,7 @@ export function Glance({ hub, lang, demo, clock, turns, onExit, navigate }: Glan
   const loc = locReading.state === 'unknown' ? null : hub.locality;
   // 4. next on the calendar
   const calendar = (hub.calendar as Array<{ tm: string; ti: string; vw: string; state: string }>).filter((c) => c && c.ti);
-  const nowMin = clock.getHours() * 60 + clock.getMinutes();
+  const nowMin = dayMinutes(clock);
   const next = calendar.find((c) => c.state === 'next') ?? calendar.find((c) => (minutesOf(c.tm) ?? -1) > nowMin) ?? null;
   const nextMin = next ? minutesOf(next.tm) : null;
   const after = next && calendar[calendar.indexOf(next) + 1];
@@ -202,6 +207,7 @@ export function Glance({ hub, lang, demo, clock, turns, onExit, navigate }: Glan
 
   return (
     <main className="n-glance" ref={root} aria-label={fmt(s.label, { date: dateWords })} data-glance="" data-demo={demo ? 'true' : undefined}>
+      {scope}
       <header className="n-glance__top">
         <span className="n-glance__brand">{s.brand}</span>
         <span>{s.mode}</span>
@@ -264,6 +270,7 @@ export function Glance({ hub, lang, demo, clock, turns, onExit, navigate }: Glan
             <span className="n-glance__since">{fmt(s.workingMore, { time: clockTime(turn.askedAt), age: ageWords(Math.max(0, (now - turn.askedAt) / 1000), lang) })}</span>
           </p>
         )}
+        <ChatEdits lang={lang as Lang} demo={demo} signs={false} />
       </div>
 
       <footer className="n-glance__foot">

@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_FRAME = 1024 * 1024
@@ -62,6 +63,16 @@ def bounded_outcome(outcome, *, token: str = "") -> dict:
         return {"state": "unknown"}
 
 
+def _audit_refusal(client: str, supplied: bool) -> None:
+    """H512: the bridge listens on loopback, where any local program may try it. Imported here
+    because the standalone worker loads this file without the hub's packages."""
+    with suppress(Exception):
+        from agents.core.security.auth_audit import submit_auth_event
+
+        submit_auth_event("auth_failure", tier="service", surface="runtime", merge=True,
+                          reason="invalid" if supplied else "missing", client=client)
+
+
 class AuthorizationBridge:
     def __init__(self, authorize):
         self.token = secrets.token_urlsafe(32)
@@ -80,7 +91,11 @@ class AuthorizationBridge:
             def do_POST(self):
                 try:
                     supplied = self.headers.get("X-Jarvis-Bridge-Token", "")
-                    if self.path != "/authorize" or not hmac.compare_digest(supplied, bridge.token):
+                    if not hmac.compare_digest(supplied.encode("utf-8", "surrogatepass"),
+                                               bridge.token.encode()):
+                        _audit_refusal(self.client_address[0], bool(supplied))
+                        raise ValueError("bridge authentication failed")
+                    if self.path != "/authorize":
                         raise ValueError("bridge authentication failed")
                     size = int(self.headers.get("Content-Length", "0"))
                     if not 0 < size <= MAX_FRAME:

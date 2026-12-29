@@ -43,6 +43,12 @@ stored one is ignored at dispatch. On a channel, where reset triggers are judged
 ``/whoami``, ``/help`` and a denial's "You can run" list (``listed_names``) leave out a
 user-tier command whose bare ``/name`` is a reset trigger, since the channel refuses that
 text.
+
+**The owner in a room (H278).** Everyone in a group reads the answer, so there the owner's own
+commands are the ones that show nothing private (:data:`ROOM_COMMANDS`) and the ones the owner's
+list names for that channel's ``group``. Any other is refused before its handler, audited as a
+denial with the reason ``read_by_a_room``, and answered with "ask me in a direct chat". A
+command somebody adds later is refused in a group until it is put on one of the two lists.
 """
 
 from __future__ import annotations
@@ -54,6 +60,8 @@ import re
 import time
 from functools import lru_cache
 from typing import Any
+
+from .principal import PRIVATE, audience_of
 
 logger = logging.getLogger("jarvis.commands.access")
 
@@ -70,6 +78,17 @@ ANY_CHANNEL = "*"
 EXPLICIT_ONLY_CHANNELS = frozenset({"openai_api"})
 #: Hermes ``_DM_CHAT_TYPES``: everything else is a group.
 DM_CHAT_TYPES = frozenset({"", "dm", "direct", "private", "im"})
+#: H278: the built-in commands that answer the owner in a group: they show the hub's own state or
+#: this conversation, start or stop something, or refuse a group in words of their own.
+ROOM_COMMANDS = frozenset({
+    *FLOOR, "commands", "status", "approvals", "title", "new", "reset", "topic", "undo", "retry", "branch",
+    "recap", "btw", "steer", "redirect", "pause", "stop", "cancel", "delete", "queue", "resume", "remind", "voice", "verbose", "personality",
+    "model", "moa", "reasoning", "refine", "bundles", "bundle", "reload_skills", "version", "plan", "compress",
+    "sethome", "channels", "pet", "hatch", "skin",
+    # These answer a group with their own refusal, and say why.
+    "approve", "deny", "open", "save", "restart", "blueprint", "suggestions", "memory", "bg", "heartbeat", "loop",
+    "proactive",
+})
 PREVIEW = 12
 AUDIT_ACTION = "slash_command_denied"
 
@@ -158,16 +177,23 @@ def _user_tier(registry) -> list[str]:
     return [command.name for command in registry.commands() if command.tier == USER]
 
 
+def _listed_here(principal) -> list | None:
+    """The owner's list for this channel and kind of chat, or None when there is none."""
+    policy = _policy()
+    if policy is None:
+        return None
+    listed = _scope_list(policy.get(principal.channel), principal.scope)
+    if listed is None and principal.channel not in EXPLICIT_ONLY_CHANNELS:
+        listed = _scope_list(policy.get(ANY_CHANNEL), principal.scope)
+    return listed
+
+
 def allowed_names(registry, principal) -> list[str] | None:
-    """The commands *principal* may run here, floor first; None for the owner (all)."""
+    """The commands *principal* may run here, floor first; None for the owner, whom a group
+    narrows apart from this (:func:`answers_the_room`)."""
     if principal.admin is True:
         return None
-    policy = _policy()
-    listed = None
-    if policy is not None:
-        listed = _scope_list(policy.get(principal.channel), principal.scope)
-        if listed is None and principal.channel not in EXPLICIT_ONLY_CHANNELS:
-            listed = _scope_list(policy.get(ANY_CHANNEL), principal.scope)
+    listed = _listed_here(principal)
     granted: set[str] = set()
     if listed is not None:
         # Fail closed (where Hermes fails open): a channel and scope nobody configured,
@@ -214,10 +240,26 @@ def listed_names(registry, principal, *, orch: Any = None) -> list[str] | None:
         return list(FLOOR)
 
 
-def can_run(registry, principal, name: str, *, quick: bool = False) -> bool:
-    """Whether *principal* may run ``/name``. A quick command is the owner's tier."""
-    if principal.admin is True:
+def answers_the_room(principal, name: str, *, quick: bool = False) -> bool:
+    """H278 — whether the owner's ``/name`` may be answered where the owner stands: always in a
+    direct chat; in a group only when its answer shows nothing private or the owner's list names it
+    for groups. A quick command that is another name for one is judged as that one; one that runs a
+    program prints what nobody here has read yet."""
+    if audience_of(principal) == PRIVATE or name in ROOM_COMMANDS:
         return True
+    if quick:
+        from .quick_commands import configured
+
+        spec = configured().get(name)
+        if spec is None or spec["type"] == "alias":
+            return True                     # dispatch refuses a broken store, and judges the target
+    return name in {_name(raw) for raw in _listed_here(principal) or ()}
+
+
+def can_run(registry, principal, name: str, *, quick: bool = False) -> bool:
+    """Whether *principal* may run ``/name`` here. A quick command is the owner's tier."""
+    if principal.admin is True:
+        return answers_the_room(principal, name, quick=quick)
     if quick:
         return False
     from .commands import ADMIN
@@ -234,12 +276,33 @@ def _commands_line(names: list[str]) -> str:
 
 
 def denial_reply(name: str, allowed: list[str], *, owner_tier: bool, scope: str) -> str:
-    reply = (f"⛔ /{name} is admin-only here. You can run: {_commands_line(allowed)}. "
-             "Use /whoami for the full list.")
+    from .owner_language import say
+
+    reply = say(f"⛔ /{name} is admin-only here. You can run: {_commands_line(allowed)}. "
+                "Use /whoami for the full list.",
+                f"⛔ /{name} este aici doar pentru administrator. Poți rula: {_commands_line(allowed)}. "
+                "/whoami arată lista întreagă.")
     if owner_tier:
-        return reply + f" /{name} is an owner command — {_OWNER_HINT}."
+        return reply + say(f" /{name} is an owner command — {_OWNER_HINT}.",
+                           f" /{name} este o comandă a proprietarului — trimite-o de pe canalul lui sau cu un jeton "
+                           "de administrator.")
     where = "a DM" if scope == "dm" else "a group"
-    return reply + f" The owner can allow it in {where} here with {SETTING}."
+    return reply + say(f" The owner can allow it in {where} here with {SETTING}.",
+                       f" Proprietarul o poate permite {'în privat' if scope == 'dm' else 'în grupuri'} aici, din {SETTING}.")
+
+
+def _room_reply(name: str, principal, *, listable: bool) -> str:
+    from .owner_language import say
+
+    reply = say(f"/{name} can show what is yours, and everyone in this group reads the answer. Ask me in a direct "
+                "chat. Nothing was read or changed.",
+                f"/{name} poate arăta lucruri ale tale, iar toți cei din grup citesc răspunsul. Întreabă-mă într-o "
+                "conversație directă. Nu s-a citit și nu s-a schimbat nimic.")
+    if not listable:
+        return reply
+    return reply + (say(f" To have it answered in groups anyway, add it to {SETTING}: ",
+                        f" Ca să răspundă totuși și în grupuri, adaug-o în {SETTING}: ") +
+                    f'{{"{_safe(principal.channel, 32)}": {{"group": ["{name}"]}}}}.')
 
 
 def _safe(value: Any, limit: int = 64) -> str | None:
@@ -260,13 +323,33 @@ async def _audit(orch: Any, principal, name: str, reason: str) -> None:
         return
     preview = json.dumps({"command": name, "channel": _safe(principal.channel, 32),
                           "scope": principal.scope, "sender": _safe(principal.sender),
-                          "tier": "user", "reason": reason}, sort_keys=True, separators=(",", ":"))
+                          "tier": "owner" if principal.admin is True else "user", "reason": reason},
+                         sort_keys=True, separators=(",", ":"))
     try:
         await asyncio.to_thread(log, SecurityEvent(
             event_type=SecurityEventType.AUDIT_LOG, timestamp=time.time(),
             content_preview=preview, action_taken=AUDIT_ACTION))
     except Exception:  # noqa: BLE001 — the denial stands; a lost audit row is logged
         logger.warning("slash command denial for /%s could not be audited", name, exc_info=True)
+
+
+def _denied_owner_tier(registry, name: str, quick: bool) -> bool:
+    from .commands import ADMIN
+
+    command = None if quick else registry.get(name)
+    return quick or (command is not None and command.tier == ADMIN)
+
+
+def denial_text(registry, name: str, *, orch: Any, principal, quick: bool = False) -> str:
+    """The words a refused ``/name`` is answered with; :func:`refusal` also writes them down."""
+    if principal.admin is True:
+        return _room_reply(name, principal, listable=name not in _owner_commands())
+    # Never offer the refused name back, nor one this channel refuses as a reset trigger:
+    # an owner's reset trigger spelled like an allowed command (``/status``) is refused here
+    # as the owner command it is.
+    allowed = [allowed_name for allowed_name in listed_names(registry, principal, orch=orch) or FLOOR
+               if allowed_name != name]
+    return denial_reply(name, allowed, owner_tier=_denied_owner_tier(registry, name, quick), scope=principal.scope)
 
 
 async def refusal(registry, name: str, *, orch: Any, principal, quick: bool = False):
@@ -277,20 +360,18 @@ async def refusal(registry, name: str, *, orch: Any, principal, quick: bool = Fa
     carry only command names."""
     if can_run(registry, principal, name, quick=quick):
         return None
-    from .commands import ADMIN, CommandOutcome
+    from .commands import CommandOutcome
 
-    command = None if quick else registry.get(name)
-    owner_tier = quick or (command is not None and command.tier == ADMIN)
-    logger.info("Slash command /%s denied for %s:%s (%s, not the owner, not in %s)",
-                name, _safe(principal.channel, 32), _safe(principal.sender) or "?", principal.scope, SETTING)
-    await _audit(orch, principal, name, "owner_tier" if owner_tier else "not_allowed")
-    # Never offer the refused name back, nor one this channel refuses as a reset trigger:
-    # an owner's reset trigger spelled like an allowed command (``/status``) is refused here
-    # as the owner command it is.
-    allowed = [allowed_name for allowed_name in listed_names(registry, principal, orch=orch) or FLOOR
-               if allowed_name != name]
-    return CommandOutcome(name, "refused", denial_reply(
-        name, allowed, owner_tier=owner_tier, scope=principal.scope))
+    if principal.admin is True:
+        logger.info("Slash command /%s not answered in a group on %s: its reply may show what is the owner's",
+                    name, _safe(principal.channel, 32))
+        reason = "read_by_a_room"
+    else:
+        logger.info("Slash command /%s denied for %s:%s (%s, not the owner, not in %s)",
+                    name, _safe(principal.channel, 32), _safe(principal.sender) or "?", principal.scope, SETTING)
+        reason = "owner_tier" if _denied_owner_tier(registry, name, quick) else "not_allowed"
+    await _audit(orch, principal, name, reason)
+    return CommandOutcome(name, "refused", denial_text(registry, name, orch=orch, principal=principal, quick=quick))
 
 
 def gated_name(registry, text: str) -> tuple[str, bool] | None:
@@ -314,19 +395,30 @@ def whoami(registry, principal, *, orch: Any = None) -> str:
     """Hermes ``/whoami``: platform, scope, sender id, tier and the exact command list —
     what this door will run for the sender (``listed_names``)."""
     scope = "DM" if principal.scope == "dm" else "group"
-    lines = [f"You — {principal.channel or '?'} ({scope})", f"Sender ID: {principal.sender or '?'}"]
+    from .owner_language import say
+
+    lines = [say("You", "Tu") + f" — {principal.channel or '?'} ({scope})",
+             say("Sender ID: ", "ID-ul expeditorului: ") + (principal.sender or "?")]
+    can_run = say("Slash commands you can run: ", "Comenzile pe care le poți rula: ")
     if principal.admin is True:
         from .quick_commands import configured
 
-        names = sorted(command.name for command in registry.commands())
+        names = sorted(command.name for command in registry.commands() if answers_the_room(principal, command.name))
         try:
-            names += sorted(name for name in configured() if registry.get(name) is None)
+            names += sorted(name for name in configured()
+                            if registry.get(name) is None and answers_the_room(principal, name, quick=True))
         except Exception:  # noqa: BLE001 — the owner still sees the registry
             logger.debug("quick commands unreadable for /whoami", exc_info=True)
-        lines += ["Tier: admin (the owner) — every command answers you here",
-                  "Slash commands you can run: " + ", ".join(f"/{name}" for name in names)]
+        private = audience_of(principal) == PRIVATE
+        lines += [say("Tier: admin (the owner) — ", "Nivel: administrator (proprietarul) — ") + (
+                      say("every command answers you here", "orice comandă îți răspunde aici") if private else
+                      say("this group reads the answers, so the commands that show what is yours answer only in a "
+                          "direct chat", "grupul acesta citește răspunsurile, așa că ce arată lucrurile tale răspunde "
+                          "doar într-o conversație directă")),
+                  can_run + ", ".join(f"/{name}" for name in names)]
     else:
         names = listed_names(registry, principal, orch=orch) or list(FLOOR)
-        lines += [f"Tier: user — owner commands answer only the owner; {SETTING} sets the rest",
-                  "Slash commands you can run: " + ", ".join(f"/{name}" for name in names)]
+        lines += [say(f"Tier: user — owner commands answer only the owner; {SETTING} sets the rest",
+                      f"Nivel: utilizator — comenzile proprietarului îi răspund doar lui; restul se alege din {SETTING}"),
+                  can_run + ", ".join(f"/{name}" for name in names)]
     return "\n".join(lines)

@@ -202,11 +202,14 @@ class AcquiredPackageStore:
                 if temporary is not None:
                     shutil.rmtree(temporary, ignore_errors=True)
 
-            updated = [
-                replace(row, active=False, status="retained")
-                if row.name == package.name and row.active
-                else row
+            # The version that ran until now goes last, right before the new one: it is the one
+            # ``restore_previous`` brings back. One the owner revoked never becomes one a
+            # rollback may bring back (H353).
+            updated = [row for row in records if not (row.name == package.name and row.active)]
+            updated += [
+                replace(row, active=False, status="revoked" if row.status == "revoked" else "retained")
                 for row in records
+                if row.name == package.name and row.active
             ]
             record = AcquiredRecord(
                 name=package.name,
@@ -303,18 +306,59 @@ class AcquiredPackageStore:
             self._commit([row for row in records if row is not current])
             return True
 
-    def rollback(self, name: str) -> AcquiredRecord | None:
+    def remove_all(self, name: str) -> list[AcquiredRecord]:
+        """Every version of a package, the kept earlier ones too: nothing is left to roll back to
+        (H028). The files go first, so a crash in between leaves a record that cannot run and that
+        a second call takes away."""
         with self._lock:
             records = self._load()
-            current = next((row for row in records if row.name == name and row.active), None)
-            prior = next(
+            gone = [row for row in records if row.name == name]
+            for row in gone:
+                self._remove_tree(row.path)
+                if row.path.exists():
+                    raise PackageStoreError("the files of an acquired package could not be deleted")
+            if gone:
+                self._commit([row for row in records if row.name != name])
+                with suppress(OSError):
+                    (self.root / name).rmdir()
+            return gone
+
+    def restore_previous(self, name: str) -> AcquiredRecord | None:
+        """After a broken install was removed: the version that ran before it runs again, or
+        None when there was none or the owner had revoked it (H353)."""
+        with self._lock:
+            versions = [row for row in self._load() if row.name == name]
+            if not versions or versions[-1].active or versions[-1].status != "retained":
+                return None
+            return self.rollback(name)
+
+    def previous(self, name: str) -> AcquiredRecord | None:
+        """The earlier version a rollback brings back, checked or not; None when there is none."""
+        with self._lock:
+            return next(
                 (
                     row
-                    for row in reversed(records)
+                    for row in reversed(self._load())
                     if row.name == name and not row.active and row.status == "retained"
                 ),
                 None,
             )
+
+    def kept(self, name: str, package_hash: str) -> AcquiredRecord | None:
+        """The kept earlier version with exactly this package hash; not one the owner revoked."""
+        return next((row for row in self.list_records(include_retained=True) if row.name == name
+                     and row.package_hash == package_hash and not row.active and row.status == "retained"), None)
+
+    def intact(self, record: AcquiredRecord) -> bool:
+        """Whether the files of *record*, a kept version included, are still what was signed."""
+        return self._verify_record(record)
+
+    def rollback(self, name: str, package_hash: str | None = None) -> AcquiredRecord | None:
+        """Bring the last kept version back, or the one with *package_hash*."""
+        with self._lock:
+            records = self._load()
+            current = next((row for row in records if row.name == name and row.active), None)
+            prior = self.previous(name) if package_hash is None else self.kept(name, package_hash)
             if prior is None or not self._verify_record(prior):
                 return None
             updated_prior = replace(prior, active=True, status="active")
@@ -323,7 +367,8 @@ class AcquiredPackageStore:
                 if row is prior:
                     updated.append(updated_prior)
                 elif row is current:
-                    updated.append(replace(row, active=False, status="retained"))
+                    # One the owner revoked is no version that may come back later (H353).
+                    updated.append(replace(row, active=False, status="revoked" if row.status == "revoked" else "retained"))
                 else:
                     updated.append(row)
             self._commit(updated)

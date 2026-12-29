@@ -73,7 +73,9 @@ async def test_declared_environment_is_frozen_and_revocation_discards_kernel(tmp
     tool._environment_source = {'CUSTOM_SERVICE_KEY': 'synthetic-value', 'OPENAI_API_KEY': 'forbidden'}
     try:
         result = await _run(tool, "import os\nsaved = 1\nprint(os.environ.get('CUSTOM_SERVICE_KEY'), 'OPENAI_API_KEY' in os.environ)")
-        assert result['stdout'].strip() == 'synthetic-value False'
+        # H035: the key itself stays with the hub; without a binding the script is told so.
+        assert result['stdout'].strip() == 'None False'
+        assert result['credentials']['withheld'] == ['CUSTOM_SERVICE_KEY']
         registry.revoke(**scope)
         result = await _run(tool, "import os\nprint('saved' in globals(), 'CUSTOM_SERVICE_KEY' in os.environ)")
         assert result['stdout'].strip() == 'False False'
@@ -132,14 +134,16 @@ async def test_owner_vouched_skill_view_grants_only_same_actor_session(tmp_path)
                                     actor=invocation.agent)
         assert reply['result']['ok']
         result = await _run(tool, "import os\nprint(os.environ.get('CUSTOM_SERVICE_KEY'))")
-        assert result['stdout'].strip() == 'synthetic-only'
+        # The declaration was granted to this session; the value of a key is still withheld (H035).
+        assert result['stdout'].strip() == 'None'
+        assert result['credentials']['withheld'] == ['CUSTOM_SERVICE_KEY']
         assert not registry.resolve_names(agent='another-agent', principal='owner',
                                           session_id=invocation.session_id)
         assert not registry.resolve_names(agent=invocation.agent, principal='owner',
                                           session_id='another-session')
         skill.owner_vouched = False
         result = await _run(tool, "import os\nprint('CUSTOM_SERVICE_KEY' in os.environ)")
-        assert result['stdout'].strip() == 'False'
+        assert result['stdout'].strip() == 'False' and 'credentials' not in result
     finally:
         await tool._kernels.shutdown()
 

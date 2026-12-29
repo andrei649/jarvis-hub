@@ -38,6 +38,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+#: Servers whose diagnostics carry no version and arrive in parts: the name of the document
+#: that marks the end of a check (``client.LspClient._mark_end``), in the private state directory.
+END_MARKS = {"typescript": "nerva-end-of-check.ts"}
 PINNED_PYTHONS = ("/usr/bin/python3", "/usr/local/bin/python3", "/bin/python3")
 
 
@@ -95,4 +98,4 @@ def profile(server_id: str, binary: str, workspace: Path) -> tuple[dict, dict]:
     return {}, {}
 
 
-__all__ = ["ProfileRefused", "bundled_tsserver", "pinned_python", "profile"]
+__all__ = ["END_MARKS", "ProfileRefused", "bundled_tsserver", "pinned_python", "profile"]

@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { apiGet, getAdminToken, getToken } from '../../api/client';
 import { onOwnerSession, ownerSignedIn } from '../../api/owner-session';
-import { historyOwnerKey, historySourceLabel } from '../../chat-history-search';
+import { historyOwnerKey, historySourceLabel, sourcePagePath } from '../../chat-history-search';
 import { talkStrings } from './strings';
 
 type Store = 'memory' | 'user';
@@ -79,7 +79,7 @@ export function RecalledFactSourceDialog({ reply, lang, opener, onClose }: {
     const current = ++generation.current;
     setOpening(true); setSourceError(''); setOpened(null);
     try {
-      const raw = await apiGet<unknown>(`/sessions/${encodeURIComponent(source.session_id)}/transcript?references=true`,
+      const raw = await apiGet<unknown>(sourcePagePath(source.session_id, source.turn),
         { admin: true, cache: 'no-store', redirect: 'error' });
       if (current !== generation.current || owner.current !== historyOwnerKey() || !mayFindSavedSource()) return;
       const transcript = raw as { schema_version?: unknown; session_id?: unknown; scope?: unknown; redacted?: unknown; turns?: unknown };

@@ -15,7 +15,8 @@ const receipt = (state: typeof STATES[number], index: number) => ({
 const VIEW = {
   stats: { by_state: Object.fromEntries(STATES.map((state) => [state, 1])),
     needs_attention: 3, dead_targets: 2 },
-  deliveries: STATES.map(receipt), dead_targets: [], dead_targets_truncated: false, health: {},
+  resend: { kept_count: 1, keep_seconds: 86_400, max_attempts: 3 },
+  deliveries: STATES.map((state, index) => ({ ...receipt(state, index), kept: state === 'unknown' })), dead_targets: [], dead_targets_truncated: false, health: {},
   retention: { window_seconds: 86_400, protected_limit: 700, protected_count: 23,
     retention_seconds: 604_800, ordinary_row_limit: 400 },
 };
@@ -65,7 +66,10 @@ describe('owner delivery receipts in Channels', () => {
     for (const state of STATES) expect(screen.getAllByText(state).length).toBeGreaterThan(0);
     expect(screen.getByText(/platform acknowledged all parts/i)).toBeTruthy();
     expect(screen.getByText(/some parts may have been accepted/i)).toBeTruthy();
-    expect(screen.getByText(/automatic resend is off/i)).toBeTruthy();
+    expect(screen.getByText(/goes out again after the next restart/i)).toBeTruthy();
+    expect(screen.getByText(/kept encrypted on this hub, for 1 day and 3 tries at most\. 1 kept now/i)).toBeTruthy();
+    expect(screen.getAllByText(/text kept for another try/i)).toHaveLength(1);
+    expect(screen.getByText(/text kept for another try/i).textContent).toMatch(/unknown/);
     expect(screen.getByText(/23 of 700 occupied/i)).toBeTruthy();
     expect(screen.getByText(/when full, new sends requiring this protection are withheld/i)).toBeTruthy();
     expect(screen.getByText(/ordinary row budget is 400/i)).toBeTruthy();
@@ -111,6 +115,13 @@ describe('owner delivery receipts in Channels', () => {
     response = { status: 200, body: { ...VIEW, deliveries: [{ ...receipt('sent', 0), updated: 9e15 }] } };
     fireEvent.click(screen.getByRole('button', { name: /refresh receipts/i }));
     await screen.findByText(/could not be checked/i);
+
+    // A hub from before replies were kept answers without those fields.
+    const { resend: _none, ...older } = VIEW;
+    response = { status: 200, body: { ...older, deliveries: [receipt('sent', 0)] } };
+    fireEvent.click(screen.getByRole('button', { name: /refresh receipts/i }));
+    await screen.findByText('row-0');
+    expect(screen.queryByText(/kept encrypted/i)).toBeNull();
   });
 
   it('allows lifting the gone flag on a listed dead target (H081)', async () => {

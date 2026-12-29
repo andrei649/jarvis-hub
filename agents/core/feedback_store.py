@@ -14,6 +14,7 @@ import threading
 from datetime import UTC, datetime
 
 from agents.core.paths import data_path
+from agents.core.security.store_seal import SealedConnection, seal_earlier
 
 logger = logging.getLogger("jarvis.feedback")
 
@@ -46,7 +47,7 @@ def initialize(db_path: str | None = None) -> sqlite3.Connection:
         path = db_path or str(DEFAULT_DB)
         if path != ":memory:":
             DEFAULT_DB.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(path, check_same_thread=False)
+        conn = sqlite3.connect(path, check_same_thread=False, factory=SealedConnection)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
@@ -63,6 +64,7 @@ def initialize(db_path: str | None = None) -> sqlite3.Connection:
             """
         )
         conn.commit()
+        seal_earlier(conn, "feedback.db")
         _db.conn, _db.path = conn, path
         return _db.conn
 

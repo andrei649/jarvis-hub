@@ -24,7 +24,7 @@ from .manifest import (
 
 
 def _declarations(manifest):
-    return {
+    row = {
         "id": manifest.id, "version": manifest.version,
         "manifest_version": MANIFEST_VERSION, "api_version": API_VERSION,
         "declared_tools": list(manifest.qualified_tools),
@@ -34,6 +34,9 @@ def _declarations(manifest):
         "execution_available": False, "callable_tools": [], "callable_commands": [],
         "reason": "sdk_dispatch_unavailable",
     }
+    if manifest.channels:
+        row["declared_channels"] = list(manifest.qualified_channels)
+    return row
 
 
 def _consent(manifest, store=None):
@@ -236,14 +239,18 @@ def inspect_acquisition(runtime) -> dict:
                     "declared_commands": list(live.manifest.commands),
                     "declared_events": list(live.manifest.events),
                     "command_requires_args": list(live.manifest.command_requires_args),
-                    "capabilities": list(live.manifest.capabilities),
+                    # A client from before H091 refuses a capability it does not know, and with it the
+                    # whole report. ``declared_channels`` says this one.
+                    "capabilities": [name for name in live.manifest.capabilities if name != "channels"],
                 })
+                if live.manifest.channels:
+                    row["declared_channels"] = list(live.manifest.qualified_channels)
                 if _activation_shared_current(extensions, live, verified):
                     surface = live.surface
                     callable_tools = list(surface.qualified_tools)
                     callable_commands = (list(surface.commands)
                                          if _activation_commands_current(extensions, live) else [])
-                    available = bool(callable_tools or callable_commands or surface.events)
+                    available = bool(callable_tools or callable_commands or surface.events or surface.channels)
                     row.update({"execution_available": available,
                                 "callable_tools": callable_tools,
                                 "callable_commands": callable_commands,

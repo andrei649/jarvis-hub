@@ -6,16 +6,22 @@ heartbeat, checkpointing, skill generation, and promotion/demotion tracking.
 import inspect
 import logging
 import os
+import re
 import time
 import unicodedata
+from functools import lru_cache
+from pathlib import Path
 from typing import Optional
 
 from .conversation_clock import CLOCK_UNSET, CompactionClockRefused
 from .env_config import env_int
+from .llm import local_turn
+from .llm.base import BANK_FIGURES_REPLIES
 from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
 from .llm.physical_local import hard_local_agent_call, hard_local_synthesis
 from .reply_language import append_reply_language
 from .security import bind_guardrails
+from .security.instruction_scan import scan_instructions
 from .security.quarantine import (
     blank_format_chars,
     collapse_whitespace,
@@ -287,9 +293,18 @@ def _wrapped_injection_hits(lines: "list[str]") -> "tuple[list[str], set[int]]":
 
 def _scan_soul_body(body: str, filename: str,
                     line_offset: int = 0, kind: str = "persona") -> "tuple[str, list[str], bool]":
+    """The scan of :func:`_scan_soul_text`, remembered per exact text: the same bytes earn the
+    same verdict, and every agent's header is read again on each start and each edit check."""
+    text, flags, blocked = _scan_soul_text(body, filename, line_offset, kind)
+    return text, list(flags), blocked
+
+
+@lru_cache(maxsize=64)
+def _scan_soul_text(body: str, filename: str,
+                    line_offset: int, kind: str) -> "tuple[str, list[str], bool]":
     """Neutralise injection in a SOUL body. Returns ``(body, flags, blocked)``.
 
-    Four passes, in this order:
+    Five passes, in this order:
 
     1. **Invisible Unicode.** ``strip_invisible`` removes the TAG-plane
        characters (U+E0000–U+E007F) that render as nothing and carry an ASCII
@@ -323,7 +338,10 @@ def _scan_soul_body(body: str, filename: str,
        normalised copy the per-line pass scans, and quarantines every line a
        cross-line match touches. Without it, the per-line pass above is defeated
        by pressing Enter.
-    4. **Escalation.** When flagged lines are more than ``_SOUL_BLOCK_RATIO`` of
+    4. **Hidden or stealing text.** ``instruction_scan.scan_instructions`` names what
+       no phrase list does: an order in a comment or an element nobody sees, a read of
+       a key file, a request that carries a secret away. Every line of the match goes.
+    5. **Escalation.** When flagged lines are more than ``_SOUL_BLOCK_RATIO`` of
        the non-blank lines, the file reads as a payload rather than a persona,
        and the whole body is dropped for ``_blocked_soul_body``. So does a body
        that pass 1 emptied outright: a persona made wholly of invisible
@@ -370,6 +388,10 @@ def _scan_soul_body(body: str, filename: str,
         if pattern not in flags:
             flags.append(pattern)
     flagged |= wrapped_lines
+
+    shapes, shape_lines = scan_instructions(body)
+    flags.extend(name for name in shapes if name not in flags)
+    flagged |= shape_lines
 
     kept = [_quarantined_line_stub(lineno + line_offset, filename, kind) if lineno in flagged
             else line
@@ -573,6 +595,16 @@ def read_identity(path=None) -> dict:
     return out
 
 
+class HeartbeatMiss(str):
+    """What a heartbeat's check says when it did not run or had no answer: a reason, not a finding."""
+
+
+class HeartbeatRound(str):
+    """One line about a heartbeat, for the log's reader and the page; ``found`` is what its checks answered."""
+
+    found = ""
+
+
 class Agent:
     def __init__(self, agent_id: str, config: dict, llm_router: HybridRouter = None, permission_gate=None):
         self.id = agent_id
@@ -669,7 +701,7 @@ class Agent:
         try:
             fresh = read_identity(path)
         except Exception:
-            logger.warning("identity contract could not be re-read at a compaction boundary; "
+            logger.warning("identity contract could not be re-read at a session boundary; "
                            "keeping the last-good one", exc_info=True)
             self._identity_kept = True
             return False
@@ -681,7 +713,7 @@ class Agent:
         moved = fresh["content"] != in_force.get("content", "")
         self.identity = fresh
         if moved:
-            logger.info("identity contract for agent %s rebuilt at a compaction boundary "
+            logger.info("identity contract for agent %s rebuilt at a session boundary "
                         "(%d chars; flags=%s, blocked=%s)", self.id, len(fresh["content"]),
                         fresh["flags"], fresh["blocked"])
         return moved
@@ -704,6 +736,7 @@ class Agent:
         soul_path = soul_path_for(self.id) if path is None else path
         if not soul_path.exists():
             raise FileNotFoundError(str(soul_path))
+        from .soul_versioning import text_hash
         content = soul_path.read_text(encoding="utf-8")
         # H21.2: split optional YAML front-matter (personality/affect config)
         # from the prose body. No front-matter → ({}, full text) = no-op.
@@ -719,7 +752,8 @@ class Agent:
         truncated = False
         if not blocked:
             body, truncated = _cap_soul_body(body, soul_path.name, _soul_max_chars())
-        soul = {"content": body, "path": soul_path, "meta": meta,
+        # ``hash`` names the file's own text, as the prompt history names a version's.
+        soul = {"content": body, "path": soul_path, "meta": meta, "hash": text_hash(content),
                 "flags": flags, "truncated": truncated, "blocked": blocked}
         if not quiet:
             self._announce_soul_verdict(soul)
@@ -793,6 +827,25 @@ class Agent:
                 return PromptRefresh(text=out.text, changed=False, reason="failed-open")
         return out
 
+    def persona_waits(self) -> bool:
+        """H672 — whether the persona or the shared contract on disk is not the text in use.
+        Reads only: what a later :meth:`refresh_soul` decides is not changed by asking."""
+        soul_path = soul_path_for(self.id)
+        try:
+            signature = _soul_signature(soul_path)
+            if ((signature is None or signature != getattr(self, "_soul_stamp", None))
+                    and self._read_soul(quiet=True, path=soul_path)["content"] != self.soul.get("content", "")):
+                return True
+        except FileNotFoundError:
+            pass                                # a missing persona is kept, not waited for
+        path = identity_path()
+        signature = _soul_signature(path) if path.exists() else None
+        if signature is not None and signature == getattr(self, "_identity_stamp", None):
+            return False
+        fresh = read_identity(path)
+        return (not fresh.get("missing") and not fresh.get("error")
+                and fresh["content"] != (getattr(self, "identity", None) or {}).get("content", ""))
+
     def _refresh_persona(self):
         """H672 — re-read the persona at a compaction boundary; fails OPEN.
 
@@ -826,7 +879,7 @@ class Agent:
             if not self.soul:
                 return PromptRefresh(text=in_force, changed=False, reason="identical")
             logger.warning(
-                "SOUL for agent %s is absent at a compaction boundary (%s); keeping the "
+                "SOUL for agent %s is absent at a session boundary (%s); keeping the "
                 "last-good persona", self.id, soul_path,
             )
             return PromptRefresh(text=in_force, changed=False, reason="failed-open")
@@ -851,7 +904,7 @@ class Agent:
             self.soul = fresh
             self._announce_soul_verdict(fresh)
             logger.info(
-                "SOUL for agent %s rebuilt at a compaction boundary (%d chars; flags=%s, "
+                "SOUL for agent %s rebuilt at a session boundary (%d chars; flags=%s, "
                 "blocked=%s, truncated=%s)",
                 self.id, len(fresh["content"]), fresh["flags"], fresh["blocked"], fresh["truncated"],
             )
@@ -883,12 +936,13 @@ class Agent:
         return apply_generation_overrides(deep_max if route_name == "local-deep" else max_tokens, temperature)
 
     def default_model(self) -> str:
-        model = self.config.get("model", "google/gemma-4-31b-a4b")
-        if self.id == "howard" and hasattr(self.llm_router, 'get_howard_model'):
-            model = self.llm_router.get_howard_model()
-        return model
+        from .prompt_builder import PromptBuilder
+
+        return PromptBuilder.agent_default_model(self, self.id, self)
 
     def build_prompt(self, text: str, context: dict) -> str:
+        from agents.core.orchestrator import turn_withholds_private
+
         from .chat_cloud_history import remember_instructions
         remember_instructions(self.id, context)
         agent_context = context.get("agent_context", {})
@@ -922,7 +976,10 @@ class Agent:
         if self.id == "howard" and safe_mode.enabled():
             # H490: the imported archive is memory too; safe mode recalls none into a turn.
             safe_mode.note("memory_injection")
-        elif self.id == "howard":
+        elif self.id == "howard" and not turn_withholds_private():
+            # H648 review: the archive is the owner's own private messages. A guest's turn,
+            # or one a stranger's text started (a webhook), never reads it: the text would
+            # pick which messages are fetched. Nor (H278) one whose answer a group reads.
             pipeline = None
             try:
                 from .ingestion.pipeline import get_shared_pipeline
@@ -954,13 +1011,19 @@ class Agent:
                           "'[learn: task description | step1,step2,step3 | command_name]' "
                           "to propose it for review. Include any required response format "
                           "and what to omit in the steps. ")
-        prompt = (
-            f"{skills_block}{agent_block}{rag_block}"
-            f"User said: {text}\n"
-            f"Respond as {self.name}.\n\n"
-            f"{skill_hint}You can also hand off to another agent with '[handoff:agent_id]'."
-        )
-        return append_reply_language(prompt, context.get("_reply_language"))
+        # Nobody takes a part over in a turn with one writer (/plan), so none is offered.
+        handoff_hint = ("" if context.get("_answers_alone") is True else
+                        "You can also hand off to another agent with '[handoff:agent_id]'.")
+        frame = f"Respond as {self.name}.\n\n{skill_hint}{handoff_hint}".rstrip()
+        prompt = f"{skills_block}{agent_block}{rag_block}User said: {text}\n{frame}"
+        prompt = append_reply_language(prompt, context.get("_reply_language"))
+        from .llm.auxiliary_routes import prompt_built
+
+        # H379: the skills index is the hub's note only when nothing was loaded beside it.
+        own = "" if loaded else skills_block
+        prompt_built(prompt, text, append_reply_language(
+            f"{own}User said: {text}\n{frame}", context.get("_reply_language")))
+        return prompt
 
     @staticmethod
     def _note_archive_recall(basis: str, wrapped=None) -> None:
@@ -1007,11 +1070,15 @@ class Agent:
                                 temperature, on_token=None, wall_seconds=None,
                                 usage_sink=None, session_id=None, effective_window=None,
                                 clock_snapshot=CLOCK_UNSET, prepared_route=None,
-                                cached_input_tokens=0) -> str:
+                                cached_input_tokens=0, uncached_prompt=None) -> str:
         import asyncio
         from contextlib import nullcontext
 
-        deadline = asyncio.get_running_loop().time() + wall_seconds if wall_seconds is not None else None
+        from .iteration_budget import time_for
+
+        # H416: every clock below starts from what is left of the answer, not from its whole time.
+        deadline = (asyncio.get_running_loop().time() + time_for("model", wall_seconds)
+                    if wall_seconds is not None else None)
 
         from .channels.session_lifecycle import session_activity_callback
         from .conversation_clock import capture_clock, clock_scope
@@ -1042,7 +1109,11 @@ class Agent:
 
             on_token = scrubbed_token
 
-        activity = session_activity_callback()
+        from .turn_runtime import note_turn_progress
+
+        note_turn_progress()
+        # Outside a tracked channel turn the watch never turns a whole reply into a stream.
+        activity = session_activity_callback() or (note_turn_progress if on_token is not None else None)
         if activity is not None:
             deliver_token = on_token
 
@@ -1071,7 +1142,8 @@ class Agent:
             compaction.guard_request(
                 prompt=prompt, system=system, model=model,
                 window_tokens=effective_window.tokens if effective_window is not None else None,
-                max_tokens=max_tokens,
+                planned_tokens=effective_window.working(model) if effective_window is not None else None,
+                max_tokens=max_tokens, window=effective_window,
             )
         from .llm.base import OllamaBackend
         from .llm.data_handling import physical_request_guard_active
@@ -1111,25 +1183,45 @@ class Agent:
                     upstream_sink(usage)
 
             sink = capture_h391_usage
-        from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
-        from .llm.local_fallback import fallback_models
-        with (fallback_models() as alternatives,
+        # trajectory (H652): the whole turn, kept for training export (opt-in)
+        from . import prompt_prefix, side_fork, trajectory
+        from .llm.local_fallback import fallback_models, record_answer
+        from .llm.moa import CommitteeUnanswered
+        from .llm.turn_retry import answer_retries, noted_failures, report_failure
+        from .session_runtime import answering, note_answer
+        with (fallback_models() as alternatives, side_fork.capture(),
               clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
               text_usage_scope(None),
               trajectory.capture(agent_id=getattr(self, "id", ""), model=model, system=system,
                                  prompt=prompt) as recorded):
-            with no_think_scope:
-                response = await self._generate_response(
-                    backend, model, prompt, system, max_tokens, temperature,
-                    on_token=on_token, wall_seconds=wall_seconds,
-                    usage_sink=observer if sink is not None else None,
-                    effective_window=effective_window,
-                    prepared_route=prepared_route,
-                    cached_input_tokens=cached_input_tokens,
-                    compaction=compaction if compaction is not None and compaction.session_id == sid else None,
-                    **({"recoverable_ollama": recoverable_ollama} if recoverable_ollama else {}),
-                    **({"deadline": deadline} if deadline is not None else {}),
-                )
+            # H394: every model call of this answer shares one set of retry limits, and the call
+            # that left it without an answer is what the turn reports.
+            with no_think_scope, answering() as call, answer_retries(wall_seconds), \
+                    noted_failures() as failures:
+                try:
+                    response = await self._generate_response(
+                        backend, model, prompt, system, max_tokens, temperature,
+                        on_token=on_token, wall_seconds=wall_seconds,
+                        usage_sink=observer if sink is not None else None,
+                        effective_window=effective_window,
+                        prepared_route=prepared_route,
+                        cached_input_tokens=cached_input_tokens,
+                        compaction=compaction if compaction is not None and compaction.session_id == sid else None,
+                        **({"recoverable_ollama": recoverable_ollama} if recoverable_ollama else {}),
+                        **({"deadline": deadline} if deadline is not None else {}),
+                        **({"uncached_prompt": uncached_prompt} if uncached_prompt is not None else {}),
+                    )
+                except CommitteeUnanswered as exc:      # H375: a failed answer that names who was silent
+                    response = exc.reply()
+                    if on_token is not None:
+                        emitted = on_token(response)
+                        if inspect.isawaitable(emitted):
+                            await emitted
+            report_failure(failures, response)
+            if getattr(self, "id", None) in alternatives:
+                prompt_prefix.answered_by(sid, self.id, alternatives[self.id].model)
+                # H374: the audit log names the provider and model that really answered.
+                await asyncio.to_thread(record_answer, self.id, alternatives[self.id], response)
             if egress_scrubber is not None and raw_on_token is not None:
                 flushed_tail = egress_scrubber.flush()
                 if flushed_tail:
@@ -1137,6 +1229,7 @@ class Agent:
                     if inspect.isawaitable(emitted):
                         await emitted
             from .llm.base import (
+                OUTPUT_LIMIT_REPLY,
                 THINKING_EXHAUSTED_REPLY,
                 is_backend_failure_reply,
                 is_degraded_reply,
@@ -1154,6 +1247,9 @@ class Agent:
             if response == THINKING_EXHAUSTED_REPLY:
                 from .turn_stops import record_runtime_stop
                 record_runtime_stop("thinking_exhausted")
+            elif response == OUTPUT_LIMIT_REPLY:
+                from .turn_stops import record_runtime_stop
+                record_runtime_stop("generation_failed")
             if recorded is not None:
                 if response == THINKING_EXHAUSTED_REPLY:
                     recorded.note_exit("thinking_exhausted")
@@ -1167,6 +1263,8 @@ class Agent:
                     # real answer that happens to open with "[".
                     recorded.note_exit("degraded")
                 recorded.finish(response)
+            note_answer(response, sid, call)   # H076: the choice made for this message is used
+            side_fork.answered(sid, response, by_another=self.id in alternatives)      # H669
             return response
 
     def _check_prepared_budget(self, prepared_route, prompt, rendered_system,
@@ -1205,6 +1303,7 @@ class Agent:
         compaction=None,
         recoverable_ollama=None,
         deadline=None,
+        uncached_prompt=None,
     ) -> str:
         """Generate through the optional tool loop or the legacy backend path.
 
@@ -1224,9 +1323,11 @@ class Agent:
             tool_turn,
             web_turn_active,
         )
-        from .llm.job_selection import selected_window
+        from .llm.job_selection import reply_share, selected_window
         from .llm.request_context import current_session
         projection = None
+        # A fallback model may see this text; a cached prompt is only the uncached tail.
+        full_prompt = prompt if uncached_prompt is None else uncached_prompt
         if web_turn_active():
             projection = cloud_prompt(getattr(self, "llm_router", None), backend, model, self.id, current_session())
         dispatch = None
@@ -1236,10 +1337,12 @@ class Agent:
             prompt = build_cloud_prompt(self, prompt)
         system = self.model_system_prompt(backend, model, system)
         from . import trajectory
+        from .llm.auxiliary_routes import prompt_read
         trajectory.note_system(system)
+        prompt_read(prompt)         # H379: whether it holds more than this conversation
         pinned_window = selected_window(model)
         if pinned_window is not None:
-            cap = pinned_window // 4
+            cap = reply_share(pinned_window)
             max_tokens = min(max_tokens, cap) if max_tokens > 0 else cap
             from .llm.request_context import note_sent
             note_sent("max_tokens", max_tokens)
@@ -1259,12 +1362,17 @@ class Agent:
                 compaction.guard_request(
                     prompt=final_prompt, system=system, model=model,
                     window_tokens=effective_window.tokens if effective_window is not None else None,
-                    max_tokens=max_tokens,
+                    planned_tokens=effective_window.working(model) if effective_window is not None else None,
+                    max_tokens=max_tokens, window=effective_window,
                 )
 
         runtime = self.tool_runtime
+        # H646, H669: how much of this request began like the last one; and it, for a side question
+        from . import prompt_prefix, side_fork
+
         if runtime is not None and runtime.can_run(backend, agent_id=self.id):
             check_final_request(prompt)
+            side_fork.with_tools()
             # Forwarded only when a ceiling was given, so a caller without one keeps
             # the loop's constructor default and the pre-5c call shape byte-identical.
             budget = {} if wall_seconds is None else {"wall_seconds": wall_seconds}
@@ -1275,11 +1383,17 @@ class Agent:
             check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
             if callable(check):
                 budget["before_model_call"] = lambda: check(backend, model)
-            from .llm.local_fallback import local_order
+            from .llm.local_fallback import model_order
 
-            order = local_order(self, backend, model) if prepared_route is None and projection is None else None
+            order = (model_order(self, backend, model, prompt=prompt, full_prompt=full_prompt, dispatch=dispatch)
+                     if prepared_route is None else None)
             if order is not None:
                 budget["local_order"] = order
+            live = None
+            if on_token is not None and getattr(runtime, "shows_live_text", False) is True:
+                from .live_tool_text import LiveToolText
+
+                live = budget["live_text"] = LiveToolText(on_token)
             try:
                 with tool_turn(dispatch):
                     response = await runtime.run(
@@ -1295,8 +1409,10 @@ class Agent:
                     )
             finally:
                 if order is not None:
-                    order.active = False
-            if on_token is not None and (response or "").strip():
+                    await order.aclose()
+            if live is not None:
+                await live.finish(response)
+            elif on_token is not None and (response or "").strip():
                 emitted = on_token(response)
                 if inspect.isawaitable(emitted):
                     await emitted
@@ -1304,39 +1420,113 @@ class Agent:
 
         from .llm.base import is_backend_failure_reply
         from .llm.data_handling import physical_request_scope
+        from .llm.empty_replies import (
+            ANSWERED,
+            NUDGE,
+            TextAnswer,
+            finish_scope,
+            named,
+            outcome,
+            tell_cut_off,
+        )
+        from .llm.moa import MoACommitteeBackend
+        from .llm.turn_retry import ask, empty_replies
         from .llm.usage_context import text_usage_scope
-        from .steering import prepare_steering_rows
+        from .steering import Redirected, cut_off, handing_over, prepare_steering_rows, redirectable
+        from .token_calibration import CALIBRATION
         from .turn_outcome import record_agent_observation, record_model_completion
 
         agent_id = getattr(self, "id", "")
         steering = None
+        # H236: where the person redirected the answer: after how many of their messages, and what they had read.
+        cuts: list[tuple[int, str]] = []
+        written: list[str] = []
+        apart = False        # the next words begin again, below the ones that were cut
+        nudged = False       # H392: the model answered with nothing and is asked once more
 
-        def stage_prompt():
+        def stage_prompt(text=prompt):
             nonlocal steering
             # Rebuild from the original so a retry includes new guidance without duplicating the prefix.
             steering = prepare_steering_rows(agent_id)
-            if not steering.rows:
-                return prompt
-            return "\n\n".join([prompt, *(row["content"] for row in steering.rows)])
+            if not steering.rows and not nudged and not cuts:
+                return text
+            rows = [row["content"] for row in steering.rows]
+            for at, words in reversed(cuts):
+                if words:
+                    rows.insert(min(at, len(rows)), "Your answer so far:\n" + cut_off(words))
+            return "\n\n".join([text, *rows, *([NUDGE] if nudged else [])])
 
         final_prompt = stage_prompt()
         check_final_request(final_prompt)
+        seen = await prompt_prefix.observe(current_session(), agent_id, model=model, backend=backend, system=system,
+                                           prompt=stage_prompt(full_prompt) if projection is None else final_prompt)
+
+        def stage_nudge() -> bool:
+            nonlocal nudged, final_prompt
+            from .conversation_clock import CompactionClockRefused
+            from .route_compaction import RouteRefused
+
+            nudged = True
+            staged = stage_prompt()
+            try:
+                check_final_request(staged)
+            except (CompactionClockRefused, RouteRefused):
+                return False           # no room for one more sentence: the empty reply stands
+            final_prompt = staged
+            return True
+
+        def begin_again() -> None:
+            """H236: the person redirected the answer. The next request says what they had read, then their message."""
+            nonlocal final_prompt, seen, apart
+            from .conversation_clock import CompactionClockRefused
+            from .route_compaction import RouteRefused
+
+            words = "".join(written).strip()
+            cuts.append((len(steering.rows), words))
+            written.clear()
+            finishes.clear()
+            answer.shown, apart, seen = False, apart or bool(words), None
+            try:
+                final_prompt = stage_prompt()
+                check_final_request(final_prompt)
+            except (CompactionClockRefused, RouteRefused):
+                cuts[:] = [(at, "") for at, _words in cuts]          # their message matters more than ours
+                final_prompt = stage_prompt()
+                check_final_request(final_prompt)
+
+        async def going_on(send):
+            while True:
+                try:
+                    return await redirectable(agent_id, send, steering)
+                except Redirected:
+                    begin_again()
+
         check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
         guard = (lambda: check(backend, model)) if callable(check) else None
         streaming = on_token and hasattr(backend, "generate_stream")
         generate = backend.generate_stream if streaming else backend.generate
 
         async def primary(emit):
+            return await going_on(lambda: ask_primary(emit))
+
+        async def ask_primary(emit):
             async def send(*, request_check=None):
                 if request_check is not None:
                     check_final_request(final_prompt)
                 with cloud_dispatch(dispatch), physical_request_scope(guard, request_check=request_check):
                     if guard:
                         guard()
-                    if steering.rows:
+                    if steering.rows or nudged:
                         trajectory.note_prompt(final_prompt)
-                    return await generate(model=model, prompt=final_prompt, system=system, max_tokens=max_tokens,
-                                          temperature=temperature, **({"on_token": emit} if streaming else {}))
+                    side_fork.sent(agent_id, backend, model, system, final_prompt)       # H669
+
+                    async def call(emit_piece):
+                        return await generate(
+                            model=model, prompt=final_prompt, system=system, max_tokens=max_tokens,
+                            temperature=temperature, **({"on_token": emit_piece} if streaming else {}))
+
+                    # With a fallback list the next model is asked at once instead of waiting.
+                    return await (ask(call, emit=emit, backend=backend) if order is None else call(emit))
 
             if recoverable_ollama:
                 native, wire_model, deadline = recoverable_ollama[:3]
@@ -1345,16 +1535,47 @@ class Agent:
                     wire_model, send, guard, deadline, wall_seconds=turn_wall)
             return await send()
 
-        with text_usage_scope(usage_sink):
-            if prepared_route is None and projection is None:
-                from .llm.local_fallback import plain_text
+        from .llm.local_fallback import model_order, plain_text
 
+        order = (model_order(self, backend, model, prompt=prompt, full_prompt=full_prompt, dispatch=dispatch)
+                 if prepared_route is None else None)
+        meter = usage_sink if order is None else order.metered(usage_sink)
+        with finish_scope() as finishes:
+            answer = TextAnswer(empty_replies(), stage_nudge, finishes, (len(final_prompt) + len(system)) // 4)
+
+            def counted(usage):
+                answer.usage = usage
+                prompt_prefix.note_usage(seen, usage)
+                # H048: the estimate of the very text that was sent, by the model that was asked first
+                if (seen is not None and uncached_prompt is None and not nudged and not getattr(order, "index", 0)
+                        and type(prompt_prefix.native(backend)) is not MoACommitteeBackend):
+                    CALIBRATION.note(session=current_session(), agent=agent_id, backend=backend, model=model,
+                                     estimated=seen.tokens, usage=usage)
+                if meter is not None:
+                    meter(usage)
+
+            async def watched(piece):
+                nonlocal apart
+                if str(piece).strip():
+                    answer.shown = True
+                    if apart:
+                        apart, piece = False, f"\n\n{piece.lstrip()}"
+                with handing_over():
+                    written.append(str(piece))
+                    emitted = on_token(piece)
+                    if inspect.isawaitable(emitted):
+                        await emitted
+
+            with text_usage_scope(counted):
                 response = await plain_text(
                     self, backend, model, stage_prompt, system, max_tokens, temperature,
-                    primary, on_token if streaming else None, compaction, deadline,
+                    primary, watched if streaming else None, compaction, deadline, order, answer, going_on,
                 )
-            else:
-                response = await primary(on_token)
+        response = named(response, answer.finish)
+        tell_cut_off(response, answer.finish)
+        if (streaming and not answer.shown and isinstance(response, str) and response.strip()
+                and outcome(response) != ANSWERED):
+            await watched(response)    # nothing was streamed, so the reader has not seen it yet
         completed = isinstance(response, str) and bool(response.strip()) and not is_backend_failure_reply(response.lstrip())
         if completed:
             steering.acknowledge()
@@ -1385,6 +1606,8 @@ class Agent:
                 raise RouteRefused()
             prompt = prepared.prompt
         else:
+            from .llm.howard_model import refresh_for
+            await refresh_for(self.llm_router, [self.id])
             prompt = self.build_prompt(text, context)
 
         try:
@@ -1423,7 +1646,9 @@ class Agent:
                 snapshot = None
             self._check_prepared_budget(prepared, prompt, render_snapshot(system_prompt, snapshot))
 
-        if self._checkpoint_manager and prepared is None:
+        # A checkpoint is read back into a later turn's prompt, on any route.
+        keep_checkpoint = self._checkpoint_manager and not local_turn.held()
+        if keep_checkpoint and prepared is None:
             self._checkpoint_manager.save_agent_execution(self.id, context.get("session_id", "unknown"), prompt)
 
         # H22.5 — best-effort local model residency (LRU swap fast↔deep). Default
@@ -1455,7 +1680,7 @@ class Agent:
                     # The final guard and backend must see the same clock that
                     # passed this last post-residency preflight.
                     clock_snapshot = snapshot
-                    if self._checkpoint_manager:
+                    if keep_checkpoint:
                         self._checkpoint_manager.save_agent_execution(self.id, context.get("session_id", "unknown"), prompt)
                 from .turn_usage import model_usage_scope
                 with model_usage_scope(model=model, route=route_name, agent_id=self.id,
@@ -1538,11 +1763,45 @@ class Agent:
             return set()
         return {a for a, resp in responses.items() if a in LOCAL_ONLY_AGENTS and resp}
 
+    def _join_answers(self, responses: dict[str, str]) -> str:
+        """The agents' answers side by side, without a model."""
+        return " | ".join(f"[{agent_id}]: {self._strip_control_tokens(resp)}"
+                          for agent_id, resp in responses.items() if agent_id != "jarvis" and resp)
+
+    def _answers_as_given(self, responses: dict[str, str]) -> str:
+        """What was said, without a model: the agents' answers, or Jarvis's own when no other
+        agent said anything. Empty when nobody did. The turn then says that it has no answer;
+        a sentence made up here would claim a deed that nothing did."""
+        return self._join_answers(responses) or responses.get("jarvis") or ""
+
+    def _unjoined(self, responses: dict[str, str], reply: str) -> str:
+        """What to say when no model could join the answers: the answers themselves, or
+        *reply*, the merge model's own failure, when there is none."""
+        from agents.core.orchestrator import is_failed_turn_reply
+
+        from .turn_notices import record_turn_notice
+
+        joined = self._join_answers({agent_id: resp for agent_id, resp in responses.items()
+                                     if isinstance(resp, str) and not is_failed_turn_reply(agent_id, resp)})
+        if not joined:
+            return reply
+        record_turn_notice("answers_not_joined", "No model was available to join the answers, "
+                                                 "so each answer is shown as it was given.")
+        return joined
+
     @hard_local_synthesis
-    async def synthesize(self, responses: dict[str, str], intent, in_character: bool = False) -> str:
+    async def synthesize(self, responses: dict[str, str], intent, in_character: bool = False,
+                         local_work: bool = False) -> str:
+        """Merge the agents' answers into one reply. When the model that merges fails, the
+        owner's fallback list applies (H374); *local_work* keeps its cloud rows away from an
+        answer that a local model wrote."""
         jarvis_only = all(k == "jarvis" for k in responses)
         if jarvis_only:
-            return responses.get("jarvis", "Done, sir.")
+            return responses.get("jarvis") or ""
+
+        said = {resp for resp in responses.values() if resp}
+        if len(said) == 1 and said <= set(BANK_FIGURES_REPLIES):
+            return said.pop()               # every agent was refused: nothing to merge
 
         agent_reports = ""
         for agent_id, resp in responses.items():
@@ -1551,13 +1810,9 @@ class Agent:
                 agent_reports += f"\n{agent_id}: {clean}"
 
         if not agent_reports.strip() or not self.llm_router:
-            parts = []
-            for agent_id, resp in responses.items():
-                if agent_id != "jarvis" and resp:
-                    parts.append(f"[{agent_id}]: {self._strip_control_tokens(resp)}")
-            return " | ".join(parts) if parts else "Done, sir."
+            return self._answers_as_given(responses)
 
-        model = self.config.get("model", "google/gemma-4-31b-a4b")
+        model = self.default_model()
         system_prompt = self.system_prompt()
 
         from .cognition.honesty import (
@@ -1596,17 +1851,26 @@ class Agent:
         # reason — no local backend raises, and the except clauses below fall back to the
         # deterministic join, which never leaves the machine.
         strict_local = self._strict_local_contributors(responses)
+        if local_turn.held():
+            strict_local = strict_local | {"bank figures"}
         try:
             if strict_local:
                 # AttributeError is deliberately in scope here alongside the router's own
                 # RuntimeError: a router that cannot offer a strict-local backend at all
                 # must land in the deterministic join below, never fall through to
                 # select_backend. Fail-open here would recreate the exact hole.
-                backend = self.llm_router.local_backend
-                route_name = "local"
-                local_model = getattr(self.llm_router, "active_model", None)
-                if local_model:
-                    model = local_model
+                #
+                # H076: the local model the owner chose for this turn writes its reply too;
+                # with a cloud model chosen, or none, the hub's own local model does.
+                from .session_runtime import local_route_for
+
+                chosen = local_route_for(self.llm_router, self.id)
+                if chosen is not None:
+                    backend, model, route_name = chosen
+                else:
+                    backend = self.llm_router.local_backend
+                    route_name = "local"
+                    model = getattr(self.llm_router, "active_model", None) or model
                 logger.info(
                     "synthesis pinned local: strict-local contributor(s) %s",
                     sorted(strict_local),
@@ -1624,6 +1888,11 @@ class Agent:
                         model = routed_model
                 else:
                     backend, _ = res
+            from .llm.moa import committee_of
+
+            committee = committee_of(backend)
+            if committee is not None:       # H599: joining answers is no question for advisors
+                backend, model, route_name = committee.writer
             backend = bind_guardrails(self.guardrails, backend)
 
             # H22.5 — best-effort local model residency, same guarded pattern as
@@ -1634,6 +1903,7 @@ class Agent:
             manager = getattr(self.llm_router, "model_manager", None)
             residency = manager.using(model) if (manager is not None and route_name.startswith("local")) else _NullCtx()
 
+            base_prompt = system_prompt
             system_prompt = self.model_system_prompt(backend, model, system_prompt, allow_tools=False)
             async with residency:
                 await self._ensure_resident(route_name, model)
@@ -1644,26 +1914,82 @@ class Agent:
                 from .llm.data_handling import physical_request_scope
                 guard = (lambda: check(backend, model, route_name)) if callable(check) else None
                 from .turn_usage import model_usage_scope
-                with model_usage_scope(model=model, route=route_name, primary=False,
-                                       agent_id=self.id), physical_request_scope(guard):
-                    response = await backend.generate(
-                        model=model,
-                        prompt=prompt,
-                        system=system_prompt,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                    )
+
+                async def merge(_on_token=None):
+                    with model_usage_scope(model=model, route=route_name, primary=False,
+                                           agent_id=self.id), physical_request_scope(guard):
+                        return await backend.generate(
+                            model=model,
+                            prompt=prompt,
+                            system=system_prompt,
+                            max_tokens=max_tokens,
+                            temperature=temperature,
+                        )
+
+                response = await self._merge_in_order(
+                    merge, backend, model, route_name, prompt, base_prompt, max_tokens, temperature,
+                    local_work or bool(strict_local))
+            from .llm.base import is_backend_failure_reply
+            if isinstance(response, str) and (not response.strip() or is_backend_failure_reply(response.lstrip())):
+                return self._unjoined(responses, response)
             return response
         except (LocalBackendUnavailableError, RuntimeError, AttributeError):
             # The deterministic join: no model call, so nothing can egress. AttributeError
             # joins the list for SEC-B1 — a router with no `local_backend` at all must end
             # up here rather than falling back to select_backend, which is the cloud-
             # eligible path this whole floor exists to avoid.
-            parts = []
-            for agent_id, resp in responses.items():
-                if agent_id != "jarvis" and resp:
-                    parts.append(f"[{agent_id}]: {self._strip_control_tokens(resp)}")
-            return " | ".join(parts) if parts else "Done, sir."
+            return self._answers_as_given(responses)
+
+    async def _merge_in_order(self, merge, backend, model, route_name, prompt, system,
+                              max_tokens, temperature, local_work) -> str:
+        """Run the merge, then the owner's list if its model fails, and hand the paid calls
+        to the turn's bill."""
+        import asyncio
+
+        from .cost_tracker import route_bills_nothing
+        from .llm.base import is_backend_failure_reply
+        from .llm.custom_endpoint_options import billed_by
+        from .llm.local_fallback import (
+            ModelCalls,
+            fallback_models,
+            model_order,
+            plain_text,
+            record_answer,
+            report_merge,
+        )
+        from .llm.tokenizer import estimate_tokens
+        from .llm.turn_retry import answer_retries, ask, noted_failures, report_failure
+        from .llm.usage_context import text_usage_scope
+
+        async def patient_merge(emit=None):     # H394, as in ``generate_response``
+            return await ask(merge, emit=emit, backend=backend)
+
+        order = model_order(self, backend, model, prompt=prompt, merge=True, local_work=local_work)
+        only = ModelCalls(model, route_name, endpoint=billed_by(backend))
+        finished = False
+        with fallback_models() as served:
+            try:
+                with (text_usage_scope(only.add if order is None else order.metered(None)),
+                      answer_retries(), noted_failures() as failures):
+                    response = await plain_text(
+                        self, backend, model, lambda text=prompt: text, system, max_tokens, temperature,
+                        patient_merge if order is None else merge, None, None, None, order)
+                finished = True
+                report_failure(failures, response)
+                if getattr(self, "id", None) in served:
+                    await asyncio.to_thread(record_answer, self.id, served[self.id], response)
+                return response
+            finally:
+                answer = served.get(getattr(self, "id", None))
+                rows = answer.billed(route_name) if answer else [only if order is None else order.calls[0]]
+                rows[0].sent = rows[0].sent or estimate_tokens(prompt) + estimate_tokens(system)
+                if finished and isinstance(response, str) and not is_backend_failure_reply(response.lstrip()):
+                    rows[-1].answered = True
+                if not finished:   # refused before it was sent, or stopped: only what was counted
+                    rows = [row for row in rows if row.usage is not None and row.usage.reported]
+                # A merge on this computer costs nothing and was never a row of its own.
+                if any(not route_bills_nothing(row.route) for row in rows):
+                    report_merge(rows)
 
     def _strip_control_tokens(self, text: str) -> str:
         import re
@@ -1680,58 +2006,128 @@ class Agent:
         if not checklist:
             return None
 
-        results = []
+        lines, logged, found, answers, shown = [], [], [], {}, set()
         for item in checklist:
+            check = self._heartbeat_check(str(item), orchestrator)
             try:
-                result = await self._execute_heartbeat_item(item, orchestrator)
-                results.append(f"[OK] {item}: {result}")
+                said = answers.get(check)                      # two items of one round, one look
+                if said is None:
+                    said = await self._execute_heartbeat_item(str(item), orchestrator)
+                lacks = said if isinstance(said, HeartbeatMiss) else self._lacks(str(item), said)
+                if not isinstance(said, HeartbeatMiss):
+                    answers[check] = said
+                if lacks:
+                    state, said = "SKIP", lacks
+                elif check in shown:
+                    state, said = "OK", "answered with an item above it"
+                else:
+                    state = "OK"
+                    found.append(f"{item}\n{said}")
+                    shown.add(check)
             except Exception as e:
-                results.append(f"[FAIL] {item}: {e}")
+                state, said = "FAIL", str(e)
+            lines.append(f"[{state}] {item}: {said}")
+            # What a check read can be the owner's mail, calendar, health or the ports of this machine.
+            logged.append(f"[OK] {item}: not logged, it can hold private data" if state == "OK" else lines[-1])
 
-        summary = f"{self.name} heartbeat: " + "; ".join(results)
-        logger.info(summary)
+        logger.info("%s heartbeat: %s", self.name, "; ".join(logged))
+        summary = HeartbeatRound(f"{self.name} heartbeat: " + "; ".join(lines))
+        summary.found = f"{self.name}:\n\n" + "\n\n".join(found) if found else ""
         return summary
 
+    @staticmethod
+    def _lacks(item: str, said) -> str:
+        """Why an answer has not what this item asks for: the brief came with the news and without the
+        weather. An item about the brief itself takes what there is, and the brief says what it lacks."""
+        missing, words = getattr(said, "missing", None), item.lower()
+        if not isinstance(missing, dict) or "brief" in words:
+            return ""
+        return next((str(why) for word, why in missing.items() if word in words), "")
+
+    #: The skill that answers an item, by the words of the item: the skill's folder, the command
+    #: to run, and whether it asks a service outside this computer and the home network.
+    _CHECKS = (
+        (("calendar", "agenda"), "calendar", "today", True),
+        (("email", "inbox", "triage"), "email_triage", "triage", True),
+        (("system",), "system_monitor", "status", False),
+        (("security",), "security_monitor", "security_status", False),
+        (("health",), "health", "summary", False),
+    )
+    #: With one of these, "health" is not the owner's: "Check vector store and database health".
+    _NOT_THE_BODY = ("database", "store", "pipeline", "service", "server", "disk", "network")
+    #: "Score morning readiness for the daily brief" is something for the brief, not the brief.
+    _FOR_THE_BRIEF = re.compile(r"\bfor the (?:\w+ )?brief")
+    #: The owner's yes to the checks that ask the weather service and the news sites.
+    HEARTBEAT_ONLINE = "autonomy.heartbeat_weather_news"
+
+    def _heartbeat_check(self, item: str, orchestrator=None) -> Optional[tuple[str, str, bool]]:
+        """``(skill's folder, command, whether it leaves the house)`` for an item, or None."""
+        words = item.lower()
+        if "brief" in words and not self._FOR_THE_BRIEF.search(words) or re.search(r"\bnews\b", words):
+            return "brief", "brief", True
+        if "weather" in words:
+            skill = self._skill_in(getattr(orchestrator, "skills", None), "weather")
+            # The shipped weather skill is a page for the model, without code; the brief asks the same service.
+            silent = skill is None or (getattr(skill, "commands", None) == {} and getattr(skill, "module", None) is None)
+            return ("brief", "brief", True) if silent else ("weather", "weather", True)
+        return next((check[1:] for check in self._CHECKS if any(word in words for word in check[0])), None)
+
     async def _execute_heartbeat_item(self, item: str, orchestrator=None) -> str:
-        """Execute a single heartbeat checklist item, routing to the right skill."""
-        item_lower = item.lower()
+        """Run the skill that answers one checklist item, or say in a :class:`HeartbeatMiss` why none did."""
+        # Read at each run, as in _strict_local_contributors.
+        from .llm.hybrid_router import LOCAL_ONLY_AGENTS
 
-        if "brief" in item_lower or "morning" in item_lower:
-            return await self._run_skill(orchestrator, "brief", "")
+        check = self._heartbeat_check(item, orchestrator)
+        if check is None:
+            return HeartbeatMiss("not run: Nerva has no check for this yet")
+        skill_name, command, leaves = check
+        if skill_name == "health" and any(word in item.lower() for word in self._NOT_THE_BODY):
+            return HeartbeatMiss(
+                "not run: the health skill reads the owner's own measurements, and this is about something else")
+        if leaves and self.id in LOCAL_ONLY_AGENTS:
+            return HeartbeatMiss(f"not run: {self.name} works only on this computer and this check asks a service "
+                                 "outside it; put it on another agent's list")
+        if skill_name in ("brief", "weather") and orchestrator is not None:
+            allowed = getattr(orchestrator, "get_setting", None)
+            if not callable(allowed) or allowed(self.HEARTBEAT_ONLINE, False) is not True:
+                return HeartbeatMiss(f"not run: it asks wttr.in and a news site, which see your address on the "
+                                     f"internet; {self.HEARTBEAT_ONLINE} allows it")
+        return await self._run_skill(orchestrator, skill_name, command=command)
 
-        if "weather" in item_lower:
-            return await self._run_skill(orchestrator, "weather", "")
+    @staticmethod
+    def _skill_in(skills, folder: str):
+        """A loaded skill by its folder: the registry holds it under the title of its SKILL.md
+        ("Email Triage"), which the owner's copy may word differently."""
+        if skills is None:
+            return None
+        found = skills.get_skill(folder)
+        registered = getattr(skills, "skills", None)
+        if found or not isinstance(registered, dict):
+            return found
+        return next((skill for skill in registered.values() if Path(skill.path).name == folder), None)
 
-        if "news" in item_lower:
-            return await self._run_skill(orchestrator, "brief", "")
-
-        if "calendar" in item_lower or "agenda" in item_lower:
-            return await self._run_skill(orchestrator, "calendar", "today")
-
-        if "health" in item_lower:
-            return await self._run_skill(orchestrator, "health", "summary")
-
-        if "email" in item_lower or "inbox" in item_lower or "triage" in item_lower:
-            return await self._run_skill(orchestrator, "email_triage", "triage")
-
-        if "system" in item_lower or "status" in item_lower:
-            return await self._run_skill(orchestrator, "system_status", "")
-
-        if "security" in item_lower or "scan" in item_lower:
-            return await self._run_skill(orchestrator, "security_scan", "")
-
-        return f"checklist item executed: {item}"
-
-    async def _run_skill(self, orchestrator, skill_name: str, args: str = "") -> str:
-        """Execute a skill via the orchestrator's skill loader."""
+    async def _run_skill(self, orchestrator, skill_name: str, args: str = "", *, command: str = "") -> str:
+        """Execute the *command* of a skill (by default the one it names after itself) through the
+        orchestrator's skill loader. What is no answer comes back as a :class:`HeartbeatMiss`."""
         if not orchestrator:
-            return f"skill {skill_name} not available (no orchestrator)"
+            return HeartbeatMiss(f"skill {skill_name} not available (no orchestrator)")
 
         try:
-            skill = orchestrator.skills.get_skill(skill_name)
+            skill = self._skill_in(orchestrator.skills, skill_name)
             if skill:
-                return await skill.execute(skill_name, args, {})
-            return f"skill {skill_name} not found"
+                from .skills import switches
+
+                asker = switches.bind_turn_agent(self.id)      # H204: the skill may be off for this agent
+                try:
+                    said = await skill.execute(command or skill_name, args, {})
+                finally:
+                    switches.reset_turn_agent(asker)
+                # A skill that is off, waits for its setup or broke says so in brackets; one whose
+                # service gave it nothing marks its words (docs/SKILL_AUTHORING.md).
+                if not said or str(said).startswith("[skill:") or getattr(said, "no_answer", False) is True:
+                    return HeartbeatMiss(said or f"skill {skill_name} had no answer")
+                return said
+            return HeartbeatMiss(f"skill {skill_name} not found")
         except Exception as e:
             logger.error(f"Heartbeat skill {skill_name} failed: {e}")
-            return f"skill {skill_name} error: {e}"
+            return HeartbeatMiss(f"skill {skill_name} error: {e}")

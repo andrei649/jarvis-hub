@@ -8,6 +8,7 @@ approved task sends through the live channel manager.
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,8 @@ from agents.core.autonomy.queue import TaskQueue, TaskStatus
 from agents.core.autonomy.worker import AutonomyWorker
 from agents.core.channel_inbox import ChannelInboxStore
 from agents.core.channel_reply import ChannelReplyBroker
+from agents.core.channels.base import ChannelAdapter
+from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.gateway import Gateway
 from agents.core.channels.manager import ChannelManager
 from agents.core.kernel import Decision, Verdict
@@ -123,11 +126,18 @@ async def test_approved_channel_reply_sends_and_records_outbound(tmp_path):
     inbox = ChannelInboxStore(tmp_path / "inbox.json")
     inbound = inbox.record_inbound("telegram", "ping", sender="42", metadata={"chat_id": 99})
 
-    class FakeTelegram:
-        channel_id = "telegram"
+    class FakeTelegram(ChannelAdapter):
+        descriptor = SHIPPED["telegram"]
 
-        def __init__(self):
+        def __init__(self, name="telegram"):
+            super().__init__(name)
             self.sent = []
+
+        async def start(self):
+            self._running = True
+
+        async def stop(self):
+            self._running = False
 
         async def send(self, message, **kwargs):
             self.sent.append((message, kwargs))
@@ -156,15 +166,12 @@ async def test_approved_channel_reply_sends_and_records_outbound(tmp_path):
     # A removed platform fails closed at every seam, even with an adapter registered
     # under its name: the inbox does not store it, the generic send and the governed
     # reply transport refuse it, and an approved task written for it is blocked.
-    class FakeRemoved(FakeTelegram):
-        channel_id = "email"
-
-    removed = FakeRemoved()
+    removed = FakeTelegram("email")
     manager.register(removed)
     assert inbox.record_inbound("email", "hello", sender="ana@example.com",
                                 metadata={"to": "ana@example.com"}) is None
-    assert await manager.send("email", "must not send", to="ana@example.com") is False
-    assert await manager.send_channel_reply("email", "must not send", to="ana@example.com") is False
+    assert bool(await manager.send("email", "must not send", to="ana@example.com")) is False
+    assert bool(await manager.send_channel_reply("email", "must not send", to="ana@example.com")) is False
     for channel, reply in (("email", {"to": "ana@example.com"}), ("slack", {"slack_channel": "C1"}),
                            ("discord", {"channel_id": "123"}), ("sms", {"sms_to": "+15551234567"}),
                            ("ntfy", {"ntfy_topic": "home", "ntfy_context": "a" * 64})):
@@ -200,6 +207,47 @@ def test_channel_inbox_api_lists_threads_messages_and_status(monkeypatch, tmp_pa
     assert threads.json()["threads"][0]["reply"] == reply
     assert messages.status_code == 200
     assert messages.json()["messages"][0]["text"] == "ping"
+
+
+@pytest.mark.asyncio
+async def test_the_whole_of_the_longest_telegram_message_is_read_back(monkeypatch, tmp_path):
+    from agents import web
+
+    async def handler(text, **kwargs):
+        return "ok"
+
+    inbox = ChannelInboxStore(tmp_path / "inbox.json")
+    longest = ("Start. " + "x" * 4096)[:4090] + " LAST."      # Telegram's limit is 4096
+    batched = longest * 2                                      # quick pieces arrive as one turn
+    gateway = Gateway(handler=handler, inbox_store=inbox)
+    await gateway.route(longest, channel="telegram", sender="42", chat_id=99)
+    await gateway.route(batched, channel="telegram", sender="42", chat_id=99)
+    await gateway.route("y" * 20_000, channel="telegram", sender="42", chat_id=99)
+
+    # What the page reads after a restart is what arrived, and a cut says it is one.
+    monkeypatch.setattr(web, "orch", SimpleNamespace(
+        channel_inbox=ChannelInboxStore(tmp_path / "inbox.json")))
+    client = TestClient(web.app)
+    thread_id = client.get("/api/channels/inbox").json()["threads"][0]["thread_id"]
+    whole, burst, cut = client.get(f"/api/channels/inbox/{thread_id}?limit=200").json()["messages"]
+
+    assert len(longest) == 4096
+    assert (whole["text"], whole["truncated"]) == (longest, False)
+    assert (burst["text"], burst["truncated"]) == (batched, False)
+    assert len(cut["text"]) == 16_000 and cut["truncated"] is True
+
+
+def test_a_message_stored_before_cuts_were_marked_says_it_may_be_cut(tmp_path):
+    path = tmp_path / "inbox.json"
+    old = {"thread_id": "telegram:a", "channel": "telegram", "direction": "in", "ts": 1.0}
+    path.write_text(json.dumps({"messages": [
+        {**old, "id": "1", "text": "z" * 4_000}, {**old, "id": "2", "text": "short"},
+    ]}), encoding="utf-8")
+
+    cut, short = ChannelInboxStore(path).messages("telegram:a")
+
+    assert cut["truncated"] is True
+    assert short["truncated"] is False
 
 
 @pytest.mark.parametrize("channel,reply", [

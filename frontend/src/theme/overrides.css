@@ -1,8 +1,8 @@
 /* =====================================================================================
    Nerva · owner axes (contract v1, ./CONTRACT.md §1)
    -------------------------------------------------------------------------------------
-   The appearance choices that act on top of any theme: density, motion and the typeface
-   override. They read the attributes theme/apply.ts puts on <html> (data-density,
+   The appearance choices that act on top of any theme: density, layout, motion and the typeface
+   override. They read the attributes theme/apply.ts puts on <html> (data-density, data-layout,
    data-motion resolved from `system`, data-font) and work for every look, Classic
    included. Every selector that sets a role a theme also sets names the look as well, so it
    outranks a theme file's own base block (:is(:root, .n-theme-scope)[data-look="<id>"], 0,2,0)
@@ -61,6 +61,27 @@
 :root[data-look][data-density="comfy"] body {
   --n-control-h:    calc(var(--n-look-control-h) * 1.2);
   --n-control-h-sm: calc(var(--n-look-control-h-sm) * 1.2);
+}
+
+/* ---- layout: how wide a page is drawn (H134) --------------------------------------------
+   standard is each page as designed. wide gives the page's margins and gutters to its content and
+   lets prose run longer. centred holds the page in a column of 1280px in the middle of a large
+   screen; Home is then drawn as on a screen of that width: the conversation and the docket, the day
+   in its band above, and not the agents and record register that only 2200px and up has. Nothing
+   changes place for the keyboard. The margins are set on the frame's page region, so the masthead,
+   the running head and the foot keep theirs.
+   Below 1340px the pages already fill the window and are left alone. */
+@media (min-width: 1340px) {
+  :root[data-layout="wide"] .n-frame__page { --n-page-x: 12px; --n-col-gap: 24px; --n-measure: 104ch; }
+  :root[data-layout="wide"] :is(.n-turn--reply, .n-turn--system, .n-turn--vision) .n-turn__body { max-width: 104ch; }
+  :root[data-layout="centred"] .n-frame__page { --n-page-x: max(24px, calc((100vw - 1280px) / 2)); }
+}
+@media (min-width: 1680px) {
+  :root[data-layout="centred"] .n-spread--home { grid-template-columns: minmax(0, 1fr) minmax(500px, 44.5%); }
+  :root[data-layout="centred"] .n-home__bandrow { display: block !important; }
+  :root[data-layout="centred"] .n-dayband { display: grid; }
+  :root[data-layout="centred"] :is(.n-spread__cell--day, .n-spread__cell--record) { display: none !important; }
+  :root[data-layout="centred"] .n-spread__cell--talk::before { display: none; }
 }
 
 /* ---- motion: calm is still -----------------------------------------------------------

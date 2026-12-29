@@ -85,6 +85,9 @@ class FakeLocator:
             raise TypeError("aria_snapshot() got an unexpected keyword argument 'boxes'")
         return self.page.snapshot_text
 
+    async def evaluate(self, _script):
+        return None                               # not a form field
+
     async def inner_text(self):
         return "body text"
 

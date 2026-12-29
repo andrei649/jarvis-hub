@@ -69,6 +69,8 @@ export interface TierGlyphProps {
   money?: boolean;
   /** Write the tier's name after the glyph; otherwise the glyph carries it as its name. */
   word?: boolean;
+  /** Said in place of the tier's name, for a request whose own undo is better known than its tier. */
+  said?: string;
   lang?: Lang | string;
   className?: string;
 }
@@ -77,10 +79,10 @@ const FILLED_X = [0, 7.5, 15];
 const OUTLINE_X = [0.6, 8.1, 15.6];
 
 /** The three-bar risk glyph: ▯▯▯ read only, ▮▯▯ reversible, ▮▮▯ external, ▮▮▮ irreversible or money. */
-export function TierGlyph({ tier, money = false, word = false, lang = 'en', className }: TierGlyphProps) {
+export function TierGlyph({ tier, money = false, word = false, said, lang = 'en', className }: TierGlyphProps) {
   const key = tierKey(tier, money);
   const bars = tierBars(key);
-  const name = tierWord(key, lang);
+  const name = said || tierWord(key, lang);
   return (
     <span className={['n-tier', className].filter(Boolean).join(' ')} data-tier={String(key)} data-bars={bars}>
       <svg className="n-tier__glyph" viewBox="0 0 20 12" focusable="false"

@@ -27,7 +27,9 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+import weakref
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -42,6 +44,7 @@ from agents.core.approval_outcomes import (
     render_chat_outcomes,
 )
 from agents.core.autonomy.mediation import (
+    MAX_INTAKE_EVIDENCE_AGE_MS,
     ZERO_HASH,
     DetachedHMACSigner,
     KernelIntakeEvidence,
@@ -58,8 +61,15 @@ from agents.core.autonomy.mediation import (
     verify_receipt,
 )
 from agents.core.env_config import env_str
+from agents.core.kernel.budget import CALLER_TOO_OFTEN
+from agents.core.live_changes import asked_under
 from agents.core.paths import data_path
 
+from .. import owner_events
+from ..security.log_redaction import scrub_record
+from ..security.store_seal import SealedConnection, SealUnavailable, seal_earlier, unopened
+from ..subagent_delivery import was_interrupted
+from ..whole_text import whole_text
 from . import restart_records as _restart
 from .consent_ledger import ConsentCategory, ConsentLedger, _valid_context
 from .consent_types import (
@@ -69,9 +79,9 @@ from .consent_types import (
     ConsentOffer,
     OwnerConsentActor,
 )
-from .decision_reasons import normalize_reason
+from .decision_reasons import answer_request_for, normalize_reason, responder_fields
 from .owner_once import OwnerOnceClaim, OwnerOnceOffer, OwnerOnceOwner
-from .smart_approvals import SmartApprovalResult
+from .smart_approvals import CHILD_TREE, SmartApprovalResult, board_request, edit_args, own_tree
 
 logger = logging.getLogger("jarvis.autonomy.queue")
 LEARNING_PROPOSAL_KINDS = ("prompt_optimization", "agent_promotion")
@@ -85,6 +95,7 @@ _SMART_EXECUTION_PURPOSE = "nerva.smart-terminal-execution"
 _OWNER_ONCE_PURPOSE = "nerva.owner-once-terminal-approval"
 _OWNER_ONCE_EXECUTION_PURPOSE = "nerva.owner-once-terminal-execution"
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}\Z")
+_FILE_TOOL_KINDS = frozenset({"toolrpc.file_write", "toolrpc.file_patch", "toolrpc.file_delete"})
 _GUARDIAN_EPOCH_HEX = re.compile(r"[0-9a-f]{32}\Z")
 _TERMINAL_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _GUARDIAN_DENIAL_LIMIT = 1_000_000
@@ -113,6 +124,8 @@ def _smart_terminal_args(task: Task) -> dict | None:
         or type(payload) is not dict
         or not {"tool", "args"} <= set(payload)
         or set(payload) - {"tool", "args", "target", "tainted", "taint_source"}
+        - ({"submission_id", "kanban_child", "labels"} if board_request(payload) else set())
+        - ({CHILD_TREE} if own_tree(payload) else set())
         or payload.get("tool") != "terminal_run"
         or ("target" in payload and payload["target"] != "terminal_run")
     ):
@@ -150,6 +163,14 @@ def _smart_terminal_args(task: Task) -> dict | None:
     return args
 
 
+def _smart_request_args(task: Task) -> dict | None:
+    """The arguments a guardian's verdict binds: a terminal command's or a plain file edit's.
+    Only a terminal denial settles the request; a denied edit keeps the owner's card."""
+    if task.kind == "toolrpc.terminal_run":
+        return _smart_terminal_args(task)
+    return edit_args(task.kind, task.payload) if task.autonomy_level == "ask" else None
+
+
 def normalize_approval_deadline(value: str | None) -> str | None:
     """Validate an explicit aware ISO instant; no implicit expiry window."""
     if value is None:
@@ -172,6 +193,11 @@ def _approval_now(now: datetime | None = None) -> datetime:
         return instant.astimezone(timezone.utc)
     except (ValueError, OverflowError) as exc:
         raise ValueError('approval clock must be a valid UTC instant') from exc
+
+
+def approved_before_expiry(task: Task) -> bool:
+    """Whether an expired task had been approved, and only waited too long to run."""
+    return task.status == 'expired' and task.decision not in (None, '', 'needs-approval', 'defer')
 
 
 def approval_is_pending(task: Task, *, now: datetime | None = None) -> bool:
@@ -199,6 +225,16 @@ def _canonical_mediation_classification(kind: str) -> bool | None:
             "toolrpc.file_patch": "file.write",
             "toolrpc.file_delete": "file.write",
             "toolrpc.browser_run": "browser.step",
+            "toolrpc.desktop_run": "desktop.step",
+            "toolrpc.speak": "media.present",
+            "toolrpc.text_to_speech": "plugin.egress",      # H524: the text goes to a speech service
+            "toolrpc.skill_run": "tool.rpc",
+            "toolrpc.outside_agent": "tool.rpc",
+            "toolrpc.execute_code_run": "tool.rpc",
+            "toolrpc.vision_analyze_cloud": "tool.rpc",
+            "toolrpc.channel_send": "channel_send",
+            "toolrpc.a2a_call": "a2a.outbound",
+            "toolrpc.a2a_orchestrate": "a2a.outbound",
         }.get(kind, kind)
         mediation = classify(registry_kind)
         if mediation is Mediation.KERNEL:
@@ -258,6 +294,119 @@ _TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
 
 class TaskQueueError(Exception):
     """Raised on an illegal state transition."""
+
+
+def intake_refusal(exc: Exception) -> dict:
+    """Why a request did not become a task, as ``reason`` and, when the queue said it,
+    ``detail``: the words a route or a card shows instead of a bare "not queued"."""
+    if isinstance(exc, TaskNotSignable):
+        return {"reason": "request_cannot_be_signed", "detail": str(exc)}
+    if isinstance(exc, UnattendedRefused):
+        return {"reason": exc.REASON, "detail": str(exc)}
+    if isinstance(exc, TaskQueueError):
+        return {"reason": "approval_queue_refused", "detail": str(exc)}
+    return {"reason": "enqueue_failed"}
+
+
+def decision_refusal(exc: Exception) -> dict | None:
+    """Why the owner's answer to a card was not applied, as ``reason`` and ``detail``, when the
+    queue can say it in words the owner can act on; None for every other refusal."""
+    if isinstance(exc, (EditNeedsNewRequest, TaskExpired)):
+        return {"reason": exc.REASON, "detail": exc.TOLD}
+    if isinstance(exc, KernelRefusedDecision):
+        return {"reason": exc.REASON, "detail": str(exc)}
+    return None
+
+
+class TaskNotSignable(TaskQueueError):
+    """A mediated request does not fit on a signed card; asking again unchanged cannot help."""
+
+
+class IntakeRefused(TaskQueueError):
+    """The governed intake said no before anything was stored: the request made no task, and a
+    caller that keeps its own record may close it. The text says why and what to do."""
+
+    REASON = "approval_queue_refused"
+
+
+class UnattendedRefused(IntakeRefused):
+    """H676: the request came through a door nobody answers at, and that door refuses instead
+    of queueing (``kernel/unattended.py``). Raised before anything is stored."""
+
+    REASON = "unattended_origin_denied"
+
+    @classmethod
+    def at(cls, door: str) -> UnattendedRefused:
+        """The refusal of the closed door whose reason is *door*."""
+        return cls(f"{door}: refused, nothing was queued. "
+                   "Go on without this action, or find a way that needs no approval.")
+
+
+class KernelRefused(IntakeRefused):
+    """The Action Kernel denied this exact request, with task mediation on or off. A denial
+    is no card: neither the policy nor the owner's yes can run what the kernel denied."""
+
+    #: Which stop denied it, by the words of the kernel's reason, and what lifts that stop.
+    _LIFTED_BY = (
+        ("kill-switch engaged", "The owner can lift it in Trust, Emergency stop.",
+         "O poți ridica din Încredere, Oprire de urgență."),
+        ("loop circuit breaker", "The owner can reset it in Trust, Loop Breaker.",
+         "Îl poți reseta din Încredere, Întrerupător de bucle."),
+        (CALLER_TOO_OFTEN, "It can ask again in a minute.", "Poate cere din nou peste un minut."),
+    )
+
+    def __init__(self, reason: str = "") -> None:
+        self.kernel_reason = str(reason or "") or "denied"
+        super().__init__(self.told(self.kernel_reason, "Nothing was queued."))
+
+    @classmethod
+    def told(cls, reason: str, outcome: str) -> str:
+        way_out = next((text for words, text, _ in cls._LIFTED_BY if words in reason), "")
+        return f"the Action Kernel refused it: {reason}. {outcome} {way_out}".rstrip()
+
+    @classmethod
+    def told_in_romanian(cls, reason: str, outcome: str) -> str:
+        """The same sentence for pages in Romanian; the kernel's own reason stays as it gave it."""
+        way_out = next((text for words, _, text in cls._LIFTED_BY if words in reason), "")
+        return f"nucleul de acțiuni a refuzat-o: {reason}. {outcome} {way_out}".rstrip()
+
+
+def broker_refusal(exc: Exception) -> dict:
+    """What a broker answers when its card was not queued: ``enqueue_failed``, or the intake's
+    own refusal with its reason (H676, a kernel denial)."""
+    return intake_refusal(exc) if isinstance(exc, IntakeRefused) else {"reason": "enqueue_failed"}
+
+
+def kernel_refusal(reason: str) -> dict:
+    """What a broker answers when the Action Kernel denied its request before the intake saw it.
+    A door that is closed (H676) has the intake's own code and words, so the answer is the same with
+    the kernel on and off; any other denial is the kernel's reason."""
+    from ..kernel.unattended import closed_door
+
+    return broker_refusal(UnattendedRefused.at(reason)) if closed_door(reason) else {"reason": reason}
+
+
+class EditNeedsNewRequest(TaskQueueError):
+    """A signed request is bound to its exact text, so an edit is a new request."""
+
+    REASON = "edit_needs_new_request"
+    TOLD = ("a signed request cannot be edited, so nothing was changed. "
+            "Reject this request and make it again with the new text")
+
+
+class KernelRefusedDecision(TaskQueueError):
+    """The Action Kernel was asked again about this exact request, and denied it. The card still waits."""
+
+    REASON = "kernel_refused"
+
+    def __init__(self, reason: str = "") -> None:
+        self.kernel_reason = str(reason or "") or "denied"
+        super().__init__(KernelRefused.told(self.kernel_reason, "The request still waits for your answer."))
+        self.romanian = KernelRefused.told_in_romanian(self.kernel_reason, "Cererea așteaptă în continuare răspunsul tău.")
+
+
+class EditHoldsMask(TaskQueueError):
+    """The edit has [REDACTED:...] where there was no credential. Write the credential itself there, or leave that field as it was."""
 
 
 class HubUpdateActive(TaskQueueError):
@@ -323,6 +472,15 @@ class Task:
                 d.pop(name, None)
         return d
 
+    def to_view(self) -> dict:
+        """What a screen, a list or a reply shows of the task: :meth:`to_dict` with its
+        credentials masked (H495). Nothing that runs or signs the task may use it."""
+        return scrub_record(self.to_dict())
+
+    def unopened(self) -> bool:
+        """The task holds a credential encrypted with a key this hub does not have (H495)."""
+        return unopened(self.title) or unopened(self.payload)
+
 
 @dataclass(frozen=True)
 class ApprovalExpiryEffect:
@@ -345,11 +503,49 @@ class ApprovalExpiryBatch:
     effects: tuple[ApprovalExpiryEffect, ...] = field(default=(), kw_only=True)
 
 
-class TaskApprovalExpired(TaskQueueError):
+class TaskExpired(TaskQueueError):
+    """The request is over: its time to be answered, or to run, has passed."""
+
+    REASON = "request_expired"
+    TOLD = "this request has expired and nothing was run. Make the request again"
+
+
+class TaskApprovalExpired(TaskExpired):
     """Expiry has already committed; callers may process the durable effects."""
     def __init__(self, batch: ApprovalExpiryBatch):
         self.batch = batch
         super().__init__('task approval deadline passed')
+
+
+# A task someone (or its deadline) answered, and when. A deferred task that waits again is
+# not among them. Used by an index and by the one query that reads it, so they stay equal.
+_ANSWERED = "(expired_at IS NOT NULL OR human_decision IS NOT NULL) AND status NOT IN ('proposed','blocked')"
+_ANSWERED_AT = ("COALESCE(expired_at, json_extract(CASE WHEN json_valid(human_decision) "
+                "THEN human_decision ELSE '{}' END, '$.at'))")
+
+
+class _QueueLock:
+    """The one lock of a queue. SQLite opens a transaction before it takes a statement's values, so a write that fails can
+    leave one open on the shared connection, and then no card can be written any more, here or by another process. A block
+    that ends in an error therefore takes back what it had not committed. Not reentrant, so no outer block loses its own."""
+
+    def __init__(self, queue: "TaskQueue") -> None:
+        # Not called ``_queue``: the check of action kinds reads that call as one that makes an approval card.
+        self._held, self._queue_ref = threading.Lock(), weakref.ref(queue)
+        self.acquire, self.release, self.locked = self._held.acquire, self._held.release, self._held.locked
+
+    def __enter__(self) -> bool:
+        return self._held.acquire()
+
+    def __exit__(self, kind: object, *_exc: object) -> None:
+        try:
+            conn = getattr(self._queue_ref(), "_conn", None) if kind is not None else None
+            if conn is not None:
+                with suppress(sqlite3.Error):
+                    if conn.in_transaction:
+                        conn.rollback()
+        finally:
+            self._held.release()
 
 
 class TaskQueue:
@@ -381,7 +577,9 @@ class TaskQueue:
         self._conn: Optional[sqlite3.Connection] = None
         # Guard concurrent access; the autonomy worker calls queue methods
         # from an asyncio task running on a thread-pool thread (H7.4).
-        self._lock = threading.Lock()
+        self._lock = _QueueLock(self)
+        # H486: conversation -> (the refusal it is held for, the one turn that is held).
+        self._denial_holds: dict[tuple[str, str, str], tuple[int, str]] = {}
         mode = str(mediation_mode or "").strip().lower()
         if mode not in {"off", "enforce", "hold"}:
             raise ValueError("mediation mode must be off, enforce, or hold")
@@ -391,6 +589,7 @@ class TaskQueue:
         self._owner_once_claims: dict[int, OwnerOnceClaim] = {}
         self._mediation_head_anchor = mediation_head_anchor or MonotonicHeadAnchor(None, None)
         self._mediation_classifier = mediation_classifier or _canonical_mediation_classification
+        self._gated_tool: Callable[[str], bool] | None = None
         self._mediation_scope = str(mediation_scope or "").strip()
         self._mediation_policy_revision = str(mediation_policy_revision or "").strip()
         self._mediation_clock_ms = mediation_clock_ms or (lambda: int(time.time() * 1000))
@@ -414,10 +613,14 @@ class TaskQueue:
                     self._conn = None
                 raise
 
-    def _initialize_locked(self) -> "TaskQueue":
+    def _connect(self) -> sqlite3.Connection:
         # check_same_thread=False: queue is accessed from asyncio.to_thread
         # helpers; the threading.Lock above serialises every operation.
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0)
+        # H495: a credential in a row (a command, a result) is encrypted in the file.
+        return sqlite3.connect(self.db_path, check_same_thread=False, timeout=30.0, factory=SealedConnection)
+
+    def _initialize_locked(self) -> "TaskQueue":
+        self._conn = self._connect()
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA busy_timeout=30000")
         # WAL + synchronous=NORMAL: the autonomy worker commits on every task
@@ -462,6 +665,7 @@ class TaskQueue:
                 mediation_execution_id TEXT,
                 kernel_intake_id TEXT,
                 kernel_intake_evidence TEXT,
+                kernel_answer_evidence TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -507,9 +711,16 @@ class TaskQueue:
             ('denial_epoch', 'TEXT'),
             ('denial_sequence', 'INTEGER'),
             ('h396_signature', 'TEXT'),
+            ('execution_started', 'INTEGER'),
         ):
             if name not in chat_columns:
                 self._conn.execute(f'ALTER TABLE chat_approval_tasks ADD COLUMN {name} {sql_type}')
+        # H300: several paths claim a task for execution, and a retried or recalled one can be
+        # refused later. Every claim leaves this mark; NULL (an older row) proves nothing.
+        self._conn.execute('''CREATE TRIGGER IF NOT EXISTS chat_approval_execution_started
+            AFTER UPDATE OF status ON tasks WHEN NEW.status='running' BEGIN
+            UPDATE chat_approval_tasks SET execution_started=1 WHERE task_id=NEW.id;
+            END''')
         self._conn.execute('''CREATE TABLE IF NOT EXISTS chat_guardian_denial_tallies (
             session_id TEXT NOT NULL, session_instance TEXT NOT NULL,
             principal_key TEXT NOT NULL, consecutive_denials INTEGER NOT NULL,
@@ -537,6 +748,14 @@ class TaskQueue:
         """)
         # H484: the approval mode in force when a task was held for the owner — what its
         # card reports. Display metadata only: no decision, permit or digest reads it.
+        # H484 — the room a task was asked in, so that its policy also holds when the task
+        # is run later, by another tick, boot or process. No row: it was asked in no room.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS task_rooms "
+                           "(task_id INTEGER PRIMARY KEY, room_id TEXT NOT NULL)")
+        # H672 — who asked for the tool a card would run (agent, surface, caller), written with
+        # the card: when it runs, the settings of that moment are asked again for that caller.
+        self._conn.execute("CREATE TABLE IF NOT EXISTS task_tool_authority "
+                           "(task_id INTEGER PRIMARY KEY, authority TEXT NOT NULL)")
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS task_ask_context (
                 task_id INTEGER PRIMARY KEY,
@@ -568,6 +787,16 @@ class TaskQueue:
             'PRAGMA table_info(task_owner_once)')}
         if 'denial_metadata_mac' not in owner_columns:
             self._conn.execute('ALTER TABLE task_owner_once ADD COLUMN denial_metadata_mac TEXT')
+        # Who gave an answer whose own record is signed or proven field by field and so
+        # cannot name them (H487). Display only: nothing here authorizes a run.
+        self._conn.execute("""CREATE TABLE IF NOT EXISTS task_answer_responders (
+            task_id INTEGER PRIMARY KEY, decision_id TEXT NOT NULL,
+            principal_key TEXT, surface TEXT
+        )""")
+        # H559 — the ids clients gave their answers, each good for one decision.
+        self._conn.execute("""CREATE TABLE IF NOT EXISTS task_answer_requests (
+            request_id TEXT PRIMARY KEY, task_id INTEGER NOT NULL, fingerprint TEXT NOT NULL, at TEXT NOT NULL
+        )""")
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS task_approval_group_state (
                 key TEXT PRIMARY KEY, value TEXT NOT NULL
@@ -649,6 +878,9 @@ class TaskQueue:
             "mediation_execution_id": "TEXT",
             "kernel_intake_id": "TEXT",
             "kernel_intake_evidence": "TEXT",
+            # The kernel's newest answer about the row, when it was asked again. Kept apart: chat
+            # bindings and approval receipts are bound to the answer the request came in with.
+            "kernel_answer_evidence": "TEXT",
         }
         for name, column_type in mediation_columns.items():
             if name not in columns:
@@ -662,6 +894,10 @@ class TaskQueue:
             "CREATE INDEX IF NOT EXISTS idx_tasks_kind_agent_status ON tasks(kind, agent, status)"
         )
         self._conn.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_tasks_answered ON tasks({_ANSWERED_AT}, id) "
+            f"WHERE {_ANSWERED}"
+        )
+        self._conn.execute(
             """CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_mediation_enqueue
                ON tasks(mediation_enqueue_id)
                WHERE mediation_enqueue_id IS NOT NULL"""
@@ -670,6 +906,7 @@ class TaskQueue:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_kernel_intake "
             "ON tasks(kernel_intake_id) WHERE kernel_intake_id IS NOT NULL"
         )
+        owner_events.initialize_cards(self._conn)          # H559: after every column it reads is there
         had_events_table = (
             self._conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_mediation_events'"
@@ -741,13 +978,22 @@ class TaskQueue:
             )
         """)
         delegation_columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(subagent_delegations)")}
-        for col, sql_type in (("resumed_at", "REAL"), ("resumed_by", "TEXT"), ("resumed_from", "TEXT")):
+        for col, sql_type in (("resumed_at", "REAL"), ("resumed_by", "TEXT"), ("resumed_from", "TEXT"),
+                              ("origin_json", "TEXT"), ("announced_at", "REAL"),
+                              ("waiting_json", "TEXT"),       # H491: what it waits for, and how to go on
+                              ("contract_json", "TEXT"),      # H400: what it may do, for a run after a crash
+                              ("leased_at", "REAL"), ("leased_by", "TEXT"),      # H401: a result being handed over
+                              ("files_json", "TEXT"),         # H197: the files it touched
+                              ("meter_json", "TEXT"),         # H608: its limits and what it used
+                              ("interrupted", "TEXT")):       # H608: why it was cut short, when it can go on once
             if col not in delegation_columns:
                 self._conn.execute(f"ALTER TABLE subagent_delegations ADD COLUMN {col} {sql_type}")
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_subagent_delegations_undelivered "
             "ON subagent_delegations(delivered_at, status)"
         )
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_subagent_delegations_resumed "
+                           "ON subagent_delegations(resumed_from) WHERE resumed_from IS NOT NULL")
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS capability_outcomes (
                 capability_id TEXT PRIMARY KEY,
@@ -803,12 +1049,16 @@ class TaskQueue:
         self._conn.commit()
         if self.mediation_mode in {"enforce", "hold"}:
             self.scan_unmediated_tasks()
+        seal_earlier(self._conn, "autonomy.db")
         return self
 
     def close(self) -> None:
-        if self._conn:
-            self._conn.close()
-            self._conn = None
+        # H197: a sub-agent's note may be on its way from another thread; closing the connection
+        # under a statement that runs there is a crash of the whole process, not an error.
+        with self._lock:
+            if self._conn:
+                self._conn.close()
+                self._conn = None
 
     # ── B7 mediation evidence ────────────────────────────────────
     def _classification(self, kind: str) -> bool | None:
@@ -820,6 +1070,8 @@ class TaskQueue:
             if not callable(self._mediation_classifier):
                 return None
             value = self._mediation_classifier(str(kind))
+            if value is None and self._is_live_gated_tool(str(kind)):
+                value = self._mediation_classifier(self._tool_contract(str(kind)))
             if isinstance(value, bool):
                 return value
             if value is None:
@@ -832,6 +1084,35 @@ class TaskQueue:
             return None
         except Exception:
             return None
+
+    def bind_gated_tools(self, holds: Callable[[str], bool]) -> None:
+        """Let the hub's tool server say which gated tools it holds right now. Such a tool's
+        card (``toolrpc.<name>``) is under the ``tool.rpc`` contract, or under ``mcp.mutating``
+        for a connected MCP server's tool (H321); no other kind is."""
+        self._gated_tool = holds
+
+    @staticmethod
+    def _tool_contract(kind: str) -> str:
+        from ..mcp.schema_normalize import PROVIDER_NAME_PREFIX
+
+        return "mcp.mutating" if kind.startswith(f"toolrpc.{PROVIDER_NAME_PREFIX}") else "tool.rpc"
+
+    def _is_live_gated_tool(self, kind: str) -> bool:
+        prefix, _dot, name = kind.partition(".")
+        return (prefix == "toolrpc" and bool(name) and callable(self._gated_tool)
+                and self._gated_tool(name) is True)
+
+    def _row_classification(self, row: sqlite3.Row) -> bool | None:
+        """The classification of a stored row, for a caller that verifies its receipt next.
+
+        A tool can leave while its card waits (a restart, an MCP server that is gone). The
+        receipt was issued while the tool was registered, so the card keeps the contract it
+        was admitted under, and the run says the tool is missing. Without a receipt the kind
+        stays unclassified."""
+        value = self._classification(row["kind"])
+        if value is None and row["mediation_receipt"] and str(row["kind"]).startswith("toolrpc."):
+            return self._classification(self._tool_contract(str(row["kind"])))
+        return value
 
     def _clock_ms(self) -> int:
         try:
@@ -1300,6 +1581,39 @@ class TaskQueue:
     def _scope_allowed(self, scope: str) -> bool:
         return self._mediation_scope == "*" or scope == self._mediation_scope
 
+    def _record_room_locked(self, task_id: int, agent: str) -> None:
+        from .mode import current_room
+
+        room = current_room(agent)
+        if room:
+            self._conn.execute("INSERT INTO task_rooms (task_id, room_id) VALUES (?, ?)", (task_id, room))
+
+    def _record_tool_authority_locked(self, task_id: int, kind: str, payload: Mapping) -> None:
+        authority = asked_under(kind, payload)
+        if authority is not None:
+            self._conn.execute("INSERT INTO task_tool_authority (task_id, authority) VALUES (?, ?)",
+                               (task_id, json.dumps(authority, sort_keys=True)))
+
+    def tool_authority(self, task_id: int) -> dict | None:
+        """H672 — who asked for the tool call *task_id* holds, or None when no turn's tool offer
+        was behind it. Raises when it cannot be read: that is not "nobody in particular"."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT authority FROM task_tool_authority WHERE task_id=?", (int(task_id),)).fetchone()
+        if row is None:
+            return None
+        value = json.loads(row[0])
+        if not isinstance(value, dict):
+            raise ValueError("the record of who asked is not readable")
+        return value
+
+    def task_room(self, task_id: int) -> str | None:
+        """H484 — the room *task_id* was asked in, or None. Raises when it cannot be read:
+        whoever runs the task must not take that for "in no room"."""
+        with self._lock:
+            row = self._conn.execute("SELECT room_id FROM task_rooms WHERE task_id=?", (int(task_id),)).fetchone()
+        return row[0] if row is not None else None
+
     def record_ask_context(self, task_id: int, context: dict) -> bool:
         """H484 — remember the approval mode a task was held under (``mode``, ``source``,
         ``global``, ``by_mode``). Best effort: a card without it says so; never raises."""
@@ -1308,6 +1622,8 @@ class TaskQueue:
                      "global": str(context["global"]), "by_mode": context["by_mode"] is True}
             if context.get("recalled") is True:
                 clean["recalled"] = True
+            if isinstance(context.get("door"), str) and context["door"]:
+                clean["door"] = context["door"][:32]      # H676: the unattended door it came through
             delegated = context.get("delegated")
             if isinstance(delegated, dict):
                 # H400 review (M2): a sub-agent asked. Bounded strings only.
@@ -1333,9 +1649,19 @@ class TaskQueue:
                 rows = self._conn.execute(
                     "SELECT c.context FROM task_ask_context c JOIN tasks t ON t.id = c.task_id "
                     "WHERE t.status IN ('blocked', 'proposed', 'deferred')").fetchall()
-            return sum(1 for row in rows if json.loads(row[0]).get("recalled") is True)
+            found = [json.loads(row[0]) for row in rows]
+            return sum(1 for row in found if row.get("recalled") is True and row.get("mode") == "off")
         except Exception:
             return 0
+
+    def waiting_from_door(self, door: str) -> int:
+        """H676 — how many undecided cards came through the unattended door *door*."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT c.context FROM task_ask_context c JOIN tasks t ON t.id = c.task_id "
+                "WHERE t.status IN ('blocked', 'proposed', 'deferred') AND instr(c.context, ?) > 0",
+                (json.dumps({"door": door})[1:-1],)).fetchall()
+        return sum(1 for row in rows if json.loads(row[0]).get("door") == door)
 
     def ask_context(self, task_id: int) -> dict | None:
         """The context :meth:`record_ask_context` stored for *task_id*, or None."""
@@ -1400,8 +1726,64 @@ class TaskQueue:
         except ValueError as exc:
             logger.warning('task approval deadline unreadable; task retained')
             raise TaskQueueError('task approval deadline is unreadable') from exc
-        if deadline is None or datetime.fromisoformat(deadline) > now:
+        if ((deadline is None or datetime.fromisoformat(deadline) > now)
+                and not self._receipt_lapsed_locked(row)):
             return None
+        return self._write_expiry_locked(row, now)
+
+    def _receipt_lapsed_locked(self, row: sqlite3.Row) -> bool:
+        """Whether the row's signed record is whole and only too old to run on. A record that was
+        changed is never "expired": the claim still quarantines it."""
+        if self.mediation_mode not in {"enforce", "hold"} or not row["mediation_receipt"]:
+            return False
+        try:
+            receipt, expectation, task_sha256 = self._row_receipt_and_expectation(row)
+            if self._clock_ms() < receipt.expires_at_ms:
+                return False
+            authorized = self._conn.execute(
+                """SELECT COUNT(*) FROM task_mediation_events WHERE task_id=? AND enqueue_id=?
+                     AND outcome='authorized_enqueue' AND receipt_id=? AND receipt_sha256=?""",
+                (row["id"], expectation.enqueue_id, receipt.receipt_id,
+                 canonical_digest(receipt.to_dict())),
+            ).fetchone()[0]
+            return (
+                authorized == 1
+                and self._row_classification(row) is True
+                and int(row["risk_tier"]) == receipt.effective_tier
+                and self._scope_allowed(expectation.scope)
+                and expectation.policy_revision == self._mediation_policy_revision
+                and task_sha256 == row["mediation_task_sha256"]
+                and verify_receipt(self._mediation_signer, receipt, expected=expectation,
+                                   now_ms=receipt.issued_at_ms)
+            )
+        except Exception:
+            return False
+
+    def approval_lapsed(self, task_id: int) -> bool:
+        """Whether a yes could no longer run this request, because its signed record is too old."""
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return row is not None and self._receipt_lapsed_locked(row)
+
+    def expire_lapsed_approval(self, task_id: int) -> bool:
+        """End an approved row whose signed record became too old before it ran. True when it did."""
+        if self.mediation_mode != "enforce":
+            return False
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+                lapsed = (row is not None and row["status"] == TaskStatus.APPROVED.value
+                          and row["mediation_execution_id"] is None and self._receipt_lapsed_locked(row))
+                if lapsed:
+                    self._write_expiry_locked(row, _approval_now())
+                self._conn.commit()
+                return lapsed
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def _write_expiry_locked(self, row, now: datetime) -> ApprovalExpiryEffect | None:
         at = now.isoformat(timespec='microseconds')
         cursor = self._conn.execute("UPDATE tasks SET status='expired', expired_at=?, updated_at=? "
                                     'WHERE id=? AND status=?', (at, at, row['id'], row['status']))
@@ -1410,14 +1792,18 @@ class TaskQueue:
         group_id = self._withdraw_task_group_locked(row['id'])
         self._conn.execute('INSERT INTO task_approval_expiry_effects(task_id,expired_at,group_id) VALUES(?,?,?)',
                            (row['id'], at, group_id))
-        # H486: nobody answered in time; that is a "no" on the chat denial tally.
-        self._record_chat_expiry_denial_locked(_row_to_task(row))
+        if row['status'] != TaskStatus.APPROVED.value:
+            # H486: nobody answered in time; that is a "no" on the chat denial tally.
+            self._record_chat_expiry_denial_locked(_row_to_task(row))
         return ApprovalExpiryEffect(row['id'], at, group_id)
 
-    def _raise_due_approval_locked(self, row, now, *, reopening=False):
+    def _raise_due_approval_locked(self, row, now, *, reopening=False, accepting=False):
         if row['status'] == TaskStatus.EXPIRED.value:
-            raise TaskQueueError('expired task cannot be changed')
+            raise TaskExpired('expired task cannot be changed')
         effect = self._expire_approval_locked(row, now, reopening=reopening)
+        if (effect is None and accepting and row['status'] == TaskStatus.DEFERRED.value
+                and self._receipt_lapsed_locked(row)):
+            effect = self._write_expiry_locked(row, now)      # a yes to it could never run
         if effect is not None:
             batch = self._expiry_batch_locked((effect,))
             self._conn.commit()
@@ -1447,7 +1833,8 @@ class TaskQueue:
             try:
                 instant = _approval_now(now)
                 rows = self._expiry_scan_locked('due', "SELECT *, id AS task_id FROM tasks WHERE "
-                    "status IN ('proposed','blocked') AND approval_deadline_at IS NOT NULL", (), limit)
+                    "status IN ('proposed','blocked') AND "
+                    "(approval_deadline_at IS NOT NULL OR mediation_receipt IS NOT NULL)", (), limit)
                 effects = []
                 for row in rows:
                     try:
@@ -1693,9 +2080,14 @@ class TaskQueue:
                         approval_deadline_at,
                     ),
                 )
+                self._record_room_locked(int(cur.lastrowid), agent)
+                self._record_tool_authority_locked(int(cur.lastrowid), kind, payload)
                 self._associate_chat_approval_locked(int(cur.lastrowid), now)
                 self._conn.commit()
                 return cur.lastrowid
+            except SealUnavailable as exc:
+                self._conn.rollback()
+                raise TaskQueueError(str(exc)) from exc
             except Exception:
                 self._conn.rollback()
                 raise
@@ -1732,22 +2124,41 @@ class TaskQueue:
                 self._conn.rollback()
                 return False
 
-    def validate_kernel_intake_evidence(
-        self, task: Task, signer: DetachedHMACSigner, *, now_ms: int
-    ) -> bool:
-        """Validate signed QA4 evidence against the current durable task row."""
+    def record_kernel_answer(self, task_id: int, evidence: KernelIntakeEvidence) -> bool:
+        """Keep the kernel's newest answer about this row. What it was asked about is signed into
+        the answer, so a row that differs from it is still found by the check below."""
+        if evidence.task_id != task_id:
+            return False
+        with self._lock:
+            changed = self._conn.execute("UPDATE tasks SET kernel_answer_evidence=? WHERE id=?",
+                                         (_intake_evidence_columns(evidence)[1], task_id))
+            self._conn.commit()
+            return changed.rowcount == 1
+
+    def kernel_answer_state(self, task: Task, signer: DetachedHMACSigner, *, now_ms: int) -> str:
+        """The kernel's signed answer about the current durable row, compared with that row:
+        ``fresh``; ``stale``, whole but more than a day old; ``none``, it was never sealed;
+        ``broken``, not about this row as it stands now."""
 
         with self._lock:
             try:
                 row = self._conn.execute("SELECT * FROM tasks WHERE id=?", (task.id,)).fetchone()
                 if row is None:
-                    return False
+                    return "broken"
                 persisted = _row_to_task(row)
                 if self.execution_fingerprint(persisted) != self.execution_fingerprint(task):
-                    return False
-                return verify_intake_evidence(
+                    return "broken"
+                newest = row["kernel_answer_evidence"]
+                if newest is None:
+                    newest = row["kernel_intake_evidence"]
+                    if newest is None and row["kernel_intake_id"] is None:
+                        return "none"
+                sealed = KernelIntakeEvidence.from_dict(json.loads(newest))
+                if row["kernel_answer_evidence"] is None and sealed.intake_id != row["kernel_intake_id"]:
+                    return "broken"
+                whole = verify_intake_evidence(
                     signer,
-                    persisted.kernel_intake_evidence,
+                    sealed,
                     agent=persisted.agent,
                     kind=persisted.kind,
                     title=persisted.title,
@@ -1755,11 +2166,21 @@ class TaskQueue:
                     payload=persisted.payload,
                     tier=None,
                     task_tier=persisted.risk_tier,
-                    now_ms=now_ms,
+                    now_ms=sealed.issued_at_ms,       # its age is judged below
                     task_id=persisted.id,
                 )
+                if not whole or sealed.issued_at_ms > now_ms:
+                    return "broken"
+                return "fresh" if now_ms - sealed.issued_at_ms <= MAX_INTAKE_EVIDENCE_AGE_MS else "stale"
             except Exception:
-                return False
+                return "broken"
+
+    def validate_kernel_intake_evidence(
+        self, task: Task, signer: DetachedHMACSigner, *, now_ms: int
+    ) -> bool:
+        """Validate signed QA4 evidence against the current durable task row."""
+
+        return self.kernel_answer_state(task, signer, now_ms=now_ms) == "fresh"
 
     def enqueue_mediated(
         self,
@@ -1841,6 +2262,11 @@ class TaskQueue:
             )
             payload_json = json.dumps(body, ensure_ascii=False)
             intake_id, intake_json = _intake_evidence_columns(kernel_intake_evidence)
+            if autonomy_level == "ask":
+                # The record is valid for a day, and a yes after that could not run.
+                until = (_approval_now() + timedelta(milliseconds=sealed.expires_at_ms - self._clock_ms())
+                         ).isoformat(timespec="microseconds")
+                approval_deadline_at = min(approval_deadline_at or until, until)
         except TaskQueueError:
             raise
         except Exception as exc:
@@ -1912,6 +2338,8 @@ class TaskQueue:
                     ),
                 )
                 task_id = int(cur.lastrowid)
+                self._record_room_locked(task_id, agent)
+                self._record_tool_authority_locked(task_id, kind, body)
                 if kind == _restart.KIND:
                     self._restart_source_insert_locked(task_id, source_ticket)
                 self._associate_chat_approval_locked(task_id, now)
@@ -1927,6 +2355,9 @@ class TaskQueue:
             except TaskQueueError:
                 self._conn.rollback()
                 raise
+            except SealUnavailable as exc:
+                self._conn.rollback()
+                raise TaskQueueError(str(exc)) from exc
             except Exception as exc:
                 self._conn.rollback()
                 raise TaskQueueError("could not persist mediation evidence") from exc
@@ -2023,7 +2454,7 @@ class TaskQueue:
                 if row['decided_by'] == 'owner_once' or row['decision'] == 'owner-once':
                     self._conn.rollback()
                     return None
-                if self._classification(row["kind"]) is not True:
+                if self._row_classification(row) is not True:
                     self._quarantine_locked(row, verified_state=verified_state)
                     self._conn.commit()
                     return None
@@ -2054,7 +2485,10 @@ class TaskQueue:
                 except Exception:
                     valid = False
                 if not valid:
-                    self._quarantine_locked(row, verified_state=verified_state)
+                    if row["mediation_execution_id"] is None and self._receipt_lapsed_locked(row):
+                        self._write_expiry_locked(row, _approval_now())
+                    else:
+                        self._quarantine_locked(row, verified_state=verified_state)
                     self._conn.commit()
                     return None
                 changed = self._conn.execute(
@@ -2110,7 +2544,7 @@ class TaskQueue:
                 if (
                     row is None
                     or row["status"] != TaskStatus.RUNNING.value
-                    or self._classification(row["kind"]) is not True
+                    or self._row_classification(row) is not True
                     or not self._row_requires_mediation_locked(row)
                 ):
                     return False
@@ -2174,7 +2608,8 @@ class TaskQueue:
                 raise MediationStateUnavailable("mediation state unavailable") from exc
 
     def scan_unmediated_tasks(self) -> list[int]:
-        """Quarantine executable classified rows without a valid B7 binding."""
+        """Quarantine executable classified rows without a valid B7 binding. One whose record is
+        whole and only too old ends as expired."""
 
         if self.mediation_mode not in {"enforce", "hold"}:
             return []
@@ -2186,7 +2621,7 @@ class TaskQueue:
                    ORDER BY id"""
             ).fetchall()
             for row in rows:
-                classification = self._classification(row["kind"])
+                classification = self._row_classification(row)
                 if classification is False and not self._row_requires_mediation_locked(row):
                     continue
                 valid = False
@@ -2220,8 +2655,15 @@ class TaskQueue:
                         valid = False
                 if valid:
                     continue
+                lapsed = self._receipt_lapsed_locked(row)
+                if lapsed and row["status"] == TaskStatus.RUNNING.value:
+                    continue        # it was claimed in time; the reaper ends it, and no dispatch accepts it
                 try:
                     self._conn.execute("BEGIN IMMEDIATE")
+                    if lapsed:
+                        self._write_expiry_locked(row, _approval_now())
+                        self._conn.commit()
+                        continue
                     self._quarantine_locked(row)
                     self._conn.commit()
                     quarantined.append(int(row["id"]))
@@ -2246,8 +2688,46 @@ class TaskQueue:
                     first_at = candidate
             except (TypeError, ValueError):
                 first_at = None  # A damaged or legacy last-decision record proves no first cutoff.
+        # An owner-once record is bound byte for byte by its own reader; who answered is
+        # kept beside it (``_note_responder_locked``).
         return {"id": uuid.uuid4().hex, "action": action, "reason": reason, "by": by,
-                "at": at, "first_at": first_at}
+                "at": at, "first_at": first_at,
+                **({} if by == "owner_once" else responder_fields())}
+
+    def _note_responder_locked(self, task_id: int, decision_id: str, principal_key: str | None,
+                               surface: str | None) -> None:
+        self._conn.execute("INSERT OR REPLACE INTO task_answer_responders VALUES (?,?,?,?)",
+                           (task_id, decision_id, principal_key, surface))
+
+    def answer_responder(self, task_id: int, decision_id: object) -> dict:
+        """``principal_key`` and ``surface`` of the answer *decision_id*, when they are kept
+        beside its record; {} when they are not."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT principal_key,surface FROM task_answer_responders WHERE task_id=? AND decision_id=?",
+                (task_id, decision_id if isinstance(decision_id, str) else "")).fetchone()
+        return dict(row) if row is not None else {}
+
+    def _keep_answer_request_locked(self, task_id: int, at: str) -> None:
+        """H559 — in the transaction of the decision: either both are written or neither is."""
+        request = answer_request_for(task_id)
+        if request is None:
+            return
+        if self._conn.execute("INSERT OR IGNORE INTO task_answer_requests VALUES (?,?,?,?)",
+                              (request.request_id, task_id, request.fingerprint, at)).rowcount != 1:
+            raise TaskQueueError(f"this request already answered a card (task {task_id})")
+
+    def answer_request(self, request_id: str) -> dict | None:
+        """``task_id``, ``fingerprint`` and ``at`` of the decision *request_id* made, or None."""
+        with self._lock:
+            row = self._conn.execute("SELECT task_id,fingerprint,at FROM task_answer_requests WHERE request_id=?",
+                                     (request_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def read_card_events(self, work: Callable[[sqlite3.Connection], object]) -> object:
+        """Run *work*, which only reads, on the log of the cards (``owner_events``)."""
+        with self._lock:
+            return work(self._conn)
 
     def transition(
         self, task_id: int, new_status: TaskStatus, *, decided_by: str = None,
@@ -2264,6 +2744,13 @@ class TaskQueue:
         )
         return task
 
+    def withdraw(self, task_id: int, *, by: str, reason: str) -> tuple[Task, str | None]:
+        """Close a request that has not begun, approved ones included, in one step against the
+        worker that may be claiming it. Any other state raises."""
+        return self.transition_with_group(
+            task_id, TaskStatus.REJECTED, decided_by=by, decision=f"withdrawn: {reason}",
+            result={"status": "refused", "reason": reason}, withdraw=True)
+
     def transition_with_group(
         self,
         task_id: int,
@@ -2275,6 +2762,8 @@ class TaskQueue:
         human_reason: str | None | object = _HUMAN_REASON_UNSET,
         expected_status: TaskStatus | None = None,
         expected_execution_sha256: str | None = None,
+        kernel_answer: KernelIntakeEvidence | None = None,
+        withdraw: bool = False,
     ) -> tuple[Task, str | None]:
         """Settle and capture private promotion identity, including a singleton, atomically."""
         # Execution passes result only; a successful human decision explicitly
@@ -2294,7 +2783,8 @@ class TaskQueue:
                 cur_status = TaskStatus(task.status)
                 instant = _approval_now()
                 self._raise_due_approval_locked(row, instant,
-                    reopening=cur_status == TaskStatus.DEFERRED and new_status == TaskStatus.BLOCKED)
+                    reopening=cur_status == TaskStatus.DEFERRED and new_status == TaskStatus.BLOCKED,
+                    accepting=new_status == TaskStatus.APPROVED)
                 if expected_status is not None and cur_status != TaskStatus(expected_status):
                     raise TaskQueueError(f'unexpected task status {cur_status.value} (task {task_id})')
                 if expected_execution_sha256 is not None and (
@@ -2302,7 +2792,8 @@ class TaskQueue:
                     or self.execution_fingerprint(task) != expected_execution_sha256
                 ):
                     raise TaskQueueError(f'task execution changed (task {task_id})')
-                if new_status not in _TRANSITIONS.get(cur_status, set()):
+                taken_back = withdraw and cur_status == TaskStatus.APPROVED and new_status == TaskStatus.REJECTED
+                if new_status not in _TRANSITIONS.get(cur_status, set()) and not taken_back:
                     raise TaskQueueError(
                         f"illegal transition {cur_status.value} → {new_status.value} (task {task_id})"
                     )
@@ -2351,6 +2842,10 @@ class TaskQueue:
                                                            previous=row['human_decision'])
                     sets.append("human_decision=?")
                     params.append(json.dumps(metadata, ensure_ascii=False))
+                    self._keep_answer_request_locked(task_id, now)
+                if kernel_answer is not None:
+                    sets.append("kernel_answer_evidence=?")
+                    params.append(_intake_evidence_columns(kernel_answer)[1])
                 params.append(task_id)
                 # Column names are a fixed list; all values stay parameterized.
                 self._conn.execute(
@@ -2683,6 +3178,7 @@ class TaskQueue:
         decided_by: str | None = None,
         human_reason: str | None | object = _HUMAN_REASON_UNSET,
         approve: bool = False,
+        kernel_answer: KernelIntakeEvidence | None = None,
     ) -> tuple[Task, str | None]:
         """Edit atomically and capture the withdrawn private group for promotion."""
         record_human = human_reason is not _HUMAN_REASON_UNSET
@@ -2715,6 +3211,9 @@ class TaskQueue:
                 if approve:
                     sets.extend(["status=?", "decided_by=?", "decision=?"])
                     values.extend([TaskStatus.APPROVED.value, decided_by, "edit"])
+                if kernel_answer is not None:
+                    sets.append("kernel_answer_evidence=?")
+                    values.append(_intake_evidence_columns(kernel_answer)[1])
                 values.append(task_id)
                 self._conn.execute(
                     f"UPDATE tasks SET {', '.join(sets)} WHERE id=?", values,  # nosec B608
@@ -2812,6 +3311,24 @@ class TaskQueue:
                                'birth': task.created_at, 'kind': task.kind,
                                'origin_id': origin_id, 'intent_sha256': intent})
 
+    @contextmanager
+    def _read_snapshot_locked(self):
+        """A claim by another process between two reads must not leave a stale "never started"."""
+        self._conn.execute('BEGIN')
+        try:
+            yield
+        finally:
+            self._conn.rollback()
+
+    @classmethod
+    def _tool_origin_message(cls, task: Task, origin_id: str, tool: str, intent: str) -> bytes:
+        """File origins keep their own purpose: only those may carry a recorded file effect."""
+        if task.kind in _FILE_TOOL_KINDS:
+            return cls._file_origin_message(task, origin_id, intent)
+        return canonical_json({'purpose': 'h300-tool-origin', 'task_id': task.id,
+                               'birth': task.created_at, 'kind': task.kind, 'tool': tool,
+                               'origin_id': origin_id, 'intent_sha256': intent})
+
     @staticmethod
     def _file_outcome_message(row: Mapping) -> bytes:
         return canonical_json({'purpose': 'h396-file-effect',
@@ -2819,7 +3336,7 @@ class TaskQueue:
                                           'target_sha256', 'operation', 'outcome', 'recorded_at')}})
 
     def _file_execution_origin_locked(self, task: Task) -> str | None:
-        if not isinstance(task, Task) or task.kind not in {'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'}:
+        if not isinstance(task, Task) or task.kind not in _FILE_TOOL_KINDS:
             return None
         try:
             row = self._conn.execute('SELECT * FROM tasks WHERE id=?', (task.id,)).fetchone()
@@ -2849,6 +3366,43 @@ class TaskQueue:
         """Resolve only an exact, signed, already running file-task association."""
         with self._lock:
             return self._file_execution_origin_locked(task)
+
+    def asking_chat(self, task: Task) -> str | None:
+        """H485: the id of the chat *task* was asked in, as recorded when it was queued;
+        ``None`` for a request no chat turn made. Used only to be stricter."""
+        with self._lock:
+            row = self._conn.execute('''SELECT o.session_id FROM chat_approval_tasks t
+                JOIN chat_approval_origins o ON o.origin_id=t.origin_id
+                WHERE t.task_id=? AND t.task_birth=?''', (task.id, task.created_at)).fetchone()
+        return row['session_id'] if row is not None else None
+
+    def execution_conversation(self, task: Task) -> tuple[str, str] | None:
+        """``(session_id, session_instance)`` of the chat turn that queued a running task.
+
+        Read from what was recorded when the card was queued, never from the payload. The
+        signature ties the card to its turn; it does not cover the turn's conversation id.
+        It says whose conversation a call counts for; it is not an approval.
+        """
+        if not isinstance(task, Task):
+            return None
+        try:
+            with self._lock:
+                row = self._conn.execute('''SELECT t.*,a.origin_id,a.tool,a.intent_sha256,a.h396_signature,
+                    o.session_id,o.session_instance FROM tasks t
+                    JOIN chat_approval_tasks a ON a.task_id=t.id AND a.task_birth=t.created_at AND a.ready=1
+                    JOIN chat_approval_origins o ON o.origin_id=a.origin_id
+                    WHERE t.id=? AND t.status='running' ''', (task.id,)).fetchone()
+            if row is None or row['created_at'] != task.created_at or row['kind'] != task.kind:
+                return None
+            # An edited card still belongs to the turn that asked, so the stored intent is
+            # checked against its signature and not against today's arguments.
+            if not self._mediation_signer.verify(
+                    self._tool_origin_message(task, row['origin_id'], row['tool'], row['intent_sha256']),
+                    row['h396_signature']):
+                return None
+            return row['session_id'], row['session_instance']
+        except (sqlite3.Error, TypeError, ValueError, KeyError):
+            return None
 
     def record_file_mutation_outcome(self, task: Task, origin_id: str, attempt_id: str,
                                      target_sha256: str, operation: str, outcome: str) -> bool:
@@ -2897,37 +3451,49 @@ class TaskQueue:
 
     def web_tool_outcomes(self, session_id: str, instance: str,
                           requests: set[tuple[str, int, str]]) -> dict[tuple[str, int, str], str]:
-        """Read exact web-owner file effects for bounded HTTP history references."""
+        """Read exact web-owner task records for bounded HTTP history references.
+
+        ``applied`` and ``refused`` need one signed file effect. ``not_run`` needs the
+        durable mark that the task was never claimed for execution; ``started`` says only
+        that it was, because a handler's normal return proves no effect. A missing key is
+        an unknown outcome. The name ``tool`` stands for a private tool the history must not name.
+        """
         if (type(session_id) is not str or not session_id or len(session_id) > 256
                 or type(instance) is not str or not instance or len(instance) > 128
                 or type(requests) is not set or len(requests) > MAX_PER_CONSUMER):
             return {}
         results = {}
-        with self._lock:
+        with self._lock, self._read_snapshot_locked():
             for key in requests:
                 try:
                     if (type(key) is not tuple or len(key) != 3
                             or type(key[0]) is not str or re.fullmatch(r'[0-9a-f]{32}', key[0]) is None
                             or type(key[1]) is not int or key[1] <= 0
-                            or key[2] not in {'file_write', 'file_patch', 'file_delete'}):
+                            or type(key[2]) is not str or not 0 < len(key[2]) <= 128):
                         continue
-                    origin_id, task_id, tool = key
+                    origin_id, task_id, label = key
                     association = self._conn.execute('''SELECT t.*,o.session_id,o.session_instance,o.principal_key
                         FROM chat_approval_tasks t JOIN chat_approval_origins o ON o.origin_id=t.origin_id
-                        WHERE t.task_id=? AND t.origin_id=? AND t.tool=? AND t.ready=1
+                        WHERE t.task_id=? AND t.origin_id=? AND t.ready=1
                         AND o.session_id=? AND o.session_instance=? AND o.principal_key=?''',
-                        (task_id, origin_id, tool, session_id, instance, '["web-owner"]')).fetchone()
+                        (task_id, origin_id, session_id, instance, '["web-owner"]')).fetchone()
                     raw = self._conn.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
                     if association is None or raw is None:
                         continue
                     task = _row_to_task(raw)
-                    if (task.created_at != association['task_birth']
-                            or task.kind != f'toolrpc.{tool}'
-                            or task.payload.get('tool') != tool
-                            or task.payload.get('target', tool) != tool
+                    tool = association['tool']
+                    is_file = task.kind in _FILE_TOOL_KINDS
+                    # A paid image or video keeps the kind of its worker lane; the signature binds
+                    # that kind to the tool name the hub gave it at intake.
+                    named = task.kind.startswith('toolrpc.')
+                    if ((label != tool and (label != 'tool' or is_file))
+                            or task.created_at != association['task_birth']
+                            or (named and (task.kind != f'toolrpc.{tool}'
+                                           or task.payload.get('tool') != tool
+                                           or task.payload.get('target', tool) != tool))
                             or association['intent_sha256'] != self._chat_intent_locked(task)
                             or not self._mediation_signer.verify(
-                                self._file_origin_message(task, origin_id, association['intent_sha256']),
+                                self._tool_origin_message(task, origin_id, tool, association['intent_sha256']),
                                 association['h396_signature'])):
                         continue
                     events = self._conn.execute('''SELECT * FROM file_mutation_outcomes
@@ -2945,10 +3511,18 @@ class TaskQueue:
                                 and self._mediation_signer.verify(
                                     self._file_outcome_message(event), event['signature'])):
                             results[key] = 'applied' if event['outcome'] == 'verified' else 'refused'
-                    elif (not events and task.status == TaskStatus.BLOCKED.value
-                            and task.decided_by == 'policy' and task.decision == 'needs-approval'
-                            and task.human_decision is None and approval_is_pending(task)):
-                        results[key] = 'pending'
+                    elif not events and association['execution_started'] == 1:
+                        if not is_file:
+                            results[key] = 'started'
+                    elif not events and task.status in {TaskStatus.REJECTED.value, TaskStatus.EXPIRED.value}:
+                        if association['execution_started'] == 0:
+                            results[key] = 'not_run'
+                    elif not events:
+                        # A postponed card is still the owner's to answer.
+                        waiting = (replace(task, status=TaskStatus.BLOCKED.value)
+                                   if task.status == TaskStatus.DEFERRED.value else task)
+                        if waiting.status == TaskStatus.BLOCKED.value and approval_is_pending(waiting):
+                            results[key] = 'pending'
                 except (sqlite3.Error, TypeError, ValueError, KeyError, AttributeError):
                     continue
         return results
@@ -2962,10 +3536,13 @@ class TaskQueue:
         except (TypeError, ValueError):
             logger.warning('chat approval intent unavailable; task retained')
             return
-        signature = (self._mediation_signer.sign(
-            self._file_origin_message(task, producer.turn.turn_id, digest))
-            if task.kind in {'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'} else None)
-        self._conn.execute('''UPDATE chat_approval_tasks SET ready=1,intent_sha256=?,h396_signature=?
+        try:
+            signature = self._mediation_signer.sign(
+                self._tool_origin_message(task, producer.turn.turn_id, producer.tool, digest))
+        except (TypeError, ValueError):
+            signature = None  # An unsigned origin reads as unknown on reopen; the task is unaffected.
+        self._conn.execute('''UPDATE chat_approval_tasks
+            SET ready=1,intent_sha256=?,h396_signature=?,execution_started=0
             WHERE task_id=? AND origin_id=? AND task_birth=? AND ready=0''',
             (digest, signature, task.id, producer.turn.turn_id, task.created_at))
 
@@ -3023,7 +3600,17 @@ class TaskQueue:
         consumer = self._chat_denial_consumer_locked(task, any_tool=any_tool)
         if consumer is None:
             return
-        key = (consumer['session_id'], consumer['session_instance'], consumer['principal_key'])
+        count, epoch, sequence = self._count_chat_denial_locked(
+            (consumer['session_id'], consumer['session_instance'], consumer['principal_key']))
+        changed = self._conn.execute('''UPDATE chat_approval_tasks
+            SET denial_snapshot_sha256=?,denial_count=?,denial_epoch=?,denial_sequence=?
+            WHERE task_id=? AND origin_id=? AND ready=1 AND task_birth=?''',
+            (snapshot_sha256, count, epoch, sequence, task.id, consumer['origin_id'], task.created_at))
+        if changed.rowcount != 1:
+            raise TaskQueueError('guardian denial association changed')
+
+    def _count_chat_denial_locked(self, key: tuple[str, str, str]) -> tuple[int, str, int]:
+        """One more consecutive "no" for this conversation and owner: ``(count, epoch, sequence)``."""
         prior = self._conn.execute('''SELECT consecutive_denials,epoch
             FROM chat_guardian_denial_tallies
             WHERE session_id=? AND session_instance=? AND principal_key=?''', key).fetchone()
@@ -3045,18 +3632,57 @@ class TaskQueue:
                           epoch=excluded.epoch,updated_at=excluded.updated_at,
                           last_sequence=excluded.last_sequence''',
             (*key, count, epoch, now, sequence))
-        changed = self._conn.execute('''UPDATE chat_approval_tasks
-            SET denial_snapshot_sha256=?,denial_count=?,denial_epoch=?,denial_sequence=?
-            WHERE task_id=? AND origin_id=? AND ready=1 AND task_birth=?''',
-            (snapshot_sha256, count, epoch, sequence, task.id, consumer['origin_id'], task.created_at))
-        if changed.rowcount != 1:
-            raise TaskQueueError('guardian denial association changed')
         # Keep only the 256 most recently denied consumer keys. Eviction never
         # removes a task or its historical event; an evicted event cannot warn.
         self._conn.execute('''DELETE FROM chat_guardian_denial_tallies WHERE rowid IN
             (SELECT rowid FROM chat_guardian_denial_tallies
              ORDER BY last_sequence DESC,rowid DESC LIMIT -1 OFFSET ?)''',
             (_GUARDIAN_CONSUMER_LIMIT,))
+        return count, epoch, sequence
+
+    def record_chat_card_denial(self, session_id: str, session_instance: str, principal_key: str) -> None:
+        """H486: a tool card this conversation's model asked for was refused, or nobody
+        answered it in time. It is one "no" on the same tally. Its store settles a card
+        once, so it calls this once per card."""
+        key = (session_id, session_instance, principal_key)
+        if not all(isinstance(part, str) and part for part in key):
+            return
+        with self._lock:
+            try:
+                self._conn.execute('BEGIN IMMEDIATE')
+                self._count_chat_denial_locked(key)
+                self._conn.commit()
+            except Exception:
+                if self._conn is not None:
+                    self._conn.rollback()
+                logger.warning('a refused tool card was not counted', exc_info=True)
+
+    def chat_denial_stop(self, context) -> dict | None:
+        """H486: the denial that keeps this turn from queueing another gated request, or None.
+
+        At the threshold the model is told to stop and ask. This is what holds when it does
+        not: for the first turn after the latest "no", nothing gated is queued. The owner's
+        next message lifts it. If that request is refused too, it is a newer "no" and the
+        turn after it is held again, so each further card takes the owner's own go-ahead.
+        """
+        threshold = _guardian_denial_threshold()
+        if not threshold or not self._chat_context(context):
+            return None
+        key = (context.session_id, context.session_instance, context.principal_key)
+        with self._lock:
+            row = self._conn.execute('''SELECT consecutive_denials,last_sequence
+                FROM chat_guardian_denial_tallies
+                WHERE session_id=? AND session_instance=? AND principal_key=?''', key).fetchone()
+            if row is None or not threshold <= row['consecutive_denials'] <= _GUARDIAN_DENIAL_LIMIT:
+                return None
+            held = self._denial_holds.get(key)
+            if held is None or held[0] != row['last_sequence']:
+                while len(self._denial_holds) >= _GUARDIAN_CONSUMER_LIMIT:
+                    self._denial_holds.pop(next(iter(self._denial_holds)))
+                held = self._denial_holds[key] = (row['last_sequence'], context.turn_id)
+        if held[1] != context.turn_id:
+            return None
+        return {'decision': 'deny', 'consecutive_denials': row['consecutive_denials'], 'breaker': True}
 
     def _reset_chat_guardian_denials_locked(self, task: Task) -> None:
         """Reset only this task's original consumer within the approval transaction."""
@@ -3172,6 +3798,8 @@ class TaskQueue:
         return {'decision': 'deny', 'consecutive_denials': count, 'breaker': breaker}
 
     def _chat_observation_locked(self, association: sqlite3.Row) -> dict:
+        from ..image_cancel import stopped
+
         digest = association['intent_sha256']
         if (not isinstance(digest, str) or len(digest) != 64
                 or any(ch not in '0123456789abcdef' for ch in digest)
@@ -3187,13 +3815,31 @@ class TaskQueue:
         states = {'proposed': 'waiting', 'blocked': 'waiting', 'deferred': 'waiting',
                   'approved': 'approved_not_executed', 'running': 'running', 'done': 'completed',
                   'failed': 'execution_failed', 'rejected': 'rejected', 'quarantined': 'quarantined',
-                  'expired': 'expired_unanswered'}
+                  'expired': 'expired_unanswered' if task is None or not approved_before_expiry(task)
+                  else 'expired_after_approval'}
         item = {'task_id': association['task_id'], 'originating_turn_id': association['origin_id'],
                 'tool': association['tool'], 'intent': 'original' if task is not None
                 and self._chat_intent_locked(task) == digest else 'changed',
                 'state': task.status if task is not None else 'lost',
                 'outcome': states[task.status] if task is not None else 'lost'}
         if task is not None:
+            if (item['outcome'] == 'completed' and isinstance(task.result, dict)
+                    and task.result.get('status') == 'failed'):
+                # H554: the worker settled the row, and the tool or a gate in front of it
+                # refused the call. The next turn must not read that as done, nor an external
+                # write whose reply was lost as something that did not happen.
+                lost = str(task.result.get('error')).startswith('MCPBridgeError: mcp_write_outcome_unknown')
+                item['outcome'] = 'outcome_unknown' if lost else 'execution_failed'
+            if stopped(task.result) is not None:
+                item['outcome'] = 'cancelled_by_owner'       # H598: not a "no" to the request, and not a failure
+            ran = task.result.get('result') if isinstance(task.result, dict) else None
+            if item['outcome'] == 'completed' and isinstance(ran, dict) and 'lsp_diagnostics' in ran:
+                # H564: the edit ran after its turn had ended; without this the model would never
+                # read which mistakes it brought in.
+                from ..codeintel.lsp.diff import problems
+
+                if found := problems(ran['lsp_diagnostics']):
+                    item['new_problems'] = found
             deadline = normalize_approval_deadline(task.approval_deadline_at)
             expired_at = normalize_approval_deadline(task.expired_at)
             if deadline is not None:
@@ -3691,6 +4337,7 @@ class TaskQueue:
                 decider_principal = (actor.principal_key if actor.authority is not None
                                      else None)
                 normalized = normalize_reason(reason)
+                answering = responder_fields()
                 now = _now()
                 decision_id = uuid.uuid4().hex
                 if choice != 'deny':
@@ -3747,6 +4394,10 @@ class TaskQueue:
                         self._record_chat_owner_denial_locked(_row_to_task(row))
                     else:
                         self._reset_chat_guardian_denials_locked(_row_to_task(row))
+                    self._note_responder_locked(
+                        row['id'], human['id'],
+                        actor.principal_key or answering.get('principal_key'),
+                        'telegram' if actor.decided_by == 'telegram' else answering.get('surface', 'web'))
                     self._withdraw_task_group_locked(row['id'])
                 tasks = tuple(_row_to_task(self._conn.execute(
                     'SELECT * FROM tasks WHERE id=?', (row['id'],)
@@ -4274,6 +4925,12 @@ class TaskQueue:
         return (prior["snapshot_sha256"] != next_snapshot
                 and TaskQueue._unsigned_smart_hold_verdict(prior) in {"deny", "escalate"})
 
+    def guardian_denied(self, task: Task) -> bool:
+        """Whether the opt-in guardian denied this waiting request: only its own once prompt
+        can still approve it."""
+        with self._lock:
+            return self._current_smart_denial_locked(task)
+
     def _current_smart_denial_locked(self, task: Task) -> bool:
         if (task.status != TaskStatus.BLOCKED.value or not approval_is_pending(task)
                 or task.decided_by != 'policy' or task.decision != 'needs-approval'
@@ -4293,7 +4950,7 @@ class TaskQueue:
         *,
         check: Callable[[], bool],
     ) -> tuple[dict | None, str | None]:
-        """CAS one guardian verdict onto an exact pending terminal task.
+        """CAS one guardian verdict onto an exact pending terminal command or file edit.
 
         The caller's check must read only trusted live configuration, never this
         queue. Model output cannot choose the task transition, actor or receipt.
@@ -4339,7 +4996,7 @@ class TaskQueue:
                 prior = self._conn.execute(
                     "SELECT * FROM task_smart_approvals WHERE task_id=?", (task_id,),
                 ).fetchone()
-                args = _smart_terminal_args(task) if task else None
+                args = _smart_request_args(task) if task else None
                 if (
                     task is None or task.status != TaskStatus.BLOCKED.value
                     or not approval_is_pending(task)
@@ -4429,7 +5086,7 @@ class TaskQueue:
             allowed = {"approved", "running", "done"} if allow_done else {"approved", "running"}
             if (task is None or task.status not in allowed
                     or task.decided_by != "smart_approval" or task.decision != "smart-approve"
-                    or task.human_decision is not None or _smart_terminal_args(task) is None
+                    or task.human_decision is not None or _smart_request_args(task) is None
                     or not self._smart_terminal_mediation_valid_locked(row, allow_done=allow_done)):
                 return None
             stored = self._conn.execute(
@@ -4454,7 +5111,7 @@ class TaskQueue:
                 or receipt["preapproval_sha256"] != stored["snapshot_sha256"]
                 or _SHA256_HEX.fullmatch(receipt["preapproval_sha256"]) is None
                 or receipt["approved_execution_sha256"] != expected_sha
-                or receipt["command_target_sha256"] != canonical_digest(_smart_terminal_args(task))
+                or receipt["command_target_sha256"] != canonical_digest(_smart_request_args(task))
                 or type(receipt["policy_revision"]) is not str
                 or _SHA256_HEX.fullmatch(receipt["policy_revision"]) is None
                 or type(receipt["judge_revision"]) is not str
@@ -5120,6 +5777,7 @@ class TaskQueue:
                     owner_decision_id=?,approval_receipt=?,signature=?
                     WHERE task_id=? AND state='offered' ''',
                     (decision_id, encoded.decode(), signature, task.id))
+                self._note_responder_locked(task.id, decision_id, bound['principal_key'], 'telegram')
                 group_id = self._withdraw_task_group_locked(task.id)
                 self._record_promotion_effect_locked(group_id, task.id)
                 self._conn.commit()
@@ -5183,6 +5841,7 @@ class TaskQueue:
                 if changed.rowcount != 1:
                     self._conn.rollback()
                     return False
+                self._note_responder_locked(task.id, human['id'], bound['principal_key'], 'telegram')
                 self._withdraw_task_group_locked(task.id)
                 self._conn.commit()
                 return True
@@ -5502,8 +6161,12 @@ class TaskQueue:
     def list(
         self, status: Optional[str] = None, origin: Optional[str] = None, limit: int = 100,
         *, kind: Optional[str] = None, include_learning_proposals: bool = False,
+        updated_since: Optional[str] = None,
     ) -> list[Task]:
         clauses, params = [], []
+        if updated_since is not None:   # ISO text in UTC, the form _now() stores
+            clauses.append("updated_at>=?")
+            params.append(updated_since)
         if status == "blocked" and include_learning_proposals:
             marks = ",".join("?" for _ in LEARNING_PROPOSAL_KINDS)
             clauses.append(f"(status='blocked' OR (status='proposed' AND kind IN ({marks})))")
@@ -5521,13 +6184,14 @@ class TaskQueue:
         params.append(limit)
         with self._lock:
             rows = self._conn.execute(
-                # `where` contains only fixed status/origin/kind clauses above.
+                # `where` contains only the fixed clauses above.
                 f"SELECT * FROM tasks {where} ORDER BY id DESC LIMIT ?",  # nosec B608
                 params,
             ).fetchall()
         return [_row_to_task(r) for r in rows]
 
-    def reap_stuck_running(self, ttl_seconds: float, *, now: Optional[float] = None) -> list[Task]:
+    def reap_stuck_running(self, ttl_seconds: float, *, now: Optional[float] = None,
+                           leave: Optional[Callable[[Task], bool]] = None) -> list[Task]:
         """Fail tasks stranded in RUNNING past ``ttl_seconds`` (crash mid-task).
 
         A worker crash between the RUNNING transition and the terminal one
@@ -5535,7 +6199,8 @@ class TaskQueue:
         picks it back up. ``updated_at`` is stamped by the RUNNING transition
         (and again by ``increment_attempts`` moments later), so it is the
         run-start marker. In-process hangs are already bounded by the executor's
-        wall-time budget — this reaper exists for dead processes.
+        wall-time budget — this reaper exists for dead processes. A task that *leave*
+        accepts is another recovery's to judge (H089) and stays as it is.
         """
         ts = float(now) if now is not None else time.time()
         cutoff = datetime.fromtimestamp(
@@ -5548,6 +6213,8 @@ class TaskQueue:
             ).fetchall()
         reaped: list[Task] = []
         for task in (_row_to_task(r) for r in rows):
+            if leave is not None and leave(task):
+                continue
             reaped.append(
                 self.transition(
                     task.id,
@@ -5562,23 +6229,211 @@ class TaskQueue:
         return reaped
 
     # ── G18 (H401): durable sub-agent delegation rows ─────────────────────────────
-    def delegation_start(self, row: Mapping[str, object]) -> None:
-        """Record a spawn as it starts (status ``running``)."""
+    def delegation_start(self, row: Mapping[str, object]) -> bool:
+        """Record a spawn as it starts (status ``running``).
+
+        H491 — a row with ``continues`` (the claim its caller holds on the ``waiting`` row
+        ``resumed_from``) is written only together with closing that row as ``resumed``, in
+        one transaction. False: somebody else continued it, or it was stopped, and nothing
+        was written — the caller must not run. H401 — a ``lost`` row (H608: or one that was
+        interrupted, ``failed``) stays what it is, bound to
+        its continuation; if nobody had received it, it never needs to be: the continuation's
+        result is the one its parent gets."""
         now = float(row.get("created_at") or time.time())
         with self._lock:
+            if row.get("continues"):
+                new, old, claim = str(row["delegation_id"])[:80], str(row["resumed_from"]), str(row["continues"])
+                taken = self._conn.execute(
+                    "UPDATE subagent_delegations SET status='resumed', finished_at=?, resumed_by=?, waiting_json=NULL "
+                    "WHERE delegation_id=? AND status='waiting' AND resumed_by=?", (now, new, old, claim)).rowcount
+                taken += self._conn.execute(
+                    "UPDATE subagent_delegations SET resumed_by=?, contract_json=NULL, leased_at=NULL, leased_by=NULL, "
+                    "delivered_to=CASE WHEN delivered_at IS NULL THEN ? ELSE delivered_to END, "
+                    "delivered_at=COALESCE(delivered_at, ?) WHERE delegation_id=? AND status IN ('lost','failed') AND resumed_by=?",
+                    (new, f"continued:{new}", now, old, claim)).rowcount
+                if taken != 1:
+                    self._conn.rollback()
+                    return False
             self._conn.execute(
                 "INSERT INTO subagent_delegations (delegation_id, spawn_id, boot_id, kind, parent, agent, "
                 "parent_session, child_session, goal, background, status, created_at, heartbeat_at, "
-                "activity_at, worktree_json, transcript_path, resumed_from) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "activity_at, worktree_json, transcript_path, resumed_from, contract_json, origin_json) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+                "COALESCE(?, (SELECT origin_json FROM subagent_delegations WHERE delegation_id=?)))",
                 (str(row["delegation_id"]), str(row["spawn_id"]), str(row["boot_id"]),
-                 str(row.get("kind") or "delegate")[:20], str(row.get("parent") or "")[:200],
-                 str(row.get("agent") or "")[:80], _opt_text(row.get("parent_session"), 200),
-                 _opt_text(row.get("child_session"), 200), str(row.get("goal") or "")[:DELEGATION_GOAL_MAX],
+                 str(row.get("kind") or "delegate")[:20], whole_text(str(row.get("parent") or ""))[:200],
+                 whole_text(str(row.get("agent") or ""))[:80], _opt_text(row.get("parent_session"), 200),
+                 _opt_text(row.get("child_session"), 200), whole_text(str(row.get("goal") or ""))[:DELEGATION_GOAL_MAX],
                  1 if row.get("background") else 0, "running", now, now, now,
                  _json_or_none(row.get("worktree")), _opt_text(row.get("transcript_path"), 1000),
+                 _opt_text(row.get("resumed_from"), 80), _json_or_none(row.get("contract")),
+                 json.dumps(row["origin"], sort_keys=True) if row.get("origin") else None,
                  _opt_text(row.get("resumed_from"), 80)),
             )
             self._conn.commit()
+            return True
+
+    def delegation_wait(self, delegation_id: str, waiting: Mapping[str, object], result: object, *,
+                        worktree: Mapping[str, object] | None = None,
+                        origin: Mapping[str, object] | None = None) -> bool:
+        """H491 — close a running row as ``waiting`` for the owner: *waiting* names the
+        requests (``tasks``) and keeps what the sub-agent needs to go on. *origin* is where
+        its result is announced once it has one. False when it was not running."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE subagent_delegations SET status='waiting', waiting_json=?, result_json=?, "
+                "worktree_json=COALESCE(?, worktree_json), origin_json=COALESCE(origin_json, ?), "
+                "contract_json=NULL, resumed_at=NULL, resumed_by=NULL WHERE delegation_id=? AND status='running'",
+                (whole_text(json.dumps(waiting, ensure_ascii=False, sort_keys=True)), _bounded_result_json(result),
+                 _json_or_none(worktree), json.dumps(origin, sort_keys=True) if origin else None,
+                 str(delegation_id)))
+            self._conn.commit()
+            return cursor.rowcount == 1
+
+    def delegations_waiting(self, limit: int = 50, after: tuple[float, str] | None = None) -> list[dict]:
+        """H491 — the sub-agents that wait for the owner and nobody is continuing now, oldest
+        first, each with its ``waiting`` record; *after* is the ``(created_at, delegation_id)``
+        of the last one already seen. A claim of a process that died before it started the
+        continuation runs out."""
+        stale = time.time() - DELEGATION_STALE_SECONDS
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM subagent_delegations WHERE status='waiting' "
+                "AND (resumed_at IS NULL OR resumed_at < ?) AND (created_at, delegation_id) > (?, ?) "
+                "ORDER BY created_at, delegation_id LIMIT ?",
+                (stale, *(after or (-1.0, "")), max(1, min(int(limit), 500)))).fetchall()
+        found = []
+        for row in rows:
+            try:
+                waiting = json.loads(row["waiting_json"])
+            except (TypeError, ValueError):
+                waiting = None
+            found.append({**_delegation_row(dict(row)), "waiting": waiting if isinstance(waiting, dict) else None})
+        return found
+
+    def delegation_claim_wait(self, delegation_id: str, claim: str) -> bool:
+        """H491 — take a waiting sub-agent to continue it, for as long as a dead process's
+        heartbeat would stand. True for one caller only."""
+        now = time.time()
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE subagent_delegations SET resumed_at=?, resumed_by=? WHERE delegation_id=? "
+                "AND status='waiting' AND (resumed_at IS NULL OR resumed_at < ?)",
+                (now, str(claim)[:80], str(delegation_id), now - DELEGATION_STALE_SECONDS))
+            self._conn.commit()
+            return cursor.rowcount == 1
+
+    def delegation_release_wait(self, delegation_id: str, claim: str) -> None:
+        """H491 — give back a claim whose continuation did not start."""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE subagent_delegations SET resumed_at=NULL, resumed_by=NULL "
+                "WHERE delegation_id=? AND status='waiting' AND resumed_by=?", (str(delegation_id), str(claim)[:80]))
+            self._conn.commit()
+
+    def delegation_close_wait(self, delegation_id: str, status: str, result: object) -> bool:
+        """H491 — end a waiting sub-agent without continuing it (``stopped`` by the owner, or
+        ``failed`` when it can never go on). Its result is then delivered like any other. The
+        requests it made stay in the inbox. False when it no longer waits."""
+        if status not in DELEGATION_TERMINAL:
+            raise ValueError(f"not a terminal delegation status: {status}")
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE subagent_delegations SET status=?, finished_at=?, result_json=?, background=1, "
+                "waiting_json=NULL WHERE delegation_id=? AND status='waiting'",
+                (status, time.time(), _bounded_result_json(result), str(delegation_id)))
+            self._conn.commit()
+            return cursor.rowcount == 1
+
+    def delegation_unannounced(self, since: float) -> list[dict]:
+        """H072: finished results nobody has received and no notice has named, grouped by the
+        conversation that started them: those of background sub-agents, and (H401) those a
+        waiting parent never got because its process ended. One being handed over now is left
+        out. A row whose origin is unknown has nowhere to be announced; ``/delegations`` still
+        lists it."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT delegation_id, status, finished_at, origin_json FROM subagent_delegations "
+                "WHERE origin_json IS NOT NULL AND announced_at IS NULL "
+                "AND delivered_at IS NULL AND status IN ('done','failed','stopped','lost') "
+                "AND (leased_at IS NULL OR leased_at < ?) "
+                "AND finished_at >= ? ORDER BY finished_at LIMIT 500",
+                (time.time() - DELEGATION_STALE_SECONDS, float(since))).fetchall()
+            running = {row["origin_json"] for row in self._conn.execute(
+                "SELECT DISTINCT origin_json FROM subagent_delegations WHERE status='running' "
+                "AND background=1 AND origin_json IS NOT NULL").fetchall()} if rows else set()
+        groups: dict[str, dict] = {}
+        for row in rows:
+            group = groups.setdefault(row["origin_json"], {
+                "origin": json.loads(row["origin_json"]), "more_running": row["origin_json"] in running,
+                "first_finished_at": row["finished_at"], "results": []})
+            group["results"].append((row["delegation_id"], row["status"]))
+        return list(groups.values())
+
+    def delegation_announce(self, delegation_ids: list[str]) -> list[str]:
+        """Take these results for one notice, before it is sent. The results themselves stay
+        unclaimed. Returns the ones that were still unannounced and unreceived."""
+        now = time.time()
+        with self._lock:
+            taken = [key for key in delegation_ids if self._conn.execute(
+                "UPDATE subagent_delegations SET announced_at=? WHERE delegation_id=? "
+                "AND announced_at IS NULL AND delivered_at IS NULL", (now, str(key))).rowcount]
+            self._conn.commit()
+        return taken
+
+    # H401 — a result is handed over in two steps. Whoever takes it holds it (``leased_by``)
+    # until its text is saved where it was going, and only then is it received. A holder that
+    # dies stops renewing, and the result is offered again.
+
+    def delegation_lease(self, delegation_ids: list[str], token: str) -> list[dict]:
+        """Hold these finished results for *token*; the rows that nobody has received and
+        nobody else holds."""
+        now = time.time()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                held = [key for key in delegation_ids if self._conn.execute(
+                    "UPDATE subagent_delegations SET leased_at=?, leased_by=? WHERE delegation_id=? "
+                    "AND delivered_at IS NULL AND status IN ('done','failed','stopped','lost') "
+                    "AND (leased_at IS NULL OR leased_at < ? OR leased_by=?)",
+                    (now, str(token)[:80], str(key), now - DELEGATION_STALE_SECONDS, str(token)[:80])).rowcount]
+                rows = [self._conn.execute("SELECT * FROM subagent_delegations WHERE delegation_id=?",
+                                           (str(key),)).fetchone() for key in held]
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        return [_delegation_row(dict(row)) for row in rows]
+
+    def delegation_renew(self, token: str) -> int:
+        """*token* is alive and still holds what it took."""
+        with self._lock:
+            count = self._conn.execute("UPDATE subagent_delegations SET leased_at=? WHERE leased_by=? "
+                                       "AND delivered_at IS NULL", (time.time(), str(token)[:80])).rowcount
+            self._conn.commit()
+            return count
+
+    def delegation_ack(self, token: str, to: str | None = None) -> int:
+        """What *token* holds has been received (by *to*, else by whom each was taken for)."""
+        with self._lock:
+            count = self._conn.execute(
+                "UPDATE subagent_delegations SET delivered_at=?, delivered_to=COALESCE(?, delivered_to, leased_by), "
+                "leased_at=NULL, leased_by=NULL WHERE leased_by=? AND delivered_at IS NULL",
+                (time.time(), _opt_text(to, 80), str(token)[:80])).rowcount
+            self._conn.commit()
+            return count
+
+    def delegation_release(self, token: str, *, waited_for: bool = True) -> int:
+        """*token* gives back what it holds: it did not arrive. Of the children its own turn was
+        waiting for only those that finished their work, and with ``waited_for=False`` none."""
+        with self._lock:
+            count = self._conn.execute(
+                "UPDATE subagent_delegations SET leased_at=NULL, leased_by=NULL, delivered_to=NULL "
+                "WHERE leased_by=? AND delivered_at IS NULL AND "
+                "(COALESCE(delivered_to, '')!='inline' OR (? AND status='done'))",
+                (str(token)[:80], 1 if waited_for else 0)).rowcount
+            self._conn.commit()
+            return count
 
     def delegation_touch(self, delegation_id: str, *, heartbeat_at: float | None = None,
                          activity_at: float | None = None, stalled_at: float | None = None,
@@ -5601,24 +6456,44 @@ class TaskQueue:
                 "WHERE delegation_id=? AND status='running'", (*params, str(delegation_id)))
             self._conn.commit()
 
+    def delegation_files(self, delegation_id: str, files: Mapping[str, object]) -> None:
+        """H197 — the files the sub-agent has touched until now, in the place of the earlier list."""
+        with self._lock:
+            self._conn.execute("UPDATE subagent_delegations SET files_json=? WHERE delegation_id=?",
+                               (_json_or_none(files), str(delegation_id)))
+            self._conn.commit()
+
+    def delegation_meter(self, delegation_id: str, meter: Mapping[str, object]) -> None:
+        """H608 — the limits of the run and what it has used until now."""
+        with self._lock:
+            self._conn.execute("UPDATE subagent_delegations SET meter_json=? WHERE delegation_id=?",
+                               (_json_or_none(meter), str(delegation_id)))
+            self._conn.commit()
+
     def delegation_finish(self, delegation_id: str, status: str, result: object, *,
                           worktree: Mapping[str, object] | None = None, dump_path: str | None = None,
-                          finished_at: float | None = None, delivered_to: str | None = None) -> bool:
+                          finished_at: float | None = None, delivered_to: str | None = None,
+                          leased_by: str | None = None) -> bool:
         """Close a running row once (``done`` / ``failed`` / ``stopped``). False when it
         was not running (already closed, or reported ``lost`` by a later boot).
         *delivered_to* marks a result already handed over in line (a waiting parent), so
-        no later consumer claims it again."""
+        no later consumer claims it again. With *leased_by* it is only held by that turn, which
+        says when it was received (:meth:`delegation_ack`). H608: one that was interrupted (its
+        time limit, a stall) keeps what it was allowed, for the run that may continue it."""
         if status not in DELEGATION_TERMINAL:
             raise ValueError(f"not a terminal delegation status: {status}")
         ts = float(finished_at or time.time())
+        cut = str(result["error"]) if was_interrupted(status, result) else None
         with self._lock:
             cursor = self._conn.execute(
                 "UPDATE subagent_delegations SET status=?, finished_at=?, result_json=?, "
                 "worktree_json=COALESCE(?, worktree_json), dump_path=COALESCE(?, dump_path), "
-                "delivered_at=?, delivered_to=? WHERE delegation_id=? AND status='running'",
+                "contract_json=CASE WHEN ? THEN contract_json END, interrupted=CASE WHEN kind!='runtime' THEN ? END, "
+                "delivered_at=?, delivered_to=?, leased_at=?, leased_by=? WHERE delegation_id=? AND status='running'",
                 (status, ts, _bounded_result_json(result), _json_or_none(worktree),
-                 _opt_text(dump_path, 1000), ts if delivered_to else None,
-                 _opt_text(delivered_to, 80), str(delegation_id)))
+                 _opt_text(dump_path, 1000), cut is not None, cut, ts if delivered_to and not leased_by else None,
+                 _opt_text(delivered_to, 80), time.time() if leased_by else None, _opt_text(leased_by, 80),
+                 str(delegation_id)))
             self._conn.commit()
             return cursor.rowcount == 1
 
@@ -5651,20 +6526,35 @@ class TaskQueue:
         return [_delegation_row({**dict(r), "status": "lost", "finished_at": ts, "result_json": result})
                 for r in rows]
 
-    def delegation_claim(self, consumer: str, *, parent_session: str | None = None,
-                         limit: int = 20) -> list[dict]:
+    def delegation_claim(self, consumer: str, *, parent: str | None = None,
+                         parent_session: str | None = None, limit: int = 20,
+                         session_instance: str | None = None, lease: str | None = None) -> list[dict]:
         """Claim finished, undelivered results for *consumer* — each row is handed out
         exactly once, across consumers and processes (one conditional UPDATE per row
-        inside one write transaction)."""
+        inside one write transaction). A row somebody holds now is not handed out.
+
+        With *parent*, only what that agent started in exactly *parent_session* (None: in
+        no conversation), and not what was started in an earlier conversation of the same id
+        (*session_instance*). Without it the caller is the owner, who may receive any row.
+
+        With *lease* the rows are only held (H401): they are received when the holder says so
+        with :meth:`delegation_ack`, and offered again when it gives them back or dies."""
         consumer = str(consumer or "unknown")[:80]
         bound = max(1, min(int(limit or 1), 100))
-        clause = "delivered_at IS NULL AND status IN ('done','failed','stopped','lost')"
-        params: list = []
-        if parent_session is not None:
+        now = time.time()
+        clause = ("delivered_at IS NULL AND status IN ('done','failed','stopped','lost') "
+                  "AND (leased_at IS NULL OR leased_at < ?)")
+        params: list = [now - DELEGATION_STALE_SECONDS]
+        if parent is not None:
+            clause += " AND parent=? AND parent_session IS ?"
+            params += [str(parent)[:200], _opt_text(parent_session, 200)]
+            if session_instance is not None:
+                clause += " AND COALESCE(json_extract(origin_json, '$.instance'), ?)=?"
+                params += [str(session_instance)] * 2
+        elif parent_session is not None:
             clause += " AND parent_session=?"
             params.append(str(parent_session))
         claimed: list[dict] = []
-        now = time.time()
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -5673,11 +6563,12 @@ class TaskQueue:
                     "ORDER BY finished_at ASC LIMIT ?", (*params, bound)).fetchall()
                 for row in rows:
                     cursor = self._conn.execute(
-                        "UPDATE subagent_delegations SET delivered_at=?, delivered_to=? "
+                        "UPDATE subagent_delegations SET delivered_at=?, delivered_to=?, leased_at=?, leased_by=? "
                         "WHERE delegation_id=? AND delivered_at IS NULL",
-                        (now, consumer, row["delegation_id"]))
+                        (None if lease else now, consumer, now if lease else None, _opt_text(lease, 80),
+                         row["delegation_id"]))
                     if cursor.rowcount == 1:
-                        claimed.append(_delegation_row({**dict(row), "delivered_at": now,
+                        claimed.append(_delegation_row({**dict(row), "delivered_at": None if lease else now,
                                                         "delivered_to": consumer}))
                 self._conn.commit()
             except Exception:
@@ -5686,7 +6577,13 @@ class TaskQueue:
         return claimed
 
     def delegation_claim_resume(self, target_id: str, consumer: str) -> tuple[str, dict | None]:
-        """Atomically claim a ``lost`` delegation for continuation once across competing dispatchers."""
+        """Atomically claim a ``lost`` delegation, or one that was interrupted (H608:
+        :func:`was_interrupted`), for continuation once across competing dispatchers.
+
+        The row comes back with its ``contract`` (what the first run was allowed, or None on a
+        row from before it was kept) and ``has_origin``. A claim whose dispatcher died before the
+        continuation started runs out like a dead process's heartbeat; once a continuation is
+        recorded the row is never claimed again."""
         consumer_str = str(consumer or "dispatcher")[:80]
         lookup = str(target_id or "")
         now = time.time()
@@ -5705,43 +6602,38 @@ class TaskQueue:
                     self._conn.commit()
                     return "unknown_spawn", None
                 as_dict = dict(row)
-                if as_dict.get("status") != "lost":
+                if as_dict.get("status") != "lost" and not was_interrupted(
+                        as_dict.get("status"), _delegation_row(as_dict)["result"]):
                     self._conn.commit()
                     return "not_lost", _delegation_row(as_dict)
-                if as_dict.get("resumed_at") is not None or as_dict.get("resumed_by"):
-                    self._conn.commit()
-                    return "already_resumed", _delegation_row(as_dict)
                 cursor = self._conn.execute(
                     "UPDATE subagent_delegations SET resumed_at=?, resumed_by=? "
-                    "WHERE delegation_id=? AND status='lost' AND resumed_at IS NULL",
-                    (now, consumer_str, as_dict["delegation_id"]),
+                    "WHERE delegation_id=? AND status=? AND (resumed_at IS NULL OR resumed_at < ?) "
+                    "AND NOT EXISTS (SELECT 1 FROM subagent_delegations AS later "
+                    "WHERE later.resumed_from=subagent_delegations.delegation_id)",
+                    (now, consumer_str, as_dict["delegation_id"], as_dict["status"], now - DELEGATION_STALE_SECONDS),
                 )
                 self._conn.commit()
                 if cursor.rowcount != 1:
                     return "already_resumed", _delegation_row(as_dict)
-                return "claimed", _delegation_row({
-                    **as_dict, "resumed_at": now, "resumed_by": consumer_str,
-                })
+                try:
+                    contract = json.loads(as_dict.get("contract_json") or "null")
+                except ValueError:
+                    contract = None
+                return "claimed", {**_delegation_row({**as_dict, "resumed_at": now, "resumed_by": consumer_str}),
+                                   "contract": contract if isinstance(contract, dict) else None,
+                                   "has_origin": bool(as_dict.get("origin_json"))}
             except Exception:
                 self._conn.rollback()
                 raise
 
-    def delegation_bind_resume(self, original_delegation_id: str, new_delegation_id: str) -> None:
-        """Bind a claimed ``lost`` delegation to the continuation child's ``delegation_id``."""
-        with self._lock:
-            self._conn.execute(
-                "UPDATE subagent_delegations SET resumed_by=? WHERE delegation_id=?",
-                (str(new_delegation_id)[:80], str(original_delegation_id)),
-            )
-            self._conn.commit()
-
-    def delegation_release_resume(self, original_delegation_id: str) -> None:
+    def delegation_release_resume(self, original_delegation_id: str, claim: str) -> None:
         """Release a continuation claim if child admission was refused before execution started."""
         with self._lock:
             self._conn.execute(
                 "UPDATE subagent_delegations SET resumed_at=NULL, resumed_by=NULL "
-                "WHERE delegation_id=? AND status='lost'",
-                (str(original_delegation_id),),
+                "WHERE delegation_id=? AND status IN ('lost','failed') AND resumed_by=?",
+                (str(original_delegation_id), str(claim)[:80]),
             )
             self._conn.commit()
 
@@ -5770,21 +6662,43 @@ class TaskQueue:
                     "SELECT * FROM subagent_delegations ORDER BY created_at DESC LIMIT ?", (bound,)).fetchall()
         return [_delegation_row(dict(r)) for r in rows]
 
-    def delegation_history(self) -> list[dict]:
-        """The last 50 retained delegation summaries, without result or path columns."""
+    def delegation_trees(self) -> list[dict]:
+        """D23 — every sub-agent that was given a git worktree, newest first: its status, the
+        conversation it was spawned from, its own session and the tree's folder."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT delegation_id, agent, substr(goal, 1, 200) AS goal, status, created_at "
+                "SELECT spawn_id, status, parent_session, child_session, "
+                "json_extract(worktree_json, '$.path') AS path FROM subagent_delegations "
+                "WHERE worktree_json IS NOT NULL ORDER BY created_at DESC, rowid DESC").fetchall()
+        return [dict(row) for row in rows if row["path"]]
+
+    def delegation_history(self) -> list[dict]:
+        """The last 50 retained delegation summaries, without result or path columns. One that
+        was cut off and went on names the row that continues it (``continued_by``); one that was
+        interrupted and can still go on says why it ended (``interrupted``, H608)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT delegation_id, agent, substr(goal, 1, 200) AS goal, status, created_at, "
+                "(SELECT later.delegation_id FROM subagent_delegations AS later WHERE subagent_delegations.status "
+                "IN ('lost','failed') AND later.resumed_from=subagent_delegations.delegation_id) AS continued_by, "
+                "interrupted "
                 "FROM subagent_delegations ORDER BY created_at DESC, rowid DESC LIMIT 50"
             ).fetchall()
-        return [{**dict(row), "goal": " ".join(row["goal"].split())} for row in rows]
+        shown = [{**dict(row), "goal": " ".join(row["goal"].split())} for row in rows]
+        for row in shown:
+            if row["continued_by"] or not row["interrupted"]:
+                del row["interrupted"]
+            if not row["continued_by"]:
+                del row["continued_by"]
+        return shown
 
     def runnable(self, limit: int = 10, max_tier: Optional[int] = None, *,
-                 task_id: int | None = None, kind: str | None = None) -> list[Task]:
+                 task_id: int | None = None, kind: str | None = None,
+                 exclude: tuple[int, ...] = ()) -> list[Task]:
         """Approved tasks that have not exhausted their retry budget.
 
         `max_tier` (optional) caps the risk tier — the night shift passes 1 to
-        batch only reversible/read-only work.
+        batch only reversible/read-only work. `exclude` are ids that wait for something else.
         """
         if task_id is not None and (type(task_id) is not int or task_id <= 0):
             raise ValueError("task_id must be a positive integer")
@@ -5805,6 +6719,9 @@ class TaskQueue:
         if kind is not None:
             clause += " AND kind=?"
             params.append(kind)
+        if exclude:
+            clause += f" AND id NOT IN ({','.join('?' * len(exclude))})"
+            params += exclude
         params.append(limit)
         with self._lock:
             rows = self._conn.execute(
@@ -5814,15 +6731,25 @@ class TaskQueue:
             ).fetchall()
         return [_row_to_task(r) for r in rows]
 
+    #: The newest answers by when they were given, however old the request is (H487).
+    ANSWERED_SQL = (f"SELECT * FROM tasks WHERE {_ANSWERED} "  # nosec B608 - fixed text
+                    f"ORDER BY {_ANSWERED_AT} DESC, id DESC LIMIT ?")
+
+    def recent_answers(self, limit: int = 10) -> list[Task]:
+        with self._lock:
+            rows = self._conn.execute(self.ANSWERED_SQL, (limit,)).fetchall()
+        return [_row_to_task(row) for row in rows]
+
     def pending_decisions(self, only_unpushed: bool = False, limit: int = 100,
-                          kind: Optional[str] = None) -> list[Task]:
+                          kind: Optional[str] = None, *, postponed: bool = False) -> list[Task]:
         # O26-P0.7 (F3): a 'proposed' task also awaits a human decision
         # (PROPOSED -> APPROVED is a legal apply_decision transition) — before
         # this, broker-originated proposals never appeared in the decision
         # inbox (Telegram or HUD), only in the raw task list.
         # H262 review round 2 (N7): ``kind`` filters in SQL, so the waiting tasks of one
         # kind are found however many decisions of other kinds wait before them.
-        clause = "status IN ('blocked','proposed')"
+        # ``postponed`` adds the ones the owner deferred: they can still be answered.
+        clause = "status IN ('blocked','proposed','deferred')" if postponed else "status IN ('blocked','proposed')"
         params: list = []
         if only_unpushed:
             clause += " AND pushed=0"
@@ -5838,10 +6765,12 @@ class TaskQueue:
             ).fetchall()
         return [_row_to_task(r) for r in rows]
 
-    def stats(self) -> dict:
+    def stats(self, *, without: Sequence[str] = ()) -> dict:
+        """How many tasks have each status; *without* names kinds that are not counted."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status"
+                "SELECT status, COUNT(*) AS n FROM tasks "  # nosec B608 - only question marks are put in
+                f"WHERE kind NOT IN ({','.join('?' * len(without))}) GROUP BY status", tuple(without)
             ).fetchall()
         return {r["status"]: r["n"] for r in rows}
 
@@ -5970,14 +6899,14 @@ DELEGATION_STALE_SECONDS = 90.0
 
 
 def _opt_text(value: object, limit: int) -> str | None:
-    return str(value)[:limit] if value not in (None, "") else None
+    return whole_text(str(value))[:limit] if value not in (None, "") else None
 
 
 def _json_or_none(value: object) -> str | None:
     if value is None:
         return None
     try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+        return whole_text(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str))
     except (TypeError, ValueError):
         return None
 
@@ -5986,7 +6915,7 @@ def _bounded_result_json(result: object) -> str:
     """The result as JSON, at most :data:`DELEGATION_RESULT_MAX` characters; a long
     ``output`` text is cut (``output_truncated``) rather than the JSON broken."""
     try:
-        text = json.dumps(result, ensure_ascii=False, sort_keys=True, default=str)
+        text = whole_text(json.dumps(result, ensure_ascii=False, sort_keys=True, default=str))
     except (TypeError, ValueError, RecursionError):
         return json.dumps({"error": "result_unserializable"})
     if len(text) <= DELEGATION_RESULT_MAX:
@@ -5996,7 +6925,7 @@ def _bounded_result_json(result: object) -> str:
         cut["output"] = result["output"][: DELEGATION_RESULT_MAX // 2]
         cut["output_truncated"] = True
         try:
-            text = json.dumps(cut, ensure_ascii=False, sort_keys=True, default=str)
+            text = whole_text(json.dumps(cut, ensure_ascii=False, sort_keys=True, default=str))
         except (TypeError, ValueError, RecursionError):
             text = ""
         if 0 < len(text) <= DELEGATION_RESULT_MAX:
@@ -6006,11 +6935,18 @@ def _bounded_result_json(result: object) -> str:
 
 def _delegation_row(row: dict) -> dict:
     out = dict(row)
-    for column, key in (("result_json", "result"), ("worktree_json", "worktree")):
+    for column, key in (("result_json", "result"), ("worktree_json", "worktree"), ("files_json", "files"),
+                        ("meter_json", "meter")):
         raw = out.pop(column, None)
         try:
             out[key] = json.loads(raw) if raw else None
         except ValueError:
             out[key] = None
     out["background"] = bool(out.get("background"))
+    out.pop("origin_json", None)     # where its notice goes; no listing shows it
+    out.pop("announced_at", None)
+    out.pop("interrupted", None)     # its result says it
+    out.pop("waiting_json", None)    # H491: how to continue it; its result names the requests
+    for column in ("contract_json", "leased_at", "leased_by"):      # H400, H401: the hub's own bookkeeping
+        out.pop(column, None)
     return out

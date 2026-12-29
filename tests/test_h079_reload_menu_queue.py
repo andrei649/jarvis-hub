@@ -6,16 +6,19 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core import maintenance_commands
+from agents.core.channels.base import ChannelAdapter
+from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.manager import ChannelManager
 from tests.test_h084_reload_skills import _command, _write_skill
 
 pytest_plugins = ("tests.test_h084_reload_skills",)
 
 
-class MenuAdapter:
-    channel_id = "telegram"
+class MenuAdapter(ChannelAdapter):
+    descriptor = SHIPPED["telegram"]
 
     def __init__(self):
+        super().__init__("telegram")
         self._running = True
         self._poll_claim = object()
         self._verified_bot_generation = "generation"
@@ -38,8 +41,14 @@ class MenuAdapter:
         self.task = asyncio.create_task(post())
         return self.task
 
+    async def start(self):
+        self._running = True
+
     async def stop(self):
         self._running = False
+
+    async def send(self, message, **kwargs):
+        return True
 
 
 @pytest.mark.asyncio

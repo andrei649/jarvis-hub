@@ -5,9 +5,10 @@ import { ObsidianChatNote, type NoteReceipt, type NoteSubmission, type Target } 
 import { obsidianOpenUri } from '../../apps/jarvis-os/public/js/obsidian-source.js';
 import './chat-task-dialog.css';
 import './compare-agents.css';
+import { defineStrings } from './frame/strings';
 
 type Agent = { id: string; name?: string; role?: string };
-type Opinion = { agent: string; ok: boolean; text?: string; model?: string; route?: string; reason?: string };
+type Opinion = { agent: string; ok: boolean; text?: string; model?: string; route?: string; reason?: string; note?: string };
 type Result = { run: number; credential: string; question: string; ids: [string, string]; names: [string, string];
   roles: [string, string]; opinions: Opinion[] };
 const credentials = () => JSON.stringify([getToken(), getAdminToken(), ownerSession()?.signed_in || false,
@@ -18,7 +19,7 @@ function noteTitle(agent: string, question: string): string {
   return Array.from(clean).slice(0, 120).join('').replace(/[. ]+$/, '') || 'Agent answer';
 }
 
-const copy = {
+const copy = defineStrings({
   en: {
     title: 'Compare two agents', question: 'Question', first: 'First agent', second: 'Second agent',
     limit: 'Up to 4,096 characters. Only this text is sent; chat history and attachments are excluded. Supported local models receive a direct-answer request.',
@@ -59,7 +60,7 @@ const copy = {
     saveNote: 'Salvează în Obsidian', savedNote: 'Salvat în Obsidian', openNote: 'Deschide în Obsidian',
     noteQuestion: 'Întrebare', noteAgent: 'Răspuns de la', noteModel: 'Model raportat', noteRoute: 'Rută raportată', noteAnswer: 'Răspuns',
   },
-};
+});
 
 type Labels = typeof copy.en;
 function OpinionCard({ result, id, index, k, lang, isCurrent }: {
@@ -98,6 +99,7 @@ function OpinionCard({ result, id, index, k, lang, isCurrent }: {
     {role && <p className="compare-agents-route">{role}</p>}
     <p className="compare-agents-route">{k.reported}: {item && (item.model || item.route)
       ? [item.model, item.route].filter(Boolean).join(' · ') : k.noReported}</p>
+    {item?.note && <p className="compare-agents-route">ℹ {item.note}</p>}
     <strong>{item?.ok ? k.answer : k.unavailable}</strong>
     <div className="compare-agents-answer">{item?.ok ? item.text || k.missing
       : item?.reason ? reasons[item.reason] || item.reason : k.missing}</div>
@@ -248,6 +250,7 @@ export function CompareAgentsDialog({ question, agent, agents, lang, opener, onC
         ...(typeof item.model === 'string' ? { model: item.model } : {}),
         ...(typeof item.route === 'string' ? { route: item.route } : {}),
         ...(typeof item.reason === 'string' ? { reason: item.reason } : {}),
+        ...(typeof item.note === 'string' ? { note: item.note } : {}),
       }));
       const result = { run: ++run.current, credential: requestPrincipal, question: submittedQuestion, ids, names, roles, opinions };
       activeResult.current = result;

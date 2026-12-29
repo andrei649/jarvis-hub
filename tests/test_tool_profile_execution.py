@@ -176,6 +176,8 @@ async def test_model_payload_cannot_supply_check_to_direct_rpc_call():
 async def test_coordinator_dispatch_uses_underlying_resolver_without_rewriting_h661_offer():
     orch = SimpleNamespace(
         agents={}, config=SimpleNamespace(agents={"jarvis": SimpleNamespace(tools=["echo"])}),
+        # The loop this call belongs to is on: switched off, no call of it runs (H672).
+        get_setting=lambda key, default=None: True if key == "llm.tool_loop_enabled" else default,
     )
     runtime = AutonomyCoordinator(orch)._wire_agent_tool_runtime()
     assert runtime._execution_profile is not runtime._tool_profile

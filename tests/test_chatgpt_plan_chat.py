@@ -1,4 +1,5 @@
 """Normal text and streamed ChatGPT-plan wire contracts, entirely on MockTransport."""
+import asyncio
 import json
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from agents.core import chatgpt_connection
 from agents.core.action_origin import bind_action_origin, reset_action_origin
 from agents.core.chat_cloud_history import WebTurn, cloud_dispatch, cloud_prompt, web_turn
 from agents.core.commands import Principal
+from agents.core.llm.base import THINKING_EXHAUSTED_REPLY
 from agents.core.llm.chatgpt_plan import ChatGPTPlanBackend
 from agents.core.llm.data_handling import DataHandlingRefused, physical_request_scope
 from agents.core.llm.usage_context import text_usage_scope
@@ -46,6 +48,7 @@ def fixture(monkeypatch):
             raise chatgpt_connection.ConnectionError("connection_changed", 409)
         return "synthetic-plan-bearer"
     monkeypatch.setattr(chatgpt_connection, "access_for_chat", access)
+    monkeypatch.setattr(chatgpt_connection, "renew_for_chat", lambda *_: asyncio.sleep(0))
     monkeypatch.setattr(chatgpt_connection, "selected_chat_generation",
                         lambda model: GENERATION if model == MODEL else None)
     # The monitor normally resolves host names to classify them. This fixture has no DNS.
@@ -96,6 +99,23 @@ async def test_selected_plan_text_and_stream_use_minimal_sse_wire(fixture, strea
         assert url == URL and headers["authorization"] == "Bearer synthetic-plan-bearer"
         assert body == {"model": MODEL, "instructions": "native instructions",
                         "input": [{"role": "user", "content": "current message"}], "store": False, "stream": True}
+    finally:
+        await backend.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", [MODEL, "other"])
+async def test_a_plan_answer_that_spent_its_limit_on_thinking_says_so(fixture, model):
+    """H392: named as on every other wire, and still only from the model that was asked."""
+    fixture.events = [fixture.events[0], {"type": "response.incomplete", "response": {
+        "model": model, "status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [{"type": "reasoning", "summary": [{"text": "private thought"}]}],
+        "usage": {"input_tokens": 5, "output_tokens": 2}}}]
+    backend = ChatGPTPlanBackend(MODEL, GENERATION, transport=fixture.transport)
+    try:
+        with governed(backend) as prompt:
+            reply = await backend.generate(MODEL, prompt)
+        assert reply == (THINKING_EXHAUSTED_REPLY if model == MODEL else backend.error) and len(fixture.wire) == 1
     finally:
         await backend.aclose()
 

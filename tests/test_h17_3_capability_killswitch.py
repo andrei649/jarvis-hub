@@ -2,6 +2,7 @@
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 repo_root = Path(__file__).resolve().parent.parent
@@ -35,6 +36,26 @@ def test_token_revoke_and_unknown():
 
 
 # ── kill-switch ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("damage", [b"{ broken", b"", b"\xff\xfe\x00", b"[]", b'"global"', b"[" * 100_000, None])
+def test_a_saved_stop_that_cannot_be_read_counts_as_on_until_the_owner_lifts_it(tmp_path, damage):
+    path = tmp_path / "k.json"
+    if damage is None:
+        path.mkdir()                                    # a folder in its place
+    else:
+        path.write_bytes(damage)
+    stop = KillSwitch(path)
+    assert stop.is_halted() and stop.is_halted("gateways")
+    assert "could not be read" in stop.status()["halted"]["global"]["reason"]
+    if damage is None:
+        path.rmdir()
+    assert stop.disengage() is True and not KillSwitch(path).is_halted()
+
+
+def test_no_saved_stop_is_no_stop(tmp_path):
+    assert not KillSwitch(tmp_path / "missing.json").is_halted()
+    assert not KillSwitch(None).is_halted()
+
 
 def test_kill_switch_scopes_and_persistence(tmp_path):
     p = tmp_path / "k.json"

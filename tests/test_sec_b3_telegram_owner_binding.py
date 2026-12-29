@@ -127,7 +127,7 @@ async def test_missing_identity_on_the_callback_fails_closed():
 
 async def test_group_destination_alone_cannot_authorize_a_decision():
     orch = _Orch(owner_chat="-500", allowed_users=[])
-    result = await _coordinator(orch)._on_callback(7, "accept", chat_id=-500, user_id=42)
+    result = await _coordinator(orch)._on_callback(7, "reject", chat_id=-500, user_id=42)
     assert result is None
     assert orch.autonomy.applied == []
 
@@ -135,32 +135,40 @@ async def test_group_destination_alone_cannot_authorize_a_decision():
 @pytest.mark.parametrize("sender", [None, 7, True])
 async def test_private_destination_requires_its_actual_owner(sender):
     orch = _Orch(owner_chat="42", allowed_users=[])
-    result = await _coordinator(orch)._on_callback(7, "accept", chat_id=42, user_id=sender)
+    result = await _coordinator(orch)._on_callback(7, "reject", chat_id=42, user_id=sender)
     assert result is None
     assert orch.autonomy.applied == []
 
 
 async def test_private_owner_without_allowlist_can_still_decide():
     orch = _Orch(owner_chat="42", allowed_users=[])
-    result = await _coordinator(orch)._on_callback(7, "accept", chat_id=42, user_id=42)
-    assert result == "Task #7: accept"
-    assert orch.autonomy.applied == [(7, "accept", "telegram")]
+    result = await _coordinator(orch)._on_callback(7, "reject", chat_id=42, user_id=42)
+    assert result == "Task #7: reject"
+    assert orch.autonomy.applied == [(7, "reject", "telegram")]
+
+
+@pytest.mark.parametrize("action", ["accept", "edit"])
+async def test_the_owner_approves_nothing_by_a_task_number_alone(action):
+    """H065: approving names the exact request that was shown (see test_h065_chat_approvals)."""
+    orch = _Orch(owner_chat="42", allowed_users=[42])
+    assert await _coordinator(orch)._on_callback(7, action, chat_id=42, user_id=42) is None
+    assert orch.autonomy.applied == []
 
 
 async def test_explicit_group_owner_can_decide_in_its_destination():
     orch = _Orch(owner_chat="-500", allowed_users=[42])
-    result = await _coordinator(orch)._on_callback(7, "accept", chat_id=-500, user_id=42)
-    assert result == "Task #7: accept"
-    assert orch.autonomy.applied == [(7, "accept", "telegram")]
+    result = await _coordinator(orch)._on_callback(7, "reject", chat_id=-500, user_id=42)
+    assert result == "Task #7: reject"
+    assert orch.autonomy.applied == [(7, "reject", "telegram")]
 
 
 @pytest.mark.parametrize("stored,chat,accepted", [("", 777, False), ("43", 42, True), ("43", 43, False)])
 async def test_environment_destination_binds_the_owner_callback(monkeypatch, stored, chat, accepted):
     monkeypatch.setenv("AUTONOMY_OWNER_CHAT_ID", "42")
     orch = _Orch(owner_chat=stored, allowed_users=[99])
-    result = await _coordinator(orch)._on_callback(7, "accept", chat_id=chat, user_id=99)
+    result = await _coordinator(orch)._on_callback(7, "reject", chat_id=chat, user_id=99)
     assert (result is not None) is accepted
-    assert orch.autonomy.applied == ([(7, "accept", "telegram")] if accepted else [])
+    assert orch.autonomy.applied == ([(7, "reject", "telegram")] if accepted else [])
 
 
 async def test_open_group_owner_identity_is_separate_from_admission():
@@ -169,10 +177,10 @@ async def test_open_group_owner_identity_is_separate_from_admission():
         "autonomy.owner_chat_id": "-500", "autonomy.owner_user_ids": "[42]",
     }.get(key, default)
     coordinator = _coordinator(orch)
-    assert await coordinator._on_callback(7, "accept", chat_id=-500, user_id=7) is None
+    assert await coordinator._on_callback(7, "reject", chat_id=-500, user_id=7) is None
     assert orch.autonomy.applied == []
-    assert await coordinator._on_callback(7, "accept", chat_id=-500, user_id=42)
-    assert orch.autonomy.applied == [(7, "accept", "telegram")]
+    assert await coordinator._on_callback(7, "reject", chat_id=-500, user_id=42)
+    assert orch.autonomy.applied == [(7, "reject", "telegram")]
 
 
 async def test_clearing_owner_destination_revokes_existing_callback(monkeypatch):
@@ -180,7 +188,7 @@ async def test_clearing_owner_destination_revokes_existing_callback(monkeypatch)
     orch = _Orch(owner_chat="-500", allowed_users=[42])
     coordinator = _coordinator(orch)
     orch._owner_chat = ""
-    assert await coordinator._on_callback(7, "accept", chat_id=-500, user_id=42) is None
+    assert await coordinator._on_callback(7, "reject", chat_id=-500, user_id=42) is None
     assert orch.autonomy.applied == []
 
 

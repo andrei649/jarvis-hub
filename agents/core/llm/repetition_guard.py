@@ -156,10 +156,11 @@ def _line_repetition_dominated(text: str, n: int, min_distinct: int = 0) -> bool
 
 # Finish reasons that mean "the output budget ran out", across wire dialects:
 # OpenAI-compatible / Ollama ``length``, Anthropic ``max_tokens``, Gemini
-# ``MAX_TOKENS``, OpenAI Responses ``max_output_tokens``. (The Responses backend
-# refuses ``incomplete`` responses before finalizing, so that last spelling is
-# kept for dialect completeness and never reaches a finalizer today.)
-TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "MAX_TOKENS", "max_output_tokens"})
+# ``MAX_TOKENS``, OpenAI Responses ``max_output_tokens`` (``responses_dialect.cut_short``
+# reads that one and hands it on as ``length``).
+# The last two are Anthropic's and Mistral's words for a context window that is full.
+TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "MAX_TOKENS", "max_output_tokens",
+                                      "model_context_window_exceeded", "model_length"})
 
 
 def is_truncated_finish(finish: object) -> bool:

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -226,12 +227,32 @@ async def test_held_cancelled_send_does_not_repeat_or_lose_next_target(rig):
 
 
 @pytest.mark.asyncio
+async def test_a_message_is_still_sent_when_the_job_status_word_cannot_be_written(rig, monkeypatch):
+    start, channels = rig
+    r = start()
+    job = create(r)
+    write, failed = r.text_delivery._latest, []
+
+    def busy_once(*args):
+        if not failed:
+            failed.append(args)
+            raise sqlite3.OperationalError("database is locked")
+        write(*args)
+
+    monkeypatch.setattr(r.text_delivery, "_latest", busy_once)
+    assert (await r.fire(job.id)).status == "ok"
+    assert failed and channels["first"].sent == channels["telegram"].sent == ["private original"]
+    assert [x["status"] for x in r.store.deliveries.list()] == ["sent", "sent"]
+
+
+@pytest.mark.asyncio
 async def test_process_exit_inside_second_send_preserves_all_three_decisions(rig, tmp_path):
     start, channels = rig
     r = start()
     job = r.create(name="restart", schedule_text="0 9 * * *",
                    action={"type": "remind", "message": "original"},
                    options={"deliver": ["first", "second", "third"], "repeat": 1})
+    r.store.update(job.id, last_delivery_status="ok")   # an earlier run's
     r.store.close()
     # Exit before any finally block can settle the second receipt or finish the run.
     code = """
@@ -262,11 +283,13 @@ asyncio.run(r.fire(sys.argv[2]))
     third, second, first = r.store.deliveries.list()
     assert [r.text_delivery.public(x)["status"] for x in (first, second, third)] == [
         "sent", "unknown", "unsent"]
+    assert r.store.get(job.id).last_delivery_status == "unknown"
     for row in (first, second):
         with pytest.raises(ValueError):
             await r.text_delivery.review(row["id"], row["revision"], "retry")
     await r.text_delivery.review(third["id"], third["revision"], "retry")
     assert channels["third"].sent == ["original"]
+    assert r.store.get(job.id).last_delivery_status == "unknown", "the second one is still open"
     assert not channels["first"].sent and not channels["second"].sent
     assert r.store.get(job.id).attempts == 1
     assert r.store.deliveries.open_count(job.id) == 1

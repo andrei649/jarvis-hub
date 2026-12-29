@@ -34,6 +34,7 @@ from agents.core.action_origin import (
 )
 from agents.core.channels.gateway import Gateway
 from agents.core.channels.inbound_media import classify
+from agents.core.channels.media_limits import MediaTooLarge
 from agents.core.channels.media_reader import (
     DESCRIBE_PROMPT,
     DESCRIBE_SYSTEM,
@@ -46,6 +47,7 @@ from agents.core.channels.media_reader import (
     REASON_NOT_LOCAL,
     REASON_POLICY,
     REASON_TOO_LARGE,
+    REASON_UNREADABLE,
     VLM_ERROR_SENTINEL,
     Description,
     InboundImageReader,
@@ -337,7 +339,7 @@ async def test_an_empty_answer_is_a_failure_not_an_empty_description():
 
 def test_every_reason_has_a_sentence_for_the_sender():
     reasons = {REASON_NOT_LOCAL, REASON_NO_VLM, REASON_EMPTY,
-               REASON_TOO_LARGE, REASON_FAILED, REASON_DOWNLOAD, REASON_POLICY}
+               REASON_TOO_LARGE, REASON_FAILED, REASON_DOWNLOAD, REASON_POLICY, REASON_UNREADABLE}
     assert set(NOTES) == reasons
     for reason in reasons:
         clause = note(Description(False, reason=reason))
@@ -535,8 +537,7 @@ async def test_a_document_is_untouched_by_the_image_path():
     """Only a photo goes to the image reader; a document needs a supported type."""
     ch, turns, sent = _channel(_reader(spy=_Spy()))
     await _drain(ch, [_update(document={"file_id": "d", "file_size": 10})])
-    assert sent == ["I can see you sent a file, but reading that document type "
-                    "is not supported."]
+    assert len(sent) == 1 and sent[0].startswith("I can see you sent a file, but this kind of file is not read here.")
 
 
 @pytest.mark.asyncio
@@ -630,7 +631,8 @@ async def test_the_cap_is_enforced_against_the_stream_not_the_declared_size():
     """A message claiming 1 KB must not be able to spend the host's memory."""
     ch = TelegramChannel(token="t")
     ch.client = _Client(chunks=(b"x" * 400, b"x" * 400, b"x" * 400))
-    assert await ch._download_file("fid", 512) == b""
+    with pytest.raises(MediaTooLarge):
+        await ch._download_file("fid", 512)
 
 
 @pytest.mark.asyncio

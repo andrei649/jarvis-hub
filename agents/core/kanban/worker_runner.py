@@ -34,6 +34,7 @@ def _check_ownership(context):
         path = kb.kanban_db_path(board=context.board)
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
             conn.row_factory = sqlite3.Row
+            conn.text_factory = kb._lossy_text
             task = kb.get_task(conn, context.task_id)
             run = kb.get_run(conn, context.run_id)
     except (OSError, sqlite3.Error, ValueError, PermissionError) as exc:
@@ -85,12 +86,14 @@ async def run_worker_turn(orch, *, prompt: str, agent_id: str, session_id: str) 
         # Deferred: the orchestrator may import this runner while composing its
         # coordinator, before these context variables are defined.
         from agents.core.autonomy_coordinator import _APPROVED_TASK
+        from agents.core.kernel.unattended import through_door
         from agents.core.orchestrator import (
             _active_session,
             _session_is_shared,
             bind_turn_principal,
             reset_turn_principal,
         )
+        from agents.core.session_runtime import surface_scope
 
         # Every binding is context-local. ExitStack reverses all tokens even when
         # a provider fails or the coroutine is cancelled during the model call.
@@ -105,6 +108,7 @@ async def run_worker_turn(orch, *, prompt: str, agent_id: str, session_id: str) 
             stack.enter_context(session_scope(session_id))
             stack.callback(reset_turn_principal, bind_turn_principal(Principal(channel="internal")))
             stack.callback(reset_action_origin, bind_action_origin("generated"))
+            stack.enter_context(through_door("board"))      # H676: nobody watches a board task run
             reset(_selection, None)
             reset(_reasoning, None)
             stack.enter_context(request_overrides_scope(None))
@@ -124,7 +128,8 @@ async def run_worker_turn(orch, *, prompt: str, agent_id: str, session_id: str) 
                     router = getattr(orch, "llm_router", None)
                     if not callable(getattr(router, "select_backend", None)):
                         raise WorkerTurnRefused("task model pins require the governed model router")
-                    router.select_backend(agent_id, prompt)
+                    with surface_scope("internal"):   # H260: the agent's switch for board tasks
+                        router.select_backend(agent_id, prompt)
                     if selection.lifetime.resolved is None:
                         raise WorkerTurnRefused(
                             "task model pins were not resolved by the governed router"

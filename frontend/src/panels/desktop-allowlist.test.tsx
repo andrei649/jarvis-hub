@@ -8,9 +8,10 @@
        list, which would keep saying "read-only" after the backend changed its mind;
      * a key missing from the payload rendered as zero rows instead of "not in payload".
 
-   Plus the standing product claim: nothing here is runnable. `/api/desktop/run` refuses
-   every step this vocabulary plans (tests/test_desktop_control.py:194), so the panel must
-   never offer a launch/mute/record control. */
+     * an entry no driver performs shown as if the pack would plan it.
+
+   Plus the standing product claim: nothing here is runnable from the Console, so the panel
+   must never offer a launch or mute control. */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
@@ -23,7 +24,9 @@ const REAL = {
   os_actions: ['brightness_set', 'lock_screen', 'media_next', 'media_playpause', 'media_prev',
     'screenshot', 'sleep_display', 'volume_mute', 'volume_set'],
   read_only: ['screenshot'],
-  recording: ['start', 'stop'],
+  windows_only: ['brightness_set', 'lock_screen', 'media_next', 'media_playpause', 'media_prev',
+    'sleep_display', 'volume_mute', 'volume_set'],
+  no_driver: [],
 };
 
 const ok = (payload) => ({ ok: true, status: 200, json: async () => payload });
@@ -54,8 +57,6 @@ describe('DesktopAllowlistPanel — the desktop pack vocabulary, inspectable and
     await waitFor(() => expect(screen.getByText('browser')).toBeTruthy());
     REAL.apps.forEach((a) => expect(screen.getByText(a)).toBeTruthy());
     REAL.os_actions.forEach((a) => expect(screen.getByText(a)).toBeTruthy());
-    expect(screen.getByText('start')).toBeTruthy();
-    expect(screen.getByText('stop')).toBeTruthy();
     expect(fn.mock.calls.some((c) => String(c[0]).includes('/api/desktop/allowlist'))).toBe(true);
 
     // the backend owns the label map ("browser" -> "Web browser"); it is not in this payload
@@ -63,12 +64,37 @@ describe('DesktopAllowlistPanel — the desktop pack vocabulary, inspectable and
     expect(screen.queryByText('Code editor')).toBeNull();
 
     // counts come from the payload, not from a constant
-    expect(screen.getByText('9 apps · 9 OS actions · 2 recording ops')).toBeTruthy();
+    expect(screen.getByText('9 apps · 9 OS actions')).toBeTruthy();
 
-    // nothing here actuates: no run/launch/record controls, only Card's reload
+    // nothing here actuates: no run or launch controls, only Card's reload
     const buttons = Array.from(document.querySelectorAll('button')).map((b) => b.textContent.trim());
     expect(buttons).toEqual(['↻']);
     expect(screen.queryByText(/^launch$/i)).toBeNull();
+  });
+
+  it('says which actions only Windows has', async () => {
+    mockFetch(ok(REAL));
+    render(<DesktopAllowlistPanel />);
+
+    await waitFor(() => expect(screen.getByText('screenshot')).toBeTruthy());
+    REAL.windows_only.forEach((k) => {
+      expect(tagOn(k)).toContain('Windows only');
+      expect(tagOn(k)).toContain('requires approval');
+    });
+    expect(tagOn('screenshot')).not.toContain('Windows only');
+    expect(document.body.textContent).not.toContain('recording');
+  });
+
+  it('says which entries are refused because no driver performs them yet', async () => {
+    mockFetch(ok({ ...REAL, no_driver: ['volume_set'] }));
+    render(<DesktopAllowlistPanel />);
+
+    await waitFor(() => expect(screen.getByText('screenshot')).toBeTruthy());
+    expect(tagOn('volume_set')).toContain('no driver performs it yet');
+    expect(tagOn('volume_set')).not.toContain('requires approval');
+    expect(tagOn('screenshot')).toContain('read-only');
+    expect(tagOn('screenshot')).not.toContain('no driver');
+    expect(tagOn('browser')).not.toContain('no driver');
   });
 
   it('tags os_actions from the payload read_only list — screenshot read-only, volume_set approval-gated', async () => {
@@ -102,7 +128,6 @@ describe('DesktopAllowlistPanel — the desktop pack vocabulary, inspectable and
     // not one row of vocabulary is painted under a refused read
     expect(screen.queryByText('browser')).toBeNull();
     expect(screen.queryByText('screenshot')).toBeNull();
-    expect(screen.queryByText('start')).toBeNull();
     // and no fabricated emptiness or invented cause
     expect(screen.queryByText(/0 apps/)).toBeNull();
     expect(screen.queryByText('nothing yet')).toBeNull();
@@ -111,19 +136,18 @@ describe('DesktopAllowlistPanel — the desktop pack vocabulary, inspectable and
   });
 
   it('says "not in payload" for a key that never arrived, instead of a silent zero', async () => {
-    mockFetch(ok({ apps: REAL.apps, os_actions: REAL.os_actions, read_only: [] }));
+    mockFetch(ok({ os_actions: REAL.os_actions, read_only: [] }));
     render(<DesktopAllowlistPanel />);
 
-    await waitFor(() => expect(screen.getByText('recording not in payload')).toBeTruthy());
-    expect(screen.getByText('browser')).toBeTruthy();
+    await waitFor(() => expect(screen.getByText('apps not in payload')).toBeTruthy());
     // read_only arrived as an empty array — that is a real answer, so every action is mutating
     expect(screen.queryByText('read_only not in payload')).toBeNull();
     expect(tagOn('screenshot')).toContain('mutating · requires approval');
-    expect(screen.getByText('9 apps · 9 OS actions · 0 recording ops')).toBeTruthy();
+    expect(screen.getByText('0 apps · 9 OS actions')).toBeTruthy();
   });
 
   it('drops the read-only/mutating tags entirely when read_only itself is missing', async () => {
-    mockFetch(ok({ apps: REAL.apps, os_actions: REAL.os_actions, recording: REAL.recording }));
+    mockFetch(ok({ apps: REAL.apps, os_actions: REAL.os_actions }));
     render(<DesktopAllowlistPanel />);
 
     await waitFor(() => expect(screen.getByText('read_only not in payload')).toBeTruthy());

@@ -238,7 +238,7 @@ def _real_sources(*bodies: tuple[str, str]) -> str:
 
     from agents.core.workspace import assistant
 
-    passages = [SimpleNamespace(text=text, title=title, document_id=n, chunk_id=n, page=None)
+    passages = [SimpleNamespace(text=text, title=title, document_id=n, chunk_id=n, page=None, ocr=False)
                 for n, (title, text) in enumerate(bodies, start=1)]
     return assistant.build_sources_block(passages, locale="ro")[0]
 

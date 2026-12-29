@@ -1,4 +1,4 @@
-"""Fresh app composition must register opted-in clarification on its live RPC."""
+"""A fresh app offers clarification on its live RPC, and the setting takes it away at once."""
 
 import asyncio
 import json
@@ -28,30 +28,31 @@ def _save_enabled(value):
         conn.close()
 
 
+def _offered(web):
+    return "clarify" in {tool["name"] for tool in web.orch.tool_rpc.tools()}
+
+
 @pytest.mark.parametrize("enabled", [True, False])
-def test_fresh_app_registration_follows_persisted_opt_in(isolated_settings, enabled):
+def test_fresh_app_offer_follows_the_persisted_setting(isolated_settings, enabled):
     from agents import web
 
     _save_enabled(enabled)
     with TestClient(web.app):
         assert web.orch.get_setting("channels.pending_inputs_enabled", False) is enabled
-        assert web.orch.tool_rpc.allows("clarify") is enabled
+        assert _offered(web) is enabled
         if enabled:
             assert web.orch.agent_tool_runtime._server is web.orch.tool_rpc
 
 
-def test_fresh_app_keeps_shipped_default_off(isolated_settings):
+def test_fresh_app_ships_with_questions_on_and_a_change_needs_no_restart(isolated_settings):
     from agents import web
 
     with TestClient(web.app):
-        assert web.orch.get_setting("channels.pending_inputs_enabled", False) is False
-        assert not web.orch.tool_rpc.allows("clarify")
-        _save_enabled(True)
-        web.orch.load_runtime_settings()
-        assert web.orch.get_setting("channels.pending_inputs_enabled") is True
-        assert not web.orch.tool_rpc.allows("clarify")  # registration is restart-to-apply
-    with TestClient(web.app):
-        assert web.orch.tool_rpc.allows("clarify")
+        assert web.orch.get_setting("channels.pending_inputs_enabled", False) is True and _offered(web)
+        for enabled in (False, True):
+            _save_enabled(enabled)
+            web.orch.load_runtime_settings()
+            assert _offered(web) is enabled
 
 
 def test_effective_setting_can_narrow_saved_opt_in(isolated_settings, monkeypatch):
@@ -69,7 +70,7 @@ def test_effective_setting_can_narrow_saved_opt_in(isolated_settings, monkeypatc
     with TestClient(web.app):
         assert settings_db.get_value("channels", "pending_inputs_enabled") is True
         assert web.orch.get_setting("channels.pending_inputs_enabled") is False
-        assert not web.orch.tool_rpc.allows("clarify")
+        assert not _offered(web)
 
 
 def test_initial_registered_spec_is_not_replaced(isolated_settings, monkeypatch):
@@ -110,8 +111,7 @@ def test_registered_handler_checks_live_disable(isolated_settings):
         assert service is not None
         web.orch._runtime_settings["channels.pending_inputs_enabled"] = False
         assert web.orch._pending_input_service() is None
-        assert web.orch.tool_rpc.allows("clarify")
         result = asyncio.run(web.orch.tool_rpc.handle({
             "tool": "clarify", "args": {"question": "No question may be sent"},
         }))
-        assert result["result"] == {"ok": False, "reason": "clarify_context_unavailable"}
+        assert result["ok"] is False and "result" not in result

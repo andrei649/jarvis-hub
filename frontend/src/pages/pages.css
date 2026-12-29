@@ -226,6 +226,7 @@
   transform: translate(var(--n-glance-shift-x), var(--n-glance-shift-y));
   overflow: auto;
 }
+.n-glance > .n-scope { padding-inline: 0; }
 .n-glance__top { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--n-s-4); font-size: var(--n-fs-label); color: var(--n-text-3); }
 .n-glance__brand { font-family: var(--n-font-title); font-size: var(--n-fs-own); font-weight: var(--n-w-bold); color: var(--n-text); }
 .n-glance__return { margin-left: auto; }

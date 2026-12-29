@@ -104,6 +104,14 @@ async def test_signed_compatible_primary_empty_restarts_full_consumer(rig, monke
 
 
 @pytest.mark.asyncio
+async def test_a_video_answer_that_shows_nothing_is_no_analysis(rig):
+    rig.video.model_client_factory = lambda backend, **kw: llm_async_client(
+        backend, transport=httpx.MockTransport(lambda _request: compatible("\u200b\u200b")), **kw)
+    result = await approved_run(rig)
+    assert result["status"] == "failed" and "\u200b" not in json.dumps(result, ensure_ascii=False), result
+
+
+@pytest.mark.asyncio
 async def test_signed_gemini_primary_empty_restarts_with_same_native_wire(rig, monkeypatch):
     monkeypatch.setenv("JARVIS_ROLE_VIDEO_EMPTY_RETRIES", "1")
     _local_gemini(monkeypatch)

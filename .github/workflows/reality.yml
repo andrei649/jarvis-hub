@@ -3,9 +3,9 @@ name: Reality Harness
 # ORIZONT 24 Track V1 — run each capability's *reality* contract against the real rail
 # (not a mock) and fail if a contract regresses. Additive and OFF the PR critical path:
 # it runs only on a schedule + on demand, never on pull_request, so it can never block a
-# merge. JARVIS_REALITY_HARNESS=1 also enables the *live* (keyed/networked) cases; today's
-# seeded cases are hermetic (the egress-policy rail), so this is the scaffold the per-
-# capability live contracts plug into as Track V fills in.
+# merge. JARVIS_REALITY_HARNESS=1 also enables the *live* cases; the two registered ones need
+# the owner's own model server and Chrome (local_live_reality.py), so here they answer that
+# they were not exercised on this host, which is neither a pass nor a red run.
 on:
   workflow_dispatch:
   schedule:

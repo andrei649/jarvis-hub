@@ -5,6 +5,7 @@ Loads agents.yaml and provides typed access to all config values.
 Also the single home for storage location + tunable limits (audit Q4).
 """
 
+import logging
 from pathlib import Path
 from typing import Optional
 
@@ -12,6 +13,9 @@ import yaml
 
 from agents.core.config_read_errors import report_unreadable
 from agents.core.paths import data_root  # config.py defines its own data_path() below
+from agents.core.yaml_fast import safe_load
+
+logger = logging.getLogger("jarvis.config")
 
 # ── storage location + tunable limits (Q4) ───────────────────────────────────
 # Root directory for on-disk state (JSON stores, SQLite DBs, logs). Override
@@ -30,10 +34,14 @@ def data_path(*parts: str) -> Path:
 
 class AgentConfig:
     def __init__(self, data: dict):
+        # Here, not at the top: it loads the whole llm package, and short processes import this
+        # module for its paths alone.
+        from agents.core.llm.model_config import agent_model
+
         self.id: str = data.get("id", "")
         self.name: str = data.get("name", self.id)
         self.status: str = data.get("status", "active")
-        self.model: str = data.get("model", "google/gemma-4-31b-a4b")
+        self.model: str = agent_model(data)
 
         channel_val = data.get("channel", "")
         if isinstance(channel_val, str):
@@ -75,8 +83,13 @@ class JarvisConfig:
         self.general: dict = {}
         self.plugins: dict = {}
         self.bench: dict = {}
+        #: H498: {agent id: what the administrator pinned over these files, and from which file}.
+        self.pinned: dict[str, dict] = {}
         self._has_good_config = False
+        self._tools_seen: tuple | None = None
+        self._tools_now: dict[str, list[str] | None] = {}
         self._load()
+        self._tools_seen = self._files_seen()
 
     def _load(self):
         from .env_config import env_flag
@@ -91,8 +104,7 @@ class JarvisConfig:
             raise FileNotFoundError(f"Config not found: {target_path}")
 
         try:
-            with open(target_path, "r", encoding="utf-8") as f:
-                data = yaml.safe_load(f)
+            data = safe_load(target_path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError(f"{target_path.name} must contain a mapping")
             agent_rows = data.get("agents", {})
@@ -122,6 +134,9 @@ class JarvisConfig:
                 from .agent_roster import merge_rows
 
                 merged_rows = merge_rows(agent_rows)
+            from . import managed_agents
+
+            merged_rows, pinned = managed_agents.over(merged_rows)
             agents = {}
             for agent_id, agent_data in merged_rows.items():
                 agents[agent_id] = AgentConfig({**agent_data, "id": agent_id})
@@ -135,10 +150,44 @@ class JarvisConfig:
             raise RuntimeError(f"Config {target_path} is unreadable; refusing startup") from exc
 
         self.agents = agents
+        self.pinned = pinned
         self.general = data.get("general", {}) or {}
         self.plugins = data.get("plugins", {}) or {}
         self.bench = {} if public_profile else (data.get("bench", {}) or {})
         self._has_good_config = True
+
+    def _files_seen(self) -> tuple:
+        """What the kernel says about the files the agents come from."""
+        from .agent_roster import roster_path
+        from .managed_scope import config_signature
+
+        seen: list = [config_signature()]
+        for path in (self.path, self.path.with_name("agents.public.yaml"), roster_path()):
+            try:
+                st = path.stat()
+            except OSError:
+                seen.append(None)
+            else:
+                seen.append((st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        return tuple(seen)
+
+    def live_tools(self, agent_id: str) -> list[str] | None:
+        """H672 — *agent_id*'s ``tools:`` list as its files say now, so that a tool taken out of it
+        is gone at the next call. Everything else an agent is waits for a restart. A file that
+        cannot be read keeps the last list, and is reported once."""
+        seen = self._files_seen()
+        if seen != self._tools_seen:
+            self._tools_seen = seen
+            try:
+                fresh = JarvisConfig(str(self.path))
+            except Exception:
+                logger.warning("the agents' tools lists could not be read again; the last ones hold", exc_info=True)
+            else:
+                # An agent that is not in the files any more runs until a restart, with its last list.
+                self._tools_now.update({ident: agent.tools for ident, agent in fresh.agents.items()})
+        if agent_id in self._tools_now:
+            return self._tools_now[agent_id]
+        return getattr(self.agents.get(agent_id), "tools", None)
 
     def get_promotion_rules(self) -> dict:
         """Derive bench-promotion rules from agents.yaml `bench:` entries that

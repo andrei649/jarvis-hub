@@ -15,6 +15,7 @@ from agents.core.hermes_runtime.policy import HermesGate, RuntimeDenied
 from agents.core.hermes_runtime.service import HermesRuntimeService, RuntimeUnavailable
 from agents.core.hermes_runtime.worker import native_rpc_completion
 from agents.core.kernel.binding import make_action_kernel
+from agents.core.observability.north_star import compute_north_star
 from agents.core.security.capability import CapabilityBroker, KillSwitch
 
 
@@ -99,6 +100,7 @@ async def test_canonical_approval_dispatches_exact_rpc_once(approvals):
     assert effects == [("shell.exec", {"command": "true"})], (queue.get(task_id).status, queue.verified_mediation_stats())
     assert runtime.list()["tasks"][0]["result"] == {
         "disposition": "completed", "value": {"ok": True}}
+    assert compute_north_star(queue, activation_state={})["north_star"]["total_accepted"] == 1
     with pytest.raises(RuntimeDenied):
         await runtime.decide(task_id, True)
 

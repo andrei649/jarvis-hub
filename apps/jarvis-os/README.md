@@ -24,6 +24,11 @@ the local application configuration for this installation and profile. Connect e
 installation separately. No vault or personal configuration is distributed with the app.
 The assistant view at `/os/?view=assistant` continues to use its own filtered index.
 Connecting the local map does not grant chat, Workshop, or cloud models additional note access.
+A note that the assistant leaves out, such as one with `privacy: private` in its header, is read for
+its links only. The map does not add its text to a chat, log, export or backup. Text that the assistant
+read before you marked the note private stays in the chats and backups made then. If the hub has an admin
+token, enter it once in the **Admin token** field of the `/admin` page: the map uses the token that this
+browser keeps, or your signed-in session.
 This viewer is desktop-only while mobile development is frozen.
 
 ## Quick Start
@@ -38,7 +43,7 @@ settings below apply to standalone mode. The integrated app hides the AI Connect
 
 **Keep a vault connected.** Set `NERVA_OS_VAULT_PATH` to the absolute vault directory in the hub's private environment. Named profiles read their own configuration. Set `NERVA_OS_REPOSITORY_DOCS=0` for a vault-only graph. Structured vaults require an explicit folder list in `NERVA_OS_VAULT_INCLUDE`. Separate relative paths with semicolons. Keep private areas in `NERVA_OS_VAULT_EXCLUDE`. Restart the hub after changing the configuration.
 
-Galaxy checks the local index every four seconds while the tab is visible. Large vaults can take longer to scan. Reopening the page uses the configured vault again. The sidebar counts indexed and filtered Markdown files within the allowed folders. Open **Which notes are included?** to see how many files matched each filter. The panel shows the first reason for each file and omits note names and text. If a note is missing, check its folder and whether the file is available locally. Galaxy filters out `*.local.md` files, including mixed-case names. A note with a `privacy` field needs the value `public` to qualify. Keep private labels intact. Unsupported front matter and file size can also keep notes out of the index. Folders outside the configured scope do not count toward the filtered total. A file that becomes available locally is checked again even if its size and timestamp stay the same.
+Galaxy checks the local index every four seconds while the tab is visible. Large vaults can take longer to scan. Reopening the page uses the configured vault again. The sidebar counts indexed and filtered Markdown files within the allowed folders. Open **Which notes are included?** to see how many files matched each filter. The panel shows the first reason for each file and none of its text. It names the files that could not be read, up to 50, so that you can mend them. A note marked private, and one whose unreadable header speaks of privacy, is only counted. A file over the size limit, or one that is not on this device, is named without being opened. If a note is missing, check its folder and whether the file is available locally. Galaxy filters out `*.local.md` files, including mixed-case names. A note with a `privacy` field needs the value `public` to qualify. Keep private labels intact. Unsupported front matter and file size can also keep notes out of the index. Folders outside the configured scope do not count toward the filtered total. A file that becomes available locally is checked again even if its size and timestamp stay the same.
 
 The first scan after upgrading rechecks previously filtered files and stores a reason in the derived SQLite index. If you return to an older build that writes the previous three-column cache, use a fresh index for that build. Leave the vault itself intact.
 
@@ -136,8 +141,9 @@ alone opens the note in Obsidian without attaching any text.
 
 Each capture creates a new file in the configured inbox. The default folder for a legacy vault is
 `08 Inbox`. Markdown with a private, restricted or unrecognized privacy value is
-hidden from the graph, direct reads, and retrieval. Unreadable or ambiguous headers
-are skipped. For standalone mode, set `vaultPath`, `vaultInclude`, `vaultExclude`,
+hidden from the graph, direct reads, and retrieval. Lists with one entry per line and
+unquoted text such as `Dinner (2024)` are read. Unreadable or ambiguous headers are skipped,
+for example a `|` block or an unquoted value with `: ` in it. For standalone mode, set `vaultPath`, `vaultInclude`, `vaultExclude`,
 `vaultInbox`, `projectIndex`, `projectIndexPath`, `projectRegisterDir`,
 `projectIndexSchema` and `vaultMode` in the private `apps/jarvis-os/config.json`.
 Use `"andrei_os"` to display only the vault.
@@ -229,7 +235,7 @@ Omit `q` for the opening of the note.
 | `/api/config` | POST | Save settings to `config.json` |
 | `/api/claude/login` | POST | Start the Claude Code CLI subscription sign-in |
 | `/api/chat` | POST | Vault-grounded chat through the provider chain |
-| `/api/tts` | POST | ElevenLabs speech, or a browser-speech fallback without a key |
+| `/api/tts` | POST | ElevenLabs speech, or a browser-speech fallback without a key. A voice ID other than the default one is spoken only after you tick its consent in Settings; each yes and no is kept with its date in `config.json` (`elevenlabsConsents`) |
 
 ## Key Capabilities
 
@@ -241,7 +247,7 @@ Omit `q` for the opening of the note.
 2. **Unified Multi-Platform AI Hub (`⚙️ Settings → AI Connections`)**
    - **Anthropic Subscription (Claude Code CLI `claude -p`)**: Optional cloud connector requiring explicit cloud chat consent. Click **Sign in with Claude Subscription** in Settings to authenticate via browser OAuth; sign-in alone does not enable chat dispatch.
    - **Local Ollama Runtime**: Auto-detects local models (`qwen3.5:4b`, `qwen3.5:0.8b`) at `http://127.0.0.1:11434` for immediate on-device private chat + RAG.
-   - **Cloud & Custom Connectors**: Ready for Anthropic Console API, OpenAI/ChatGPT, Google Gemini, OpenRouter / Bonobo RTX 5090 LM Studio, and ElevenLabs TTS.
+   - **Cloud & Custom Connectors**: Ready for Anthropic Console API, OpenAI/ChatGPT, Google Gemini, OpenRouter / Bonobo RTX 5090 LM Studio, and ElevenLabs TTS. Requests to `openrouter.ai` go only to providers that do not store or train on prompts; `"openrouterDataCollection": "allow"` in `config.json` lifts that.
 
 3. **Clean Homescreen + Dedicated `⚙️ Settings` Drawer**
    - Keeps the main galaxy homescreen focused on Search, Inspector, and Top Hubs while housing all **3D Galaxy Forces**, **Render Layers**, **Color Themes**, and **HUD Visibility Toggles** inside **⚙️ Settings → Visual Customizations**.

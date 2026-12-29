@@ -37,13 +37,28 @@ describe('KgPanel — knowledge-graph entity controls are live', () => {
     ).toBe(true));
   });
 
+  it('deletes an entity and adds a relation as the owner when their token is stored (H447)', async () => {
+    localStorage.setItem('hud.admin_token', 'adm');
+    const fn = mockFetch({ entities: [{ name: 'Acme', type: 'org' }], total: 1 });
+    render(<KgPanel />);
+    fireEvent.click(await screen.findByTitle('delete entity'));
+    for (const [field, value] of [['source', 'Dana'], ['relation', 'works_at'], ['target', 'Acme']]) {
+      fireEvent.change(screen.getByPlaceholderText(field), { target: { value } });
+    }
+    fireEvent.click(screen.getByText('add relation'));
+    const sent = () => fn.mock.calls.filter((c) => ['DELETE', 'POST'].includes(c[1]?.method))
+      .map((c) => [c[1].method, String(c[0]), c[1].headers['X-Admin-Token']]);
+    await waitFor(() => expect(sent()).toEqual([
+      ['DELETE', '/api/kg/entities/Acme', 'adm'], ['POST', '/api/kg/relations', 'adm']]));
+  });
+
   it('reviews an id before requesting a separate approval', async () => {
     localStorage.setItem('hud.admin_token', 'test-admin');
     const fn = vi.fn().mockImplementation((_url, init) => Promise.resolve({ ok: true, status: 200, json: async () =>
       init?.method === 'POST' && JSON.parse(init.body).confirm
         ? { ok: true, pending: '42' }
         : init?.method === 'POST'
-          ? { ok: true, id: 'fact-99', review: 'a'.repeat(64), tiers_available: true, items: [
+          ? { ok: true, id: 'fact-99', review: 'a'.repeat(64), tiers_available: true, situations: [], search_copies: [], unread_places: [], unmarked_copies: 0, items: [
               { id: 'fact-99', label: 'Original fact', depends_on: [], tier: 'long_term' },
               { id: 'child', label: 'Dependent fact', depends_on: ['fact-99', 'surviving'], tier: null },
             ] }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -26,4 +27,7 @@ def fake_engine(data: bytes, index: int, seconds: float) -> str:
         os._exit(7)
     if mode == "sleep_descendant":
         time.sleep(120)
+    pages = os.environ.get("NERVA_TEST_OCR_PAGES")
+    if pages:
+        return json.loads(pages)[index]
     return f"Scannedword page {index + 1}"

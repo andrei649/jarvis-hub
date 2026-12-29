@@ -174,6 +174,10 @@ class TranscriptWatcher:
         # Transcripts are untrusted input. The tasks are already hard-gated to
         # ask-tier (nothing auto-executes), but flag any prompt-injection patterns
         # so the owner SEES the taint on the approval card — an informed human gate.
+        from ..kernel.budget import one_request
+        from .irreversible import card_title
+        from .queue import intake_refusal
+
         injection_flags: list = []
         try:
             from ..security.quarantine import detect_injection
@@ -181,28 +185,33 @@ class TranscriptWatcher:
         except Exception:
             injection_flags = []
         enqueued = []
-        for item in items:
-            title = item["text"][:120]
-            payload = {
-                "system": tgt,
-                "text": item["text"],
-                "assignee": item["assignee"],
-                "source": source,
-                "action": "create_task",
-                "injection_flags": injection_flags,
-                "untrusted_source": True,
-            }
-            if self._enqueue is None:
-                enqueued.append({"title": title, "queued": False, **item})
-                continue
-            try:
-                task_id = self._enqueue(
-                    self.agent, "create_task", f"Task from {source or 'transcript'}: {title}",
-                    payload=payload, risk_tier=3, autonomy_level="ask", origin="generated")
-                enqueued.append({"title": title, "task_id": task_id, "queued": True, **item})
-            except Exception:
-                logger.warning("transcript task enqueue failed", exc_info=True)
-                enqueued.append({"title": title, "queued": False, **item})
+        # The whole transcript is one request of one person to the loop breaker.
+        with one_request():
+            for item in items:
+                title = item["text"][:120]
+                payload = {
+                    "system": tgt,
+                    "text": item["text"],
+                    "assignee": item["assignee"],
+                    "source": source,
+                    "action": "create_task",
+                    "injection_flags": injection_flags,
+                    "untrusted_source": True,
+                }
+                if self._enqueue is None:
+                    enqueued.append({"title": title, "queued": False, **item})
+                    continue
+                try:
+                    task_id = self._enqueue(
+                        self.agent, "create_task",
+                        card_title(f"Task from {source or 'transcript'}: {title}"),
+                        payload=payload, risk_tier=3, autonomy_level="ask", origin="generated")
+                    enqueued.append({"title": title, "task_id": task_id, "queued": True, **item})
+                except Exception as exc:
+                    logger.warning("transcript task enqueue failed", exc_info=True)
+                    enqueued.append({"title": title, "queued": False, **intake_refusal(exc), **item})
         return {"source": source, "target": tgt, "count": len(items),
                 "injection_flags": injection_flags, "suspicious": bool(injection_flags),
-                "items": enqueued}
+                "items": enqueued,
+                **({} if self._enqueue is None else {
+                    "enqueued": sum(row["queued"] for row in enqueued)})}

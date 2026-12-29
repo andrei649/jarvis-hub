@@ -182,13 +182,11 @@ def test_reinstall_places_exactly_the_package(tmp_path):
     assert _entries(mk) == ["swap"]
 
 
-def test_nested_package_layout_is_preserved(tmp_path):
+def test_a_folder_around_the_package_is_taken_off(tmp_path):
     mk = _mk(tmp_path)
     assert mk.install_from_zip(_pkg(("pkg/SKILL.md", "# Nested\n> A test skill.\n"), ("pkg/main.py", "x\n"))) is True
     installed = mk.skills_dir / "nested"
-    assert (installed / "pkg" / "SKILL.md").exists()
-    assert (installed / "pkg" / "EXTERNAL_SOURCE").exists()
-    assert (installed / "EXTERNAL_SOURCE").exists()
+    assert sorted(path.name for path in installed.iterdir()) == ["EXTERNAL_SOURCE", "SKILL.md", "main.py"]
 
 
 def test_a_non_zip_upload_is_refused_as_a_rejection(tmp_path):

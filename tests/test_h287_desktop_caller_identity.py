@@ -26,17 +26,26 @@ sys.path.insert(0, str(repo_root / "agents"))
 import pytest  # noqa: E402
 
 from agents.core.action_origin import bind_action_origin, reset_action_origin  # noqa: E402
+from agents.core.approval_outcomes import (  # noqa: E402
+    bind_approval_turn,
+    close_approval_turn,
+    open_approval_turn,
+)
 from agents.core.autonomy.executor import TaskExecutor  # noqa: E402
 from agents.core.autonomy.policy import AutonomyPolicy  # noqa: E402
 from agents.core.autonomy.queue import TaskQueue  # noqa: E402
 from agents.core.autonomy.worker import AutonomyWorker  # noqa: E402
 from agents.core.autonomy_coordinator import AutonomyCoordinator  # noqa: E402
 from agents.core.capability_actions import PerformContext  # noqa: E402
+from agents.core.commands import Principal  # noqa: E402
 from agents.core.desktop_drivers import DriverChoice  # noqa: E402
 from agents.core.desktop_operator import DesktopActionExecutor  # noqa: E402
 from agents.core.kernel import Decision, Verdict, authorize  # noqa: E402
 from agents.core.subagents import SubAgentManager  # noqa: E402
+from tests.test_cloud_image import cloud  # noqa: E402,F401
+from tests.test_cloud_image_tool import tool as image_hub  # noqa: E402,F401
 from tests.test_h277_smart_terminal_integration import runtime, use_real_kernel  # noqa: E402,F401
+from tests.test_image_mediation_composition import composed as local_image  # noqa: E402,F401
 
 STEPS = [
     {"action": "click", "args": {"name": "Save"}},
@@ -271,6 +280,172 @@ async def test_an_approved_desktop_action_run_under_another_identity_is_refused(
     assert rail.kernel.steps() == []
     # The row itself still says who asked.
     assert (refused.agent, refused.origin) == ("friday", "external")
+
+
+# ── a delegated request, on every rail that takes its own kernel decision ───────
+
+async def _delegated(tmp_path, ask, *, agent="pepper", parent="friday", origin="inbound"):
+    """What *ask* answers inside a real sub-agent *parent* started in a turn of *origin*."""
+    answers = {}
+
+    async def child(task, session_id, agent):
+        answers["it"] = await ask(agent)
+        return {"output": "asked"}
+
+    manager = SubAgentManager(
+        runner=child, cost_probe=dict, persist=False, halt_probe=lambda: None,
+        pause_path=tmp_path / "SPAWN_PAUSED", state_dir=tmp_path / "subagents")
+    token = bind_action_origin(origin)
+    try:
+        spawned = await manager.spawn("Tidy the notes", agent=agent, parent=parent)
+    finally:
+        reset_action_origin(token)
+    assert spawned["ok"] is True, spawned
+    return spawned["id"], answers["it"]
+
+
+async def _delegated_terminal(runtime, tmp_path, *, origin="generated"):  # noqa: F811
+    """A command a sub-agent asked for, in the owner's chat, on the real kernel."""
+    queue, _worker, orch, _sandbox, _seen = runtime
+    orch.intent_log = _Audit()
+    use_real_kernel(runtime)
+    turn = open_approval_turn(session_id="s", session_instance="i", principal=Principal(channel="web", admin=True),
+                              session_is_live=lambda *_: True)
+    token = bind_approval_turn(turn)
+    try:
+        spawn, answer = await _delegated(tmp_path, lambda agent: orch.tool_rpc.handle(
+            {"tool": "terminal_run", "args": {"target": "isolated-sandbox", "command": "printf hello"}}, actor=agent), origin=origin)
+    finally:
+        close_approval_turn(turn, token)
+    assert answer["reason"] == "approval_required", answer
+    return spawn, queue.get(answer["task_id"])
+
+
+async def test_a_sub_agents_command_is_traced_from_the_owners_chat_to_the_process(runtime, tmp_path):  # noqa: F811
+    queue, worker, orch, sandbox, _seen = runtime
+    spawn, card = await _delegated_terminal(runtime, tmp_path)
+    # The card names the child that asked and the agent it works for.
+    assert (card.agent, card.origin) == ("pepper", "generated")
+    assert card.title.endswith(f"asked by sub-agent {spawn} of friday: Tidy the notes")
+    who = queue.ask_context(card.id)["delegated"]
+    assert (who["spawn_id"], who["parent"]) == (spawn, "friday")
+    # It belongs to the conversation and the person the parent's turn was opened for.
+    asked_in = queue._conn.execute(
+        "SELECT o.session_id, o.session_instance, o.principal_key FROM chat_approval_tasks t"
+        " JOIN chat_approval_origins o ON o.origin_id=t.origin_id WHERE t.task_id=?", (card.id,)).fetchone()
+    assert tuple(asked_in) == ("s", "i", '["web-owner"]')
+
+    await worker.apply_decision(card.id, "accept", "user")
+    orch.intent_log.records.clear()
+    await worker.tick()
+
+    done = queue.get(card.id)
+    assert done.result["status"] == "ok", done.result
+    assert sandbox.commands == ["printf hello"]
+    assert orch.intent_log.decided_for("terminal.exec") == ["pepper"]
+
+
+async def test_a_sub_agent_does_not_launder_where_the_turn_came_from(runtime, tmp_path):  # noqa: F811
+    """A child of a turn that came from outside asks as that turn. The kernel does not take the
+    owner's approval of a terminal command from outside as leave to run it, asked directly or
+    through a child, and the child does not change that."""
+    queue, worker, orch, sandbox, _seen = runtime
+    _spawn, card = await _delegated_terminal(runtime, tmp_path, origin="inbound")
+    assert (card.agent, card.origin, card.payload["tainted"]) == ("pepper", "inbound", True)
+    await worker.apply_decision(card.id, "accept", "user")
+    await worker.tick()
+    assert queue.get(card.id).result["reason"] == "kernel_queued" and sandbox.commands == []
+
+
+@pytest.mark.parametrize("claimed", [{"agent": "friday"}, {"agent": "jarvis"}, {"origin": "external"},
+                                     {"title": "Tool 'terminal_run' via RPC"}],
+                         ids=["its-parent", "another-agent", "another-origin", "no-longer-delegated"])
+async def test_a_delegated_command_run_under_another_identity_is_refused(runtime, tmp_path, claimed):  # noqa: F811
+    queue, worker, orch, sandbox, _seen = runtime
+    _spawn, card = await _delegated_terminal(runtime, tmp_path)
+    execute = orch._test_coordinator._approved_desktop_tool_rpc_execute
+
+    async def under_another_identity(task):
+        return await execute(dataclasses.replace(task, **claimed))
+
+    worker.executor = TaskExecutor().register("toolrpc.terminal_run", under_another_identity).execute
+    await worker.apply_decision(card.id, "accept", "user")
+    orch.intent_log.records.clear()
+    await worker.tick()
+
+    refused = queue.get(card.id)
+    assert refused.result.get("reason") == "terminal_request_changed", refused.result
+    assert sandbox.commands == [] and orch.intent_log.decided_for("terminal.exec") == []
+    assert (refused.agent, refused.title) == (card.agent, card.title)
+
+
+@pytest.mark.parametrize("claimed", [{"agent": "friday"}, {"origin": "generated"}], ids=["its-parent", "a-cleaner-origin"])
+async def test_a_delegated_desktop_run_under_another_identity_is_refused(rail, tmp_path, claimed):
+    _spawn, answer = await _delegated(tmp_path, lambda agent: rail.orch.tool_rpc.handle(
+        {"tool": "desktop_run", "args": {"steps": STEPS}}, actor=agent))
+    execute = rail.coordinator._approved_desktop_tool_rpc_execute
+
+    async def under_another_identity(task):
+        return await execute(dataclasses.replace(task, **claimed))
+
+    rail.worker.executor = TaskExecutor().register("toolrpc.desktop_run", under_another_identity).execute
+    refused = await _approve_and_run(rail, answer["task_id"])
+    assert refused.result.get("reason") == "desktop_identity_mismatch", refused.result
+    assert rail.driver.calls == [] and rail.kernel.steps() == []
+
+
+async def test_a_sentence_a_sub_agent_wants_said_reaches_the_owner_with_its_name(runtime, tmp_path, monkeypatch):  # noqa: F811
+    from agents.core.media_director import DeviceRegistry, MediaDevice, MediaDirector, SessionBoard
+    from agents.core.routers import media_director
+    from agents.core.voice import speak_tool
+
+    for name in ("MEDIA_DIRECTOR", "UNIFIED_ACTION_API"):
+        monkeypatch.setenv(f"JARVIS_{name}", "1")
+    monkeypatch.setattr(speak_tool, "tts_installed", lambda: True)
+    devices = DeviceRegistry(path=None)
+    devices.register(MediaDevice(id="speaker-kitchen", name="Kitchen", kind="speaker", room="kitchen",
+                                 supports=("announce", "play"), room_default=True))
+    monkeypatch.setattr(media_director, "_director", MediaDirector(
+        registry=devices, sessions=SessionBoard(path=None), drivers={"speaker": object()},
+        local_roots=(tmp_path,), presence=lambda: None, presence_room="kitchen"))
+    queue, _worker, orch, _sandbox, _seen = runtime
+    use_real_kernel(runtime)
+    spawn, answer = await _delegated(tmp_path, lambda agent: orch.tool_rpc.handle(
+        {"tool": "speak", "args": {"text": "Dinner is ready", "target": "kitchen"}}, actor=agent))
+    assert answer["reason"] == "approval_required", answer
+    card = queue.get(answer["task_id"])
+    assert card.agent == "pepper" and "say aloud on speaker-kitchen" in card.title
+    assert card.title.count(f"asked by sub-agent {spawn} of friday: Tidy the notes") == 1
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("file_write", {"path": "notes/a.md", "content": "synthetic"}),
+    ("image_generate", {"cloud": True, "prompt": "blue square", "backend": "openai", "quality": "low"}),
+])
+async def test_the_other_tools_a_sub_agent_asks_for_reach_the_owner_with_its_name(
+        cloud, tmp_path, monkeypatch, request, tool, args):  # noqa: F811
+    monkeypatch.setenv("JARVIS_FILE_TOOLS", "1")
+    for name in ("JARVIS_FILE_ROOTS", "JARVIS_FILE_WRITE_ROOTS"):
+        monkeypatch.setenv(name, str(tmp_path))
+    image_hub = request.getfixturevalue("image_hub")  # noqa: F811 — built once the file tools are on
+    (tmp_path / "notes").mkdir()
+    if "path" in args:
+        args = {**args, "path": str(tmp_path / args["path"])}
+    spawn, answer = await _delegated(tmp_path, lambda agent: image_hub.server.handle(
+        {"tool": tool, "args": args}, actor=agent))
+    assert answer["reason"] == "approval_required", answer
+    card = cloud.queue.get(answer["task_id"])
+    assert card.agent == "pepper"
+    assert card.title.count(f"asked by sub-agent {spawn} of friday: Tidy the notes") == 1
+
+
+async def test_a_local_image_a_sub_agent_asks_for_reaches_the_owner_with_its_name(local_image, tmp_path):  # noqa: F811
+    spawn, answer = await _delegated(tmp_path, lambda agent: local_image.orch.tool_rpc.handle(
+        {"tool": "image_generate", "args": {"prompt": "blue boat"}}, actor=agent))
+    assert answer["reason"] == "approval_required", answer
+    card = local_image.queue.get(answer["task_id"])
+    assert card.agent == "pepper"
+    assert card.title.count(f"asked by sub-agent {spawn} of friday: Tidy the notes") == 1
 
 
 # ── the terminal rail already holds both; these pin it on the real kernel ───────

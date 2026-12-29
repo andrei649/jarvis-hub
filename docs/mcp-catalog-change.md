@@ -25,8 +25,10 @@ synthetic. The test contacts no account or external service.
 The changed schema keeps the tool name and description but adds an optional
 `scope` argument. That changes the raw definition digest. A release for the old
 malicious definition cannot release the new one. For ToolRPC writes, the card's
-existing `class` field carries the reviewed digest. Execution derives it again
-from the current server listing. The bridge also passes the digest to Nerva's
+existing `class` field carries a digest of the reviewed definition, the server's
+address or command, and its grant id, which an edit, a revoke, a sign-in, a
+sign-out or a remove-and-add-again changes. Execution derives it again from the
+current server. The bridge also passes the digest to Nerva's
 last outbound dispatch check, so a reconnect between the card check and the
 send cannot reuse the old approval.
 
@@ -43,18 +45,34 @@ hash passes preview. The shared launch policy refuses its command on confirmed
 install. The test checks that no server is saved or started and no secrets
 are stored.
 
+`tests/test_h555_catalog_across_restart.py` starts one hub twice on the same data
+and applies the same checks to a malicious catalog entry and to a definition
+that changed while the hub was down. It runs in ordinary CI with a scripted
+stdio server.
+
+| Before the restart | After the restart |
+| --- | --- |
+| Catalog entry with a forbidden command refused at install | The same command added to the saved list, bare or behind `env`, refused at spawn for the same reason |
+| Clean tool offered and called | Now lists a malicious description: withheld with the finding that another tool got on first sight |
+| Malicious tool withheld, then released by the owner | Its schema changed: the release no longer applies and the call is refused |
+| Clean tool offered | Unchanged: still offered and called |
+
+The scan sees a definition, not intent. A changed definition with nothing
+malicious in it is offered again, and any approval given for the old one no
+longer runs.
+
 ```powershell
 python -m pytest tests/test_h554_mcp_outbound_gate.py tests/test_h555_mcp_guard.py -q -p no:cacheprovider
 ```
 
-For the process-level proof, run this optional suite with a separate SDK
-interpreter. Nerva's runtime dependencies do not change.
+The CI job `mcp-independent-peer` runs the process-level proof. To run it
+yourself, use a separate SDK interpreter. Nerva's runtime dependencies do not change.
 
 ```powershell
 $scratch = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 py -3.12 -m venv (Join-Path $scratch 'sdk-venv')
 $sdkPython = Join-Path $scratch 'sdk-venv/Scripts/python.exe'
-& $sdkPython -m pip install 'mcp==1.22.0'
+& $sdkPython -m pip install --require-hashes -r tests/fixtures/mcp_sdk_peer/requirements.lock
 $env:NERVA_MCP_SDK_PYTHON = $sdkPython
 $env:JARVIS_HOME = Join-Path $scratch 'nerva-home'
 $env:JARVIS_USER_HOME = Join-Path $scratch 'user-home'
@@ -65,7 +83,7 @@ $env:PYTHON_DOTENV_DISABLED = '1'
 python -m pytest tests/test_h555_independent_catalog.py -q -p no:cacheprovider
 ```
 
-Without `NERVA_MCP_SDK_PYTHON`, pytest skips these optional process-level
+Without `NERVA_MCP_SDK_PYTHON`, pytest skips these process-level
 checks. They do not prove protection against a hostile same-user process,
 Streamable HTTP behavior, or every possible form of prompt injection. The
 scanner's individual patterns and the admin catalog installation path have

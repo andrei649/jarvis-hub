@@ -15,10 +15,10 @@ def _claim_in_process(path: str, ready, start, results) -> None:
     store = ReliabilityStore(path)
     original = store._insert
 
-    def delayed_insert(channel, target, key, state, attempt, error, text, now):
+    def delayed_insert(channel, target, key, state, *rest):
         if state == delivery_ledger.STATE_PENDING:
             time.sleep(0.3)
-        return original(channel, target, key, state, attempt, error, text, now)
+        return original(channel, target, key, state, *rest)
 
     store._insert = delayed_insert
     ready.put(True)

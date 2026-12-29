@@ -19,20 +19,34 @@ this engine is the deterministic, hermetically-verifiable core.
 
 from __future__ import annotations
 
+import math
+
 DISCLAIMER = (
     "Informational only — not financial advice. Figures derive from the data you provided; "
     "verify independently. Any trade or transfer requires your explicit approval."
 )
 
 
+#: More than this is no price and no quantity: the value of a thousand such positions still adds up to a number.
+_MOST = 1e100
+
+
 def _num(x) -> float | None:
-    """Best-effort float, or None (an absent/garbage quote must never become a fake price)."""
+    """Best-effort float, or None (an absent/garbage quote must never become a fake price).
+
+    NaN is how many price series write a gap: it is absent, and compares false to every bound."""
     try:
         if x is None or isinstance(x, bool):
             return None
-        return float(x)
-    except (TypeError, ValueError):
+        value = float(x)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return value if math.isfinite(value) and abs(value) <= _MOST else None
+
+
+def _show(x: float) -> str:
+    """A price as written: ``:g`` alone keeps six digits and prints 12499.99 as 12500."""
+    return f"{x:.12g}"
 
 
 def _quote_map(quotes) -> dict[str, float]:
@@ -72,11 +86,11 @@ def evaluate_watchlist(watches, quotes) -> list[dict]:
         if price is None:
             status, msg = "no_quote", f"{sym}: no quote supplied"
         elif low is not None and price < low:
-            status, msg = "below", f"{sym} {price:g} below {low:g}"
+            status, msg = "below", f"{sym} {_show(price)} below {_show(low)}"
         elif high is not None and price > high:
-            status, msg = "above", f"{sym} {price:g} above {high:g}"
+            status, msg = "above", f"{sym} {_show(price)} above {_show(high)}"
         else:
-            status, msg = "in_band", f"{sym} {price:g} within band"
+            status, msg = "in_band", f"{sym} {_show(price)} within band"
         alerts.append({
             "symbol": sym, "price": price, "low": low, "high": high,
             "status": status, "breached": status in ("below", "above"),
@@ -136,7 +150,7 @@ def daily_brief(watches=None, quotes=None, positions=None) -> dict:
     else:
         headline = (
             f"{len(alerts)} watch(es) · {breached} breached · "
-            f"net worth {snap['net_worth']:g}"
+            f"net worth {_show(snap['net_worth'])}"
         )
     return {
         "headline": headline,

@@ -217,6 +217,48 @@ def test_mock_active_plugin_is_degraded_and_egress_violation_is_attention(monkey
     assert nodes["plugins"]["status"] == "attention"
 
 
+# ── the source behind each status ─────────────────────────────────────────────
+
+
+def _feed_over_http(monkeypatch, orch):
+    """GET /api/system-map, as the map page and the desktop panel read it."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agents.core.routers._deps import user_guard
+
+    monkeypatch.setattr(sm, "get_orch", lambda: orch)
+    app = FastAPI()
+    app.include_router(sm.router)
+    app.dependency_overrides[user_guard] = lambda: None
+    r = TestClient(app).get("/api/system-map")
+    assert r.status_code == 200
+    return r.json()
+
+
+@pytest.mark.parametrize("make_orch", [
+    lambda: None,
+    lambda: _fake_orch(traces=[_trace()]),
+    lambda: _fake_orch(llm_router=_llm_router(local=False, cloud=True), plugins={"tuya": _DegradedPlugin()}),
+    lambda: _fake_orch(llm_router=_RaisingRouter()),
+], ids=["not started", "healthy", "degraded", "raising reader"])
+def test_every_node_with_a_known_status_names_its_source(monkeypatch, make_orch):
+    nodes = _feed_over_http(monkeypatch, make_orch())["nodes"]
+    known = {nid: n for nid, n in nodes.items() if n["status"] != "unknown"}
+    assert "orch" in known and "web" in known
+    unnamed = [nid for nid, n in known.items() if not str(n["evidence"] or "").strip()]
+    assert not unnamed, f"a status is shown without its source: {unnamed}"
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_the_local_model_status_is_traced_to_the_reading_it_names(monkeypatch, local):
+    node = _feed_over_http(monkeypatch, _fake_orch(llm_router=_llm_router(local=local)))["nodes"]["local"]
+    # The named source and the status move together: change the reading, and the status follows.
+    assert node["evidence"] == "hybrid_router.local"
+    assert node["stats"]["available"] is local
+    assert node["status"] == ("ok" if local else "attention")
+
+
 # ── edges: real counters, honest absence ─────────────────────────────────────
 
 

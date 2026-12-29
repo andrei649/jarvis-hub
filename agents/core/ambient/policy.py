@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..security.store_seal import SealedConnection
+
 
 class DecisionRung(StrEnum):
     IGNORE = "ignore"
@@ -190,7 +192,8 @@ class AttentionLedger:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         db: sqlite3.Connection | None = None
         try:
-            db = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
+            db = sqlite3.connect(self.path, timeout=5, check_same_thread=False,
+                                 factory=SealedConnection)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA journal_mode=WAL")

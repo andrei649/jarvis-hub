@@ -1,11 +1,13 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { apiGet } from './api/client';
 import { readChatView } from './chat-window';
+import { gatewayChannel } from './gateway';
 import { defineStrings, fmt, pick } from './frame/strings';
 import { TALK_STRINGS } from './home/talk/strings';
 import { fmtTimeShort } from './primitives';
 import { boardSources } from './board-sources';
-import { savedToolOutcomes } from './home/talk/tool-outcomes';
+import { cutOffReply, savedToolOutcomes } from './home/talk/tool-outcomes';
+import { closeNotes, notifyOwner, noteWanted, onNotePrefs } from './notifications';
 import type { SessionRecovery } from './session-recovery';
 import { useAppearanceContext } from './theme/appearance-context';
 
@@ -14,6 +16,8 @@ type Capabilities = { compositor: string; positioning: boolean; alwaysOnTop: boo
 function bridge() { return (window as any).__TAURI__?.core; }
 export function isFloatingDesktop() { return !!bridge() && new URLSearchParams(window.location.search).get('desktop') === 'floating'; }
 export function hasDesktopBridge() { return !!bridge(); }
+/** The shell's one separate chat window, brought to the front. */
+export async function showFloatingChat() { await bridge().invoke('desktop_action', { action: 'show' }); }
 // H222: tell the shell's tray whether this window has Nerva listening (and active HUD
 // language when known). Only a change is sent; a refused call is sent again next time.
 let lastListening = '';
@@ -29,7 +33,7 @@ export function setDesktopListening(state: string, lang?: string) {
 }
 export function notifyDesktopConversation() {
   if (!bridge() || typeof BroadcastChannel === 'undefined') return;
-  const channel = new BroadcastChannel('nerva-desktop-conversation');
+  const channel = new BroadcastChannel(gatewayChannel('nerva-desktop-conversation'));
   channel.postMessage('changed'); channel.close();
 }
 // Only invalidation crosses windows; credentials and messages stay in the existing
@@ -68,8 +72,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
         setMessages(r.turns.map((tn: any) => ({ role: tn.role === 'user' ? 'user' : 'agent', who: tn.agent_id || 'jarvis', role_label: '', text: tn.content, ts: fmtTimeShort(new Date(tn.timestamp || Date.now())),
           ...(tn.role === 'user' && !('foreign_origin' in tn) && !('tainted' in tn) ? {
             boardSources: boardSources(tn.board_sources),
-            ...(typeof tn.interrupted_reply?.text === 'string' && tn.interrupted_reply.text
-              ? { interruptedReply: { text: tn.interrupted_reply.text, truncated: tn.interrupted_reply.truncated === true } } : {}),
+            ...(cutOffReply(tn.interrupted_reply) ? { interruptedReply: cutOffReply(tn.interrupted_reply) } : {}),
             ...(tn.tool_outcomes ? { toolOutcomes: savedToolOutcomes(tn.tool_outcomes) } : {}),
           } : {}) })));
       }).catch((error: unknown) => {
@@ -85,7 +88,7 @@ export function useDesktopConversation(setMessages: (messages: any[]) => void, b
     resume.current = () => { if (sync.current.pending) refresh(); };
     // Keep subscribers alive across busy changes so queued channel delivery is
     // not discarded by closing the channel during the busy-to-idle commit.
-    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('nerva-desktop-conversation');
+    const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(gatewayChannel('nerva-desktop-conversation'));
     if (channel) channel.onmessage = refresh;
     window.addEventListener('focus', refresh);
     window.addEventListener('nerva-desktop-handoff', refresh);
@@ -166,7 +169,8 @@ export function useQuickEntryFocus() {
   }, []);
 }
 // H181: the main HUD window watches the pending approvals it can already read and asks
-// the shell for a native notification for each new one. The shell only says so; its
+// the shell for a native notification for each new one. In a browser it asks the browser
+// instead, once the owner turned that on (notifications.ts). Either only says so; its
 // click opens the Decision Inbox, where the owner decides on the normal card. Without
 // an admin session (401/403) the watch stops: no credential, no notifications.
 export const DECISION_POLL_MS = 20000;
@@ -174,8 +178,12 @@ export function useDesktopDecisionNotifications(enabled: boolean) {
   const appearance = useAppearanceContext();
   const titleRef = useRef(pick(DESKTOP_STRINGS, appearance?.preferences.lang).decisionTitle);
   titleRef.current = pick(DESKTOP_STRINGS, appearance?.preferences.lang).decisionTitle;
+  const language = useRef(appearance?.preferences.lang ?? 'en');
+  language.current = appearance?.preferences.lang ?? 'en';
+  const inBrowser = useSyncExternalStore(onNotePrefs, () => noteWanted('approval'));
   useEffect(() => {
-    if (!enabled || !bridge() || isFloatingDesktop()) return;
+    const native = !!bridge();
+    if (!enabled || !(native || inBrowser) || isFloatingDesktop()) return;
     let stopped = false;
     let seen: Set<string> | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -187,6 +195,14 @@ export function useDesktopDecisionNotifications(enabled: boolean) {
         if (seen === null) {
           // What was already waiting when the HUD opened is on the wall in front of the owner.
           seen = new Set(pending.map((task) => String(task?.id ?? '')));
+        } else if (!native) {
+          const waiting = new Set(pending.map((task) => Number(task?.id)));
+          const fresh = pending.filter((task) => Number.isSafeInteger(task?.id) && task.id > 0 && !seen!.has(String(task.id)));
+          for (const task of fresh) seen.add(String(task.id));
+          void notifyOwner(fresh.map((task) => ({ kind: 'approval' as const, key: String(task.id), card: task.id })), language.current);
+          // decided meanwhile, here or elsewhere: nothing waits behind that notification any more
+          // (a full list is only the first hundred, so what it leaves out may still wait)
+          if (pending.length < 100) void closeNotes((note) => note.open === 'decisions' && (note.card ? !waiting.has(note.card) : !waiting.size));
         } else {
           for (const task of pending) {
             const id = String(task?.id ?? '');
@@ -204,5 +220,5 @@ export function useDesktopDecisionNotifications(enabled: boolean) {
     };
     void poll();
     return () => { stopped = true; if (timer) clearTimeout(timer); };
-  }, [enabled]);
+  }, [enabled, inBrowser]);
 }

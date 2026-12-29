@@ -272,7 +272,7 @@ _HEAVY_ROOTS = frozenset({
     "faster_whisper", "torch", "ctranslate2", "transformers", "sentence_transformers",
     "cv2", "numpy", "scipy", "pandas", "sklearn", "onnxruntime", "llama_cpp",
     "whisper", "matplotlib", "PIL", "tensorflow", "chromadb", "qdrant_client",
-    "neo4j", "spacy", "edge_tts", "kokoro", "librosa", "soundfile", "ultralytics",
+    "neo4j", "spacy", "edge_tts", "kokoro", "kokoro_onnx", "av", "librosa", "soundfile", "ultralytics",
 })
 # Local modules that import one of the above at module scope, so importing THEM
 # costs the same.
@@ -427,7 +427,7 @@ async def test_session_stats_counts_vectors_off_the_event_loop():
     mgr._lock = asyncio.Lock()
     mgr.vectors = _SlowStore()
     mgr.agent_contexts = {}
-    mgr.conversation = SimpleNamespace(sessions={"s": [1, 2]}, current_session_id="s")
+    mgr.conversation = SimpleNamespace(sessions={"s": [1, 2]}, evicted={}, current_session_id="s")
 
     # The loop must stay responsive while the count is in flight.
     ticks = 0
@@ -461,7 +461,7 @@ async def test_session_stats_reports_an_unreachable_vector_store_as_unknown():
     mgr._lock = asyncio.Lock()
     mgr.vectors = _DeadStore()
     mgr.agent_contexts = {}
-    mgr.conversation = SimpleNamespace(sessions={"s": [1, 2]}, current_session_id="s")
+    mgr.conversation = SimpleNamespace(sessions={"s": [1, 2]}, evicted={}, current_session_id="s")
 
     stats = await mgr.get_session_stats()
     assert stats["vectors"] is None

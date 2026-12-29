@@ -13,9 +13,12 @@ OAuth) and approval-held, per MOONSHOT §5.
 """
 
 import asyncio
+import copy
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
@@ -138,6 +141,61 @@ def test_no_publish_route_exists_anywhere_on_this_router():
     is owner-gated and publication stays kernel/approval-held."""
     paths = {r.path for r in creative_router.router.routes}
     assert not any(p.endswith("/publish") or p.endswith("/upload") for p in paths)
+
+
+# ── the body the HUD panel sends ──────────────────────────────────────────────
+# frontend/src/test/publish-readiness-panel.test.tsx asserts that the filled-in
+# panel sends exactly this file, so a ready answer here is one the screen gets.
+_PANEL_REQUEST = json.loads(
+    (repo_root / "tests" / "fixtures" / "publish_panel_request.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.fixture(scope="module")
+def hub():
+    from fastapi.testclient import TestClient
+
+    from agents import web
+
+    return TestClient(web.app, raise_server_exceptions=False)
+
+
+def test_the_body_the_panel_sends_gets_a_ready_unpublished_package(hub):
+    r = hub.post("/api/creative/publish/package", json=_PANEL_REQUEST)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["violations"] == []
+    assert body["warnings"] == [], "every asset field the panel sends is one the server reads"
+    assert body["ready_for_approval"] is True
+    assert body["asset"] == _PANEL_REQUEST["asset"]
+    assert body["release_payload"]["filename"] == "finished-cut.mp4"
+    assert body["publish_state"] == "kernel-held"
+
+    check = hub.post("/api/creative/publish/checklist", json=_PANEL_REQUEST).json()
+    assert all(c["ok"] for c in check["checklist"])
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("artifact_id", "", "missing asset artifact_id"),
+    ("filename", "", "missing asset filename"),
+    ("filename", "finished-cut.mov", "asset filename format mismatch: expected .mp4"),
+    ("media_type", "video/quicktime", "asset media type must be one of: video/mp4"),
+    ("bytes", None, "missing asset bytes"),
+    ("bytes", 0, "asset bytes must be a positive integer"),
+    ("bytes", "7 MB", "asset bytes must be a positive integer"),
+    ("duration_seconds", None, "missing asset duration_seconds"),
+    ("duration_seconds", "1:01", "asset duration_seconds must be a non-negative number"),
+    ("duration_seconds", 601, "asset duration exceeds 600 seconds (601)"),
+    pytest.param("duration_seconds", 10 ** 400, "asset duration_seconds must be finite", id="huge-duration"),
+])
+def test_a_file_that_is_not_ready_gets_its_one_exact_reason(hub, field, value, reason):
+    body = copy.deepcopy(_PANEL_REQUEST)
+    body["asset"][field] = value
+    r = hub.post("/api/creative/publish/package", json=body)
+    assert r.status_code == 200
+    assert r.json()["violations"] == [reason]
+    assert r.json()["ready_for_approval"] is False
+    assert r.json()["release_payload"] is None
 
 
 def test_http_roundtrip():

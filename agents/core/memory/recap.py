@@ -60,8 +60,11 @@ def tool_line(names: list[str]) -> str:
         return ""
     distinct = list(dict.fromkeys(names))
     shown = ", ".join(distinct[:MAX_TOOL_NAMES]) + (", …" if len(distinct) > MAX_TOOL_NAMES else "")
-    word = "call" if len(names) == 1 else "calls"
-    return f"[{len(names)} tool {word}: {shown}]"
+    from ..owner_language import say
+
+    one = len(names) == 1
+    return say(f"[{len(names)} tool {'call' if one else 'calls'}: {shown}]",
+               f"[{len(names)} {'apel de unealtă' if one else 'apeluri de unelte'}: {shown}]")
 
 
 def _exchanges(turns: list[dict]) -> list[list[dict]]:
@@ -85,6 +88,8 @@ def render_recap(turns: list[dict] | None, *, exchanges: int = DEFAULT_EXCHANGES
     exchange is a list of ``{"role", "agent", "text", "tools", "tool_calls"}`` entries,
     and ``text`` is the same recap as plain lines for a chat channel. Never calls a model.
     """
+    from ..owner_language import say
+
     exchanges = max(1, min(int(exchanges or DEFAULT_EXCHANGES), MAX_EXCHANGES))
     max_chars = max(20, min(int(max_chars or DEFAULT_TURN_CHARS), MAX_TURN_CHARS))
     groups = _exchanges(list(turns or []))
@@ -105,16 +110,18 @@ def render_recap(turns: list[dict] | None, *, exchanges: int = DEFAULT_EXCHANGES
             }
             entries.append(entry)
             if role == "user":
-                lines.append(f"● you: {entry['text']}")
+                lines.append(say("● you: ", "● tu: ") + entry["text"])
             else:
                 speaker = entry["agent"] or "nerva"
                 tail = f"  {tool_line(names)}" if names else ""
                 lines.append(f"◆ {speaker}: {entry['text']}{tail}")
         rendered.append(entries)
     if not rendered:
-        text = "Nothing to recap yet: this conversation has no turns."
+        text = say("Nothing to recap yet: this conversation has no turns.",
+                   "Nimic de recapitulat încă: conversația aceasta nu are mesaje.")
     else:
-        head = (f"Previous conversation (the last {len(rendered)} of {len(groups)} exchanges):"
-                if len(groups) > len(rendered) else "Previous conversation:")
+        head = (say(f"Previous conversation (the last {len(rendered)} of {len(groups)} exchanges):",
+                    f"Conversația de până acum (ultimele {len(rendered)} din {len(groups)} schimburi de mesaje):")
+                if len(groups) > len(rendered) else say("Previous conversation:", "Conversația de până acum:"))
         text = "\n".join([head, *lines])
     return {"exchanges": rendered, "shown": len(rendered), "total": len(groups), "text": text}

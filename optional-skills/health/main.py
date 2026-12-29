@@ -12,6 +12,7 @@ Commands (see get_commands):
 
 import logging
 import os
+import re
 
 logger = logging.getLogger("jarvis.skills.health")
 
@@ -63,6 +64,15 @@ def process_metrics(payload: dict) -> dict:
 
 # ── Skill commands ──────────────────────────────────────────────────
 
+def takes(command: str, args: str) -> bool:
+    """Whether the words after a command word are for this skill (see the skill loader): "analyze
+    7, 8, 6" and "summary 7 days" are, "summary of this article" is for an agent."""
+    if command == "summary":
+        return bool(re.fullmatch(r"\d{1,4}(?: (?:days?|zile))?[ .?!]*", args.strip().lower()))
+    parts = [part.strip() for part in args.replace(";", ",").split(",") if part.strip()]
+    return bool(parts) and len(_parse_numbers(args)) == len(parts)
+
+
 def _parse_numbers(args: str) -> list[float]:
     out = []
     for tok in (args or "").replace(";", ",").split(","):
@@ -89,6 +99,12 @@ async def analyze(args: str, context: dict = None) -> str:
     )
 
 
+class _NoAnswer(str):
+    """Why the service gave nothing: a scheduled round does not count it as a check that was done."""
+
+    no_answer = True
+
+
 async def summary(args: str, context: dict = None) -> str:
     """`summary [days]` — pull a health summary from the bridge."""
     days = 1
@@ -100,9 +116,11 @@ async def summary(args: str, context: dict = None) -> str:
         data = await plugin.get_summary(days=days)
     except Exception as e:
         logger.warning(f"Apple Health bridge unreachable: {e}")
-        return "Bridge-ul Apple Health nu răspunde — verifică APPLE_HEALTH_BRIDGE_URL."
+        return _NoAnswer("Bridge-ul Apple Health nu răspunde — verifică APPLE_HEALTH_BRIDGE_URL.")
+    if getattr(plugin, "answered", None) is False:
+        return _NoAnswer("Bridge-ul Apple Health nu răspunde — verifică APPLE_HEALTH_BRIDGE_URL.")
     if not data:
-        return "Nu am date de sănătate momentan."
+        return _NoAnswer("Nu am date de sănătate momentan.")
     parts = [f"{k}: {v}" for k, v in data.items()]
     return "Sumar sănătate — " + ", ".join(parts)
 

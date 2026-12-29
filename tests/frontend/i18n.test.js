@@ -25,6 +25,14 @@ describe('_t', () => {
     expect(env.window._t('does.not.exist')).toBe('does.not.exist');
   });
 
+  it('shows the English text where Romanian has none, or a blank one (H136)', () => {
+    const env = boot({ lang: 'ro' });
+    env.window.eval("delete LOCALES.ro['app.tab_agents']; LOCALES.ro['app.tab_systems'] = ' ';");
+    expect(env.window._t('app.tab_agents')).toBe('Agents');
+    expect(env.window._t('app.tab_systems')).toBe('Systems');
+    expect(env.window._t('app.loading')).toBe('SE INIȚIALIZEAZĂ JARVIS HUB…');
+  });
+
   it('serves English strings when locale is en', () => {
     const env = boot({ lang: 'en' });
     env.window.setLocale('en');

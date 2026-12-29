@@ -1,6 +1,6 @@
 # HUD v2 — Remaining work (next PR)
 
-Desktop Company Room offers an explicit [task completion check](../automations-operations.md#verify-an-approved-goal) before approval. Native mobile remains frozen. Independent output checks and replanning remain open.
+Desktop Company Room proposes a goal with [checks the hub looks at, gates and a number of attempts](../automations-operations.md#verify-an-approved-goal). Native mobile remains frozen.
 
 Desktop Chat and Jobs show [scheduled configuration problems](../automations-operations.md#check-a-job-before-it-starts) with an explicit recheck. Repair and resume are separate decisions.
 
@@ -38,13 +38,13 @@ page. In **Options**, enable reconnect or **Hold follow-ups** independently.
 The latter keeps later typed messages in the tab for individual release. A short interruption can now recover
 ordered events without submitting the prompt again. A notice above the input
 explains the retry. If the window ends or the hub can no longer resume,
-check the fragment and activity before repeating work. Owners can also opt into [saved fragments](../chat-reconnect.md#read-an-interrupted-answer-after-reopening)
-and reopen recent interrupted text after a reload or hub restart. Desktop users can separately enable
+check the fragment and activity before repeating work. The owner reads [saved fragments](../chat-reconnect.md#read-an-interrupted-answer-after-reopening)
+of recent interrupted replies after a reload or hub restart, by default. Desktop users can separately enable
 [encrypted browser copies](../chat-reconnect.md#recover-unsent-text) of
 the composer and held text. Unlocking is read-only. Live generation,
 attachments and automatic queue restoration remain open. Mobile stays frozen.
 
-The optional desktop hub copy includes [tool outcomes](../chat-reconnect.md#check-what-an-interrupted-tool-did)
+The copy on the hub includes [tool outcomes](../chat-reconnect.md#check-what-an-interrupted-tool-did)
 under recent questions. Reopen as the owner for a fresh check of signed file
 receipts. Keep unknown effects visible. Other action paths and native mobile
 still need separate evidence.
@@ -67,9 +67,13 @@ Owners can [branch a retained chat and move a conversation](../hermes-preview.md
 
 Owners can [browse by source and recorded tool calls](../hermes-preview.md#browse-by-source-and-recorded-calls) in desktop Sessions and the terminal. The optional owner page projection leaves the recent guest and native mobile lists unchanged. Mobile remains frozen.
 
-Owners can [order local conversation alternatives](../DAILY_USE_P0.md#try-another-model-on-the-same-local-server) in desktop Model Setup or the CLI. GET and PUT `/api/admin/local-fallbacks` review and replace the profile list. Native mobile remains frozen.
+Owners can [order fallback models, local or cloud](../model-fallbacks.md#order-the-fallback-models) in desktop Model Setup or the CLI. GET and PUT `/api/admin/local-fallbacks` review and replace the profile list. Native mobile remains frozen. The same card names the models that [rest after a failure](../model-fallbacks.md#a-model-that-failed-rests) and ends their rests (DELETE `/api/admin/local-fallbacks/rests`). Task models opens the same card for the list of one background task (`?task=`).
+
+The terminal model menu (`nerva model --pick`) [chooses built-in cloud models](../model-fallbacks.md#choose-a-model) through GET and PUT `/api/admin/llm/builtin-models`. The desktop chooses the same models in Settings, Models and in Integrations; no new screen is needed. Native mobile remains frozen.
 
 The [local task model menu](../DAILY_USE_P0.md#choose-the-local-model-for-a-side-task) is available in desktop Model Setup and the CLI. The admin editor changes one reviewed task at a time through GET and PUT `/api/admin/task-models`. Network Monitor identifies recorded attempts by task when available. The chat model stays separate. Native mobile remains frozen.
+
+December 23 · H144, H379 · Console → Admin → **Model Panel** (`ModelPanel`) edits the main model, each background task and the ensembles in one place, through GET and PUT `/api/model/auxiliary` for background routes. A card per model shows its tokens and cost with a **Use as** menu that fills the matching editor for review. Rows whose text leaves the machine carry an EGRESS mark. The panel reads again when the window gets the focus back. Native mobile remains frozen.
 
 December 8 · SW-03 · If a text send fails because its conversation disappeared, choose **Open current chat** to read the current history. Review the recipient, then use **Restore message** in an empty composer. Send it yourself when ready. Save a newer draft before clearing the field. The recovery copy covers plain typed text in this tab only. Copy anything you need before reloading, changing accounts, choosing another conversation from history or discarding the copies. Review attachments separately.
 
@@ -83,9 +87,13 @@ December 8 · SW-03 · In desktop Chat, use **Stop this reply** beside the text 
 
 If a reply finishes during Stop, read its result and any pending approvals. If the server cannot confirm the stop, check activity before retrying. An action already underway can still finish. A reviewed attachment or cloud draft stays staged on refusal, interruption or unknown completion. Check the last result before sending it again. The controls apply to a live tab. Recovery after a restart remains open. Mobile stays frozen.
 
-December 8 · SW-01 · Open the version at the bottom of the main HUD to inspect the running installation. The panel compares the script in this tab with the installed HUD entry and the server's startup commit with the checkout now on disk. Save drafts before reloading a stale tab. A changed server revision needs a restart when work is safe to interrupt. No restart or reload happens automatically.
+December 8 · SW-01 · Open the version at the bottom of the main HUD to inspect the running installation. The panel compares the script in this tab with the installed HUD entry and the server's startup commit with the checkout now on disk. Save drafts before reloading a stale tab. A changed server revision needs a restart when work is safe to interrupt. No restart or reload happens automatically. Opening the panel reads the versions again at once; while it stays closed, the footer of a visible tab follows within a minute and a half.
 
 The authenticated `GET /api/status/runtime` returns the profile name and kind without paths. A custom root can still use the default profile name. The model readings describe the hub. Check the destination and history selection for each message. Missing Git metadata, a development server or an older backend can leave values unknown. Matching revisions cannot detect uncommitted Python edits. The comparison is desktop-only while mobile is frozen.
+
+December 25 · H188, H601 · **connect** in Integrations and in the Admin OAuth card begins a Google or Spotify sign-in (`POST /api/oauth/{service}/connect`), waits for its outcome and takes a pasted return address when the browser is on another computer. The Spotify playback check has no screen: it is run beside the device with `nerva accounts test-spotify` (`POST /api/oauth/spotify/check`). Native mobile remains frozen.
+
+December 24 · D13 · Runtime details also shows the port, the process id and who started the hub (desktop app, service, container or terminal), and the Sessions list marks each session a chat is on with the process that holds it. `nerva doctor` reads the same report and warns when the hub it reaches runs another revision, interface, profile or data folder than the checkout it is run from.
 
 December 9 · Named profiles can be started from the terminal with `nerva profile start NAME --port PORT` and routed by `nerva -p NAME` through a local port record and hub identity check. A stale record, wrong explicit URL or legacy hub is refused. `-p default` checks the default hub without named-profile discovery; an unselected command and standalone tools keep their existing routing. This covers trusted loopback use: preflight and command are separate connections, with no protection against a hostile listener replacement. The desktop **Profiles** picker now opens verified running profiles in separate browser tabs. The direct local owner can reach Chat, Sessions, Skills and Jobs. Starting a profile still requires the terminal. Profile deletion remains open. Native mobile stays frozen. See [Local named profiles](../profile-lifecycle.md).
 
@@ -93,7 +101,7 @@ December 7 (`F58` · `HX-18`, `HX-22` / `E03`). Console → Build → Browser Br
 
 December 7 (`F57` · `A04`). Build → Visual Workshop (`frontend/src/workshop-studio/WorkshopDeepResearch.tsx`, `frontend/src/pages/WorkshopPage.tsx`) adds an EN/RO **Deep research / Cercetare aprofundată** launcher (`POST/GET /api/research/reports`, `GET /api/research/reports/{report_id}`) with bounded sub-query decomposition, deterministic quote-grounding badges (**Verified quote / Citat verificat**, **Normalized match / Potrivire normalizată**, **Unverified / Neverificat**), and one-click **Import to board / Importă pe planșă** (`POST /api/research/reports/{report_id}/to-workshop`) creating a Markdown Workshop card with `SourceRange` citations. Mobile: frozen, 2026-11-25.
 
-December 7 (`F56` · `E04`). Console → Build → Code Review (`/v2/console/code-review`, `frontend/src/panels/code-review.tsx`) adds `FileScope`-guarded local Git working-tree and staged unified diff inspection (`GET /api/code-review/diff`), durable local review sessions (`GET/POST /api/code-review/sessions`, `0o700`/`0o600`), inline file/side/line comments with severity and resolve/reopen toggles (`POST .../comments`, `PATCH .../comments/{comment_id}`), and Markdown PR draft preparation (`POST .../pr-draft`) with optional governed `ask`-tier `WriteBack` (`github_pr.create_draft_pr`, `draft: true`) queueing in English and Romanian. Mobile: frozen, 2026-11-25.
+December 7 (`F56` · `E04`). Console → Build → Code Review (`/v2/console/code-review`, `frontend/src/panels/code-review.tsx`) adds `FileScope`-guarded local Git working-tree and staged unified diff inspection (`GET /api/code-review/diff`), durable local review sessions (`GET/POST /api/code-review/sessions`, `0o700`/`0o600`), inline file/side/line comments with severity and resolve/reopen toggles (`POST .../comments`, `PATCH .../comments/{comment_id}`), and Markdown PR draft preparation (`POST .../pr-draft`) with optional governed `ask`-tier `WriteBack` (`github_pr.create_draft_pr`, `draft: true`) queueing in English and Romanian. Since December 24 the diff also lists, for each changed Python file, the functions and classes whose own text differs (added, modified or removed), and the calls from one changed function to another with the arguments they pass (`agents/core/codeintel/changes.py`). Both are read from the text of the two versions: a function that only moved, and a call whose target the text does not settle, are not listed. Mobile: frozen, 2026-11-25.
 
 December 7 (`F55` · `C05`). Build → Visual Workshop (`frontend/src/workshop-studio/SvgDiagramRenderer.tsx`, `frontend/src/pages/WorkshopPage.tsx`, `frontend/src/composer-workshop-card.tsx`) adds deterministic local SVG parsers and layouts for `sequenceDiagram`, `stateDiagram`/`stateDiagram-v2`, `erDiagram`, and `mindmap` with keyboard-accessible node selection (`Enter` / `Space`), plus an EN/RO **Selected diagram node / Nod selectat din diagramă** inspector surfacing matching attached `SourceRange` passages and one-click **Ask in Chat / Întreabă în Chat** composer staging. Mobile: frozen, 2026-11-25.
 
@@ -139,8 +147,8 @@ CONSOLE and WORLD buttons. Every theme now draws one structure, the **Ledger fra
   **the docket** (the blocked requests, signed with friction by risk tier: one click, two steps or
   a typed phrase; no key ever signs). At 2200px and wider a fourth register shows the agents by
   exception and the record's newest entries.
-- **Ctrl K** finds every area, page and Console panel, every agent ("Open …" and "Write to …") and
-  the read-only actions; the HUD v2 palette's appearance rows keep their words. It never signs,
+- **Ctrl K** finds every area, page and Console panel, the owner's sessions, projects (Workshop boards)
+  and skills (H189), every agent ("Open …" and "Write to …") and the read-only actions; the HUD v2 palette's appearance rows keep their words. It never signs,
   rejects, defers, stops or changes a mode.
 - **Routes** are unchanged and four are added (`/v2/work`, `/v2/timeline`, `/v2/artifacts`,
   `/v2/glance`). `/v2/console` is **All pages**, a site map; `/v2/console/<id>` is that panel as a
@@ -775,14 +783,18 @@ the preview and file-sharing controls.
 
 ## Office documents in chat
 
-Chat and Cockpit accept Word (.docx) and Excel (.xlsx) files for preview on
-the hub through `POST /api/canvas/office-preview`. Owners can review selections
+Chat and Cockpit accept PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument,
+EPUB, RTF and notebook files for preview on the hub through `POST /api/canvas/office-preview`,
+by page, sheet, slide, cell or chapter, with a range (`3-7`) for a long one. Owners can review selections
 from multiple documents, remove individual passages and compare the retained
 passages in a single message. Each selection carries its filename and, for an
 Excel workbook, the sheet name. A comparison that exceeds the combined
 attachment budget can be shortened and retried.
 Long Word documents can be paged in 12,000-character windows. Changing the
 preview page leaves the chat draft intact. Only attached passages go to the agent.
+Plain text files (.txt, .md, .csv) up to 1 MiB join the same message. The browser
+reads them, so the file is not uploaded and only the chosen passage is sent. They
+must be UTF-8.
 Native mobile document selection and review remain open.
 
 Chat and Cockpit also inspect native Blender projects. Artifacts opens the
@@ -815,11 +827,19 @@ has no corresponding controls.
   saved passage. Select the replacement and confirm. Existing cards and earlier
   quotes keep their original text. Reattach older sources from Galaxy once to
   bind them to the vault. A private or missing note cannot supply a replacement.
-- Open **Review meeting notes** on the destination board. Paste text or choose
+- Open **Review meeting notes or a document** on the destination board. Paste text or choose
   a UTF-8 text file. Local rules suggest explicit English and Romanian decisions
   and assignments. Check the source lines, edit or add items, then select what
   to keep. Saving creates one editable Markdown card. Preview does not capture
   calls, queue tasks or send the transcript to a model.
+- For a policy or memo, set **What the text is** to **Document** in the same
+  place and paste its text or open it as a text file. Nerva reads it sentence by
+  sentence and suggests a task for "must", "shall", "required to" and their
+  Romanian forms, wherever they stand in a paragraph. Each task shows its exact
+  sentence with the line, and the page when the text has page breaks (form
+  feeds, as `pdftotext` writes them). No owner is guessed. The saved card keeps
+  the source of each task, with the sentence if you reworded it. PDF and Word
+  files are not opened here: extract their text first.
 - In **Images**, use **Edit an image** with one saved PNG and a configured
   local ComfyUI backend. Enable **Edit selected region only**, drag a rectangle
   or enter pixel coordinates, and inspect it in the Decision Inbox. Approval
@@ -932,9 +952,11 @@ review. No native install control or live upstream acceptance is implied.
 H027 local candidate (2026-11-04): `nerva curator` and the admin `/api/curator`
 domain expose lifecycle inspection, exact reviewed owner requests and recovery.
 The existing action approval inbox decides curator cards; the CLI prepares their
-targets and reports pending until approval actually applies them. There is no
-dedicated curator browser panel or native control. Dry-run requests do not queue
-or mutate. Full H027 integration is still pending; no new capability credit is
+targets and reports pending until approval actually applies them. Dry-run
+requests do not queue or mutate. Since 2026-12-23 (H347, H604) the console has
+its panel, Trust → Skill curator (`frontend/src/panels/skill-curator.tsx`): preview,
+approve and undo a pass, pause, pin, adopt, retire, restore and purge, with the
+pass reports, the history and the snapshots. There is no native mobile control. Full H027 integration is still pending; no new capability credit is
 claimed from wiring alone.
 
 SEC-B6 local client/security source (2026-11-03): twelve content-bearing GETs
@@ -1041,7 +1063,9 @@ control or response schema is needed. See docs/project-session-id-validation-202
 
 Media catalog integrity (local backend candidate, 2026-10-09): new cloud-completion, ComfyUI and local OpenAI PNG catalog rows carry their producer SHA-256 checked on `md-*` delivery/export. Gallery previews remain metadata hints until download; export metadata distinguishes verified and unbound rows. No new HUD control or native negotiation is added, and legacy/other unsupplied producer rows plus standalone generated URLs remain outside this digest binding. H477 stays partial.
 
-Client protocol discovery (local candidate, 2026-10-09): `GET /v1/capabilities` now exposes the mounted chat/session wire contracts for external clients. This is a machine-readable API, with no new HUD control; existing browser and native transports keep their tested contracts. Live readiness remains `/api/capabilities`, and `/v1` remains the legacy HUD. Wider API discovery and compatibility negotiation remain open under H477.
+Runs by id (H476): `/v1/runs` and its `/events`, `/stop`, `/steer`, `/answer` and `/approval` are for the owner's own programs (docs/RUNS_API.md). No page of their own: the run's conversation is in History and its approvals are on Decisions.
+
+Client protocol discovery (local candidate, 2026-10-09): `GET /v1/capabilities` now exposes the mounted chat/session wire contracts for external clients. This is a machine-readable API, with no new HUD control; existing browser and native transports keep their tested contracts. Live readiness remains `/api/capabilities`, and `/v1` remains the legacy HUD. Since H477 it also names the runs, the OpenAI-compatible routes, `/v1/toolsets` and `/v1/skills`, with a `protocol_version`; the two lists are for client programs, and the owner's page for tool groups stays Console → Skills → Tools.
 
 Native local integration (2026-10-09): completed command, memory-neighbor, advisory,
 generated-image and selected-image candidates are combined with voice orb, dictation and
@@ -1086,6 +1110,8 @@ H227 inspector (2026-10-04): the existing Inspector panel now shows the resolved
 model/route and distinguishes unresolved base, legacy and withheld previews.
 Refresh replaces stale route/prompt details. Its estimate is a fixed empty-turn
 preview; history, user input, tool schemas and active cache state are omitted.
+Since 2026-12-28 its **Conversation** field looks at one saved chat: every section is what the next
+message there would find, with its context use and what plan mode would refuse.
 
 H075/H581 Kanban (2026-10-05, partial): the pinned durable SQLite state and local
 tool handlers are registered behind `llm.kanban` (default off) in the existing
@@ -1107,6 +1133,11 @@ passage keeps its board and task ID, and all selected sources are rechecked
 before the chat request starts.
 The same selection can be saved directly to the connected Obsidian inbox.
 The owner reviews the passages and their source fingerprints in the note editor.
+A card's page parks it until a date and changes that date; the board's menu
+pauses and resumes dispatch on that board (H037/H075).
+A new card can be a goal card; its page shows the judge's last answer, takes a
+hand-off and lets the owner accept the card without the judge. The page also
+subscribes the owner's Telegram chat and says how the last update ended (H323).
 There is no tenant configuration UI yet.
 Approved worker intake (`POST /api/autonomy/kanban/dispatch`) is available through
 `AutonomyControlPanel` (`frontend/src/panels/autonomy-legacy.tsx`), the admin API
@@ -1126,7 +1157,7 @@ approvals and atomically park the parent as `needs_input`. Execution opens a fre
 scope at the persisted cwd, checks the exact source run and directory identity,
 and refuses revoked roots or board inputs. Cleanup preserves active child approvals.
 Automatic governed resume, crash reconciliation of incomplete intake, scoped remote
-terminal targets and goal judging remain unfinished integration. URL attachments now propose
+terminal targets remain unfinished integration. URL attachments now propose
 separate signed egress approvals behind `llm.kanban_network_attachments`; each
 redirect requires another approval. The chat tool uses the existing Decision
 Inbox. The drawer handles local files and dependency links. Worker history shows each
@@ -1141,6 +1172,13 @@ assignment; profile descriptions can be edited only on backends that support edi
 URL attachment review, backend Nerva
 adapters for the 503-gated worker/config/archive routes, and native board/worker
 controls remain open. This is not full Hermes parity.
+
+The drawer reviews a card (`POST /api/kanban/tasks/{task_id}/review`, 2026-12-24): hand in, request changes, reopen,
+accept, and take a card from its worker with a reason. Orchestration saves the default assignee and the orchestrator;
+automatic decomposition (`auto_decompose`, H469) is a box there, off as shipped.
+
+A warning of a card shows its buttons on the card and in the board's list (`POST
+/api/kanban/tasks/{task_id}/diagnostic-action`, 2026-12-24); the server says which can be pressed now and why not.
 
 The Projects board uses `/api/kanban/*` for task management and worker history.
 Raw worker logs, direct process inspection and termination lack native adapters.
@@ -1273,26 +1311,36 @@ with plugin-configured checks instead of seeded success. Still open:
   reads cannot replace the current selection. Empty/unavailable data stays explicit. Recalls
   use real search results with no sample fallback, and headline statistics remain unchanged.
   The sample graph, recalls, topic freshness bars and historical slider appear only in explicit
-  Demo. Live decay ranking and bitemporal as-of navigation remain open. Relationships are
+  Demo. Live since then: the past view of the memory map (its timeline, over
+  `GET /api/kg/facts/as-of`, `frontend/src/panels/memory-graph.tsx`), and every item ranked by
+  how much it is used (Memory → Hygiene, `GET /api/memory/decay/ranking`). Relationships are
   presented without directional or semantic-distance claims; this is no 3D embedding map.
   Native H18.28 has local Graph navigation and stale-read guards over the same KG routes;
   focused native/API tests pass, while device/live-Hub acceptance and integration remain open.
   React Native verifies the one-MiB response bound after `Response.text()` on transports
   without a reliable stream reader, and rejects an oversized `Content-Length` before reading.
-- **Trust**: real `%‑local` meter (needs a locality/cost summary endpoint, §6).
-- **Autonomy**: per‑agent AUTO/ASK/OFF **policies** (settings‑backed).
+- ✅ **Trust**: the page counts how many runs were answered on local runners and how many in the cloud,
+  over `GET /api/analytics/locality` (`frontend/src/pages/TrustOverview.tsx`).
+- ✅ **Autonomy**: the policy of each agent (auto, ask, off) is set in the panel Agent Autonomy
+  (`AgentAutonomyPanel` in `frontend/src/gap.tsx`).
 - **Comms**: rooms and the live channel inbox feed the mode. The Console now
   has a Safe Comms draft surface over `GET/POST /api/integrations/social`, so X post/reply/DM drafts
   enter the existing approval queue/preview path instead of sending directly. #551 adds
   channel inbox transport v0 for telegram/web: inbound threads persist through
   `GET /api/channels/inbox*`, live rows show a governed reply composer, and replies queue through
   `POST /api/channels/inbox/{thread_id}/reply` before approved sends use the live channel manager.
+  An open thread shows up to its last 200 kept messages from `GET /api/channels/inbox/{thread_id}`,
+  each as long as it was stored (16,000 characters), with what Nerva sent to the chat (answers, the
+  reply to a `/bg` or `/loop`, a reminder, the brief) and the replies approved from the page. Approval
+  requests with buttons, the reason asked for and given after a refusal, answers given by pressing a
+  button, messages refused by the rate limit, and messages to a whole group are not in the inbox, and
+  the page says so. Handing a thread to an agent and archiving one have no route, and their buttons say so.
 - **Finance / Health / Knowledge / Family**: base mode switching is plugin-gated. Finance reads saved
   watchlist/payments and keeps `balance` mock payloads as SEED; Health waits for the Apple Health LAN
   bridge; Knowledge waits for configured websearch backend; Family has no live source
   (the WhatsApp bridge plugin was removed on 2026-11-25).
-- **Dossier**: wire to `/api/agents/{id}/soul` + `/memory/{id}` + run history `/api/agents/{id}/history`
-  (currently reads the `DOSSIER` mock).
+- **Dossier**: reads the roster row (`GET /api/agents`), `/api/agents/{id}/soul` and `/api/agents/{id}/history`;
+  the `DOSSIER` sample is shown in Demo only. The hub counts no memory facts for each agent, so the page has none.
 
 ## 4. Cockpit / signature interactions
 H18.24 native continuation (2026-10-09): a local SVG orb candidate in Chat follows
@@ -1381,8 +1429,35 @@ see `mobile/docs/h1825-briefing-wall.md` and `mobile/docs/h1825-briefing-sources
   kill-switch ("EMERGENCY STOP · halt all agents"), since estop only pauses NEW autonomous work.
 
 ## 8. Cutover (P6 follow‑through)
-- Once verified, flip the default: `JARVIS_HUD=v2` (or hardcode) so `/` serves v2; keep `/v1` as the
-  escape hatch; then archive the old `agents/web/` HUD and update `README` / `STATUS.md` / `NERVA.md`.
+- ✅ v2 is the page at `/` (`agents/web.py`, `index`). The first page, HUD v1, is still served at `/v1`
+  and with `JARVIS_HUD=v1`. Deleting it is the owner's call: AUD-15 in
+  [`OWNER_TASKS.md`](../OWNER_TASKS.md).
+- ✅ What only the scripts of HUD v1 asked the hub for has its place on a current page, or its reason
+  (2026-12-28). `tests/test_hud_v2_parity.py` no longer counts those scripts as callers, so a route that
+  only they use fails the gate.
+
+| Route | Where it is now |
+|---|---|
+| `POST /api/actions/groups/{group_id}/reject` | Work → Decisions: **deny all … alike**, on the first of the cards |
+| `GET /api/memory/decay/ranking` | Memory → Hygiene: **every item, most used first** |
+| `GET /api/memory/entities` | Memory → Knowledge graph: **Names in your messages** |
+| `POST /api/kg/facts` | Memory, What Nerva holds true: **Add a fact** |
+| `GET /api/security/kill-switch/details` | Trust → Emergency stop: who is stopped, since when and why |
+| `GET /security/status` | Trust → Posture: what was scanned, masked and blocked since the hub started |
+| `GET /api/traces/{trace_id}` and `POST /api/traces/clear` | Home → Usage and cost: **Recent turns** |
+| `POST` and `DELETE /api/admin/widgets`, `GET /api/widget/{token}` | Connect: **Put a chat box on a web page**. The line it gives has that web page load the last one |
+| `POST /heartbeat/{agent_id}/run`, `start` and `stop` | Work → Heartbeats |
+| `GET /api/cost` | The same from another route: Home → Usage and cost, by agent, day and model |
+| `POST /api/autonomy/preview` | The same from another route: the preview of each request that waits, with its real arguments |
+| `GET /api/mcp/server` | The same from another route: Connect → MCP servers, Let other programs ask Nerva |
+| `GET /learning/stats` | The same from another route: Work → Learning |
+| `GET /api/cognition` | What was decided for a turn is under Recent turns. The keyword scores were taken off on purpose (Phase B, D11 and D15) |
+| `POST /api/llm/grammar` | **Open.** It turns a JSON schema into a GBNF grammar, and nothing in Nerva takes one. It goes with HUD v1 or stays for programs: the owner's call (AUD-15) |
+| `GET /sw.js` | The service worker of HUD v1 alone; it goes with that page |
+
+One thing HUD v1 draws without a route of its own: a workflow as boxes and arrows (`WorkflowCanvas`,
+`agents/web/static/workflows.js`). By the owner's decision of 2026-09-01 (BUG-2b.2) it is not carried over;
+the current pages edit the steps as text.
 
 ## 9. Known infra issue — ✅ resolved (2026‑08‑31)
 - The old note here said CI **`Analyze (python)` (CodeQL)** intermittently failed because code
@@ -1411,11 +1486,12 @@ the still‑open depth items above. Snapshot: backend ≈299 routes; HUD v2 acti
 - `GET /api/cognition/stream` (SSE, NTH‑1 ✅ backend) — consumed by the HUD v2 cockpit trace until
   Phase B retired that trace (2026-11-24); still served, now uncalled.
 - Sender pairing gate (H12.19, 4 routes) — not in Comms.
-- Cloud auth‑profile rotation (H12.20, `GET /api/llm/auth-profiles`) — not in Admin.
+- Cloud auth‑profile pools (H12.20, H033, H372; `/api/llm/auth-profiles…`) — health, strategy, add, remove, reset and log out are in the **CLOUD AUTH PROFILES** panel (Console → Admin).
 - Transcript → governed tasks (H12.25, `POST /api/transcripts/ingest`) — no surface.
 - A2A approval inbox (H16.2 `/api/a2a/inbox*`), payments lifecycle actions (H16.3
   approve/reject/settle), marketplace review (H12.12) — read‑only or absent in Trust/Build.
-- Still missing interactive controls (carried from §2–§5): preference-learning suggestions.
+- Preference-learning suggestions: since then in the panel Autonomy Control
+  (`frontend/src/panels/autonomy-legacy.tsx`), as text. Nothing in the hub applies one, so there is no button.
 
 **Conclusion:** coverage gate still green (nothing silently dropped), but the *depth* gap regrew.
 Tracked as **TASK‑2** in `BACKLOG.md`; estimated 3–5 PRs (~2–3 weeks part‑time) to "nothing missed".
@@ -1436,9 +1512,9 @@ send the admin token (`actA`). +7 frontend tests (19 total).
 base wiring in #505 (Build/Comms/Finance/Health/Knowledge/Family), and the Safe Comms draft panel (#527)
 closes the draft-before-send UI over existing governed social actions. #551 adds
 channel inbox transport v0 for telegram/web. Remaining:
-owner live-data/plugin setup (bank/broker/quotes, Apple Health bridge, websearch backend, WhatsApp
-bridge/frigga live data) and non-v0 inbox channels.
-Estimated 1–2 PRs after #505 for owner-gated/plugin work.
+owner live-data/plugin setup (bank/broker/quotes, Apple Health bridge, websearch backend).
+Ruled out on 2026-11-25 ([decision](../decisions/2026-11-25-nerva-finish-line.md)): messaging platforms
+other than Telegram, so there is no bridge to WhatsApp and no further inbox channel to build.
 *Since‑closed items previously listed here:* CI stale‑bundle guard ✅ (`hud-v2-build` in `ci.yml`),
 §7 locality endpoint ✅ (`GET /api/analytics/locality`, consumed in `app.tsx`/`shell.tsx`), and the
 BUG‑17 audit‑verify Trust chip ✅ (`modes.tsx:117-165` renders the live
@@ -1465,6 +1541,12 @@ live in the Build cluster. `AcquisitionPanel` separates user-readable lifecycle/
 hash-only audit state from the admin-authenticated revoke, rollback, export, and exact-confirmation
 purge controls. It never renders request goals, source extracts, receipt bodies, package paths, or
 full correlation hashes. Native parity is deliberately read-only over the same bounded user APIs.
+**2026-12-24 (H353):** the same page lists what a drive generated and proposed
+(`GET /api/acquisition/proposals`), shows one with its source and tests whole, takes the owner's
+approval or rejection of exactly that package, and creates the signing key an install needs,
+or says how to bring back a lost one
+(`frontend/src/panels/acquisition-proposals.tsx`). An approval is the acceptance of the proposal's
+`skill.install` card, which also waits in the Decision Inbox. The goal still reaches no answer.
 
 **H28.4 Operator depth (completed 2026-07-14):** Console → Build now hosts a dedicated
 `OperatorPanel` over the four existing browser check/plan-preview and desktop preview/run routes;
@@ -1578,6 +1660,8 @@ adapters, other media registries, live service proof and native controls remain 
 
 H129 (2026-09-15): all 18 existing HUD modes and 113 console panels have explicit URLs, history, titles and lazy loading, with selected-panel focus and mobile navigation. Profile/plugin routing remains outside the implemented single-owner route registry. Browser smoke is local and backend-stubbed.
 
+H129 (2026-12-27): every mode and Console panel is opened from its address and refreshed on a real hub (`frontend/e2e/deep-links.spec.ts`, live and demo). A conversation has an address (`/v2/chat?session=…&instance=…`), Cinema has one (`?view=cinema`), and the page title names the profile where there are several. Nerva has no plugin pages, so there is nothing of that kind to address.
+
 ### 2026-09-27 — H487/H513 integration
 
 Decision Inbox supports bounded human reasons, verified owner-submission group cards,
@@ -1619,6 +1703,9 @@ and retain response warnings. Both align with strict loopback inference on the
 Nerva server; the legacy describe remote checkbox is removed. Failed or empty
 inference does not render as a successful description. These interactive routes
 now have scoped dispatch checks; the standalone screen-locator has no verified production caller.
+One shortcut (Ctrl+Shift+X, rebindable) does the screen reflex from any page of the HUD and shows the
+answer over it. A hotkey that works while another program has the focus, a capture without the
+browser's picker and an answer over other programs need the desktop shell and are not built.
 
 Trust now includes a separate Telegram image-description role, with local-server
 requirements and independent configuration-bound acknowledgment/revocation. Unknown
@@ -1781,7 +1868,7 @@ clarification questions. The HUD offers choices, multiple selection, Other,
 free text and cancellation, using the guarded /chat/pending/{prompt_id}/answer
 route to resume the same model call. Only the original currently authorized
 credential/role can answer; disconnect, expiry or credential revocation retire
-the wait. Enable the existing Chat clarification preview and restart to use it.
+the wait. Questions are on as shipped for an agent that may use tools (H316).
 Question delivery is acknowledged by the SSE generator before human-wait credit.
 Rejected or failed answers remain visible for retry. Stop cancels the stream.
 This closes the streaming HUD producer slice only; nonstream HTTP, email, CLI
@@ -1848,13 +1935,18 @@ catalogs, FAL upload/Clarity, managed OAuth and native/mobile acceptance remain 
 
 The default-off owner API can stage a server-managed candidate, show a redacted
 signed summary, record an exact permanent owner decision, promote and revoke it.
-No dedicated HUD install/review flow is present yet. Package installation alone
-does not change the active model or make another native dialect available; owner
-selection, credential controls and live runtime/provider acceptance remain open.
+Console → Admin → Provider packages does the whole journey: it lists what the hub still
+needs, what waits and what is installed, creates the signing key, fills the form from a
+waiting package, and holds the decision, the key and the choice of model
+(`frontend/src/panels/provider-packages.tsx`). `nerva provider package` has the same steps.
+Package installation alone does not change the active model. An answer from a real
+provider through a real container remains open.
 
 ## Named compatible endpoints — local integration (2026-10-29)
 
 Console → Admin → Custom Endpoints now provides durable named `custom:<key>` entries, display-name aliases, create/rename/delete, exact revision/choice-epoch activation and clear, endpoint-scoped credential metadata/set/rotate/delete, and an explicit bounded `/models` validation. All ten routes under `/api/admin/llm/custom-endpoints` require the admin owner credential. Creation does not probe the destination; LAN/public creation and activation require an explicit destination grant. Validation displays a negative outcome as failure. A valid old signed selection is authenticated and rebound during upgrade; raw or stale selections remain inert. The CLI mirrors these operations under `nerva provider custom`; secret input uses stdin.
+
+Each endpoint also takes options, set when it is added or replaced later with the Options button (the existing `PUT /{key}` with `options` in place of `name`; `nerva provider custom configure` on the command line): extra request headers, extra body keys from an allow-list, and the owner's own price per million input and output tokens. Options are kept in plain text and are not secrets: a header name or value, or a body value, is refused when it looks like a key (a bare run of 32 or more hexadecimal characters counts as one), when the hub already holds it as a credential, or when it is the stored key of any endpoint. A key belongs in the credential store. The panel and the API show only header names, body keys and prices. Replacing the options of the active endpoint releases it, and the owner activates it again. A reply names the endpoint that answered (`custom:<key>`) and its cost uses only the declared price, so two endpoints with one model name stay apart in the reply, the saved conversation and the daily spend report; without a declared price the cost is unknown. With a daily cloud cap set, enter the price before the first turn (0 for your own server): one call without a price holds all cloud requests until the next UTC day, and a price entered afterwards does not release them. Every model name that can be added is shown whole (`name@quant`, `@vendor/name`, a file path); a name that holds `//` is refused when the endpoint is added, and when an older endpoint that is not local is chosen, because the web chat could not send to it. When the call fails, the reply says that `custom:<key>` could not answer. A key that the server repeats is removed from its answer, however the answer spells it (as JSON, in an address, in a page); a placeholder typed for a local server (short plain words such as `lm-studio`, or a number of up to 15 digits) and a key under 8 characters are not, because they would also match ordinary text. The HTTP library's debug lines about these answers are left out of the log, because they quote headers as they arrived.
 
 The new panel is a local implementation, with synthetic owner/Kernel/Vault/DNS/HTTP and mounted frontend checks. It does not close the separate signed-package HUD controls above, native-mobile configuration, live endpoint/device acceptance or the broader H361/H633 requirements. Capability proof classification and complete batch integration remain explicit gates.
 
@@ -1955,3 +2047,23 @@ Turn the setting off to stop future dashboard lookups. A request already
 sent cannot be recalled. The desktop omits the city when the service
 supplies none. The dashboard response keeps the same fields for clients.
 Native mobile has no separate control.
+
+Updating a tap or import-pin skill in place and [opting a skill out of updates](../SKILLS_CATALOG.md#see-what-you-changed-move-a-skill-set-add-a-source)
+(`POST /api/skills/updates`, and `POST /api/skills/imported/update` for a commit you name) are commands of `nerva skills`. The desktop reviews the new version in the
+pending skills panel. The update of one skill or of all, the choice, and the commit you name are
+buttons of the Skills page (`/v2/console/skills`, H147). The page's other reads are
+`GET /api/skills/installed`, `GET /api/skills/updates`, `POST /api/skills/taps/preview` and
+`GET /api/tools/toolsets`; all four are the owner's. So are `GET /api/skills/lock` and
+`POST /api/skills/registries/search` (H335). Native mobile has none of them.
+
+December 28 (H204). The Skills page has the tabs Skills and Tools and switches both, for every agent or for one
+(`frontend/src/panels/capability-scope.tsx`): `GET /api/capabilities/hub`, `GET /api/capabilities/hub/scope`,
+`POST /api/capabilities/toolsets/switch`, and `agent` or a list of `skills` on `POST /api/skills/switch`. All are the
+owner's. The panel that issues capability tokens is now named Capability tokens. Native mobile has none of them.
+
+December 24 (H421). Console → Build → Outside Agents (`/v2/console/outside-agents`, `frontend/src/panels/outside-agents.tsx`) lists the
+owner's outside agents and their runs, adds and removes one, starts one with a task and stops it: the five owner's routes under
+`/api/outside-agents`, and `POST /api/subagents/{spawn_id}/stop`. Native mobile has none of them.
+
+December 28 (H474). `POST /sessions/worktree` starts a conversation in a git worktree of the project, or goes on in the one
+that is there, for `nerva chat -w NAME`. The desktop has no form for it: `/worktree` in its chat does the same. Native mobile has neither.

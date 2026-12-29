@@ -7,6 +7,7 @@ from contextvars import ContextVar
 
 import httpx
 
+from agents.core import outbound
 from agents.core.llm.provider_selection import SelectionRecord, read_selection
 from agents.core.security.ssrf import resolve_and_validate
 
@@ -119,6 +120,8 @@ class SelectedProviderRuntime:
     async def resolve_public(self):
         host = httpx.URL(self.binding.endpoint).host
         addresses, error = await asyncio.to_thread(resolve_and_validate, host, mode='public')
+        if error and outbound.by_name(self.binding.endpoint, error):
+            return host
         if error or not addresses:
             raise ProviderPackageError('selected provider DNS refused')
         # The resolver contract rejects a mixed public/private answer. Verify

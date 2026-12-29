@@ -109,6 +109,10 @@ class URLMonitorExecutor:
         self.resolver, self.transport_factory = resolver, transport_factory
         self._claim = contextvars.ContextVar('job_url_claim', default=None)
 
+    def available(self):
+        """Raise the reason no hop can be proposed; quiet when one can."""
+        self._available()
+
     def _available(self):
         if self.worker.queue.mediation_mode != 'enforce' or not kernel_enabled():
             raise _Declined('enforced_mediation_unavailable', 'URL monitor enforced mediation unavailable')

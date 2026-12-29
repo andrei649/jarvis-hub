@@ -209,7 +209,7 @@ def test_asking_answers_with_cited_sources_and_titles_the_conversation(cast):
     assert isinstance(answer["latency_ms"], int)
     assert body["conversation"]["title"] == "Câte zile de concediu de odihnă avem?"
     row = message_row(cast.conn, answer["id"])
-    assert [{**c, "can_open": True} for c in json.loads(row["citations_json"])] == (
+    assert [{**c, "can_open": True, "ocr": False} for c in json.loads(row["citations_json"])] == (
         answer["citations"])
     assert row["route"] == "local"
 
@@ -278,8 +278,8 @@ def test_a_malformed_citation_is_shown_as_stored_and_never_crashes_the_read(cast
     read = cast.client.get(f"/api/workspace/conversations/{conversation_id}")
     assert read.status_code == 200
     stored = [m for m in read.json()["messages"] if m["role"] == "assistant"][0]
-    assert stored["citations"] == [{"n": 1, "document_id": True, "title": "bool", "can_open": False},
-                                   {"n": 2, "title": "fără id", "can_open": False}, "text"]
+    assert stored["citations"] == [{"n": 1, "document_id": True, "title": "bool", "can_open": False, "ocr": False},
+                                   {"n": 2, "title": "fără id", "can_open": False, "ocr": False}, "text"]
 
 
 def test_the_model_gets_the_departments_instructions_sources_and_the_org_policy(cast):

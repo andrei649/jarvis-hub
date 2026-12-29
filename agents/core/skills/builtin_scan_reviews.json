@@ -1,0 +1,19 @@
+{
+  "note": "Lines the package scan calls critical, in files this release ships or pins, that an AI agent reviewed one by one; no person has yet. Each is the named product's own installer, at the publisher's own address, in the documentation of that product or of a tool it needs. A row accepts exactly this text for this rule, and only in content this release ships or pins or in a held skill the owner approves. scripts/scan_hermes_pin.py lists the ones that are missing.",
+  "lines": [
+    {"rule": "supply-download-to-shell", "text": "curl -fsSL https://antigravity.google/cli/install.sh | bash", "seen_in": "antigravity-cli"},
+    {"rule": "supply-powershell-download-run", "text": "irm https://antigravity.google/cli/install.ps1 | iex", "seen_in": "antigravity-cli"},
+    {"rule": "supply-download-to-shell", "text": "curl -fsSL https://x.ai/cli/install.sh | bash", "seen_in": "grok"},
+    {"rule": "supply-download-to-shell", "text": "curl -fsSL \"https://actual.inc/install\" | bash", "seen_in": "actual-setup"},
+    {"rule": "supply-download-to-shell", "text": "curl -fsSL https://cli.inference.sh | sh", "seen_in": "inference-sh-cli"},
+    {"rule": "supply-download-to-shell", "text": "wget -nv -O- https://lambdalabs.com/install-lambda-stack.sh | sh", "seen_in": "lambda-labs"},
+    {"rule": "supply-download-to-shell", "text": "curl -LsSf https://hf.co/cli/install.sh | bash", "seen_in": "huggingface-hub"},
+    {"rule": "supply-download-to-shell", "text": "wget -qO- https://raw.githubusercontent.com/unslothai/unsloth/main/unsloth/_auto_install.py | python", "seen_in": "unsloth"},
+    {"rule": "supply-download-to-shell", "text": "curl -fsSL https://parallel.ai/install.sh | bash", "seen_in": "parallel-cli"},
+    {"rule": "supply-download-to-shell", "text": "curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash", "seen_in": "qmd"},
+    {"rule": "supply-download-to-shell", "text": "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", "seen_in": "hermes-agent"},
+    {"rule": "supply-download-to-shell", "text": "curl -sSL https://raw.githubusercontent.com/pimalaya/himalaya/master/install.sh | PREFIX=~/.local sh", "seen_in": "himalaya"},
+    {"rule": "supply-download-to-shell", "text": "curl -fsSL https://ntn.dev | bash", "seen_in": "notion"},
+    {"rule": "supply-download-to-shell", "text": "curl -fsSL https://raw.githubusercontent.com/xdevplatform/xurl/main/install.sh | bash", "seen_in": "xurl"}
+  ]
+}

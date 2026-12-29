@@ -122,7 +122,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('ambient-watch', 'Ambient watch', 'Supraveghere ambientală'),
       ] },
       { id: 'start', en: 'Start here', ro: 'Începe aici', pages: [
-        panel('command-center', 'Command center', 'Centru de comandă', MORE),
+        panel('command-center', 'Command center', 'Centru de comandă', { aliases: ['Maintenance', 'Întreținere', 'Operator console', 'Consola operatorului'] }),
         panel('docs', 'Documentation', 'Documentație', MORE),
       ] },
     ],
@@ -227,8 +227,9 @@ const SPEC: readonly AreaSpec[] = [
         panel('kill-switch', 'Emergency stop', 'Oprire de urgență', { attention: 'killSwitch', aliases: ['Stop all agents', 'Oprește toți agenții', 'Halt'] }),
         panel('payments', 'Payments', 'Plăți', { attention: 'payments' }),
         panel('permissions', 'Permissions', 'Permisiuni'),
-        panel('capabilities', 'Capabilities', 'Capabilități'),
+        panel('capabilities', 'Capability tokens', 'Tokenuri de capabilitate'),
         panel('skill-switches', 'Skill switches', 'Comutatoare de abilități', MORE),
+        panel('skill-curator', 'Skill curator', 'Curatorul de abilități', MORE),
       ] },
       { id: 'secrets', en: 'Secrets and access', ro: 'Secrete și acces', pages: [
         panel('secrets', 'Secrets', 'Secrete'),
@@ -271,10 +272,14 @@ const SPEC: readonly AreaSpec[] = [
         panel('operator', 'Operator', 'Operator'),
         panel('browser-broker', 'Browser broker', 'Intermediar de browser', MORE),
         panel('screen-reflex', 'Screen reflex', 'Reflex de ecran', MORE),
+        panel('terminal', 'Terminal', 'Terminal', { ...MORE, aliases: ['Shell', 'Command line', 'Linie de comandă'] }),
+        panel('execution-targets', 'Execution targets', 'Unde rulează comenzile', { ...MORE, aliases: ['Backends', 'Docker', 'SSH', 'Where commands run', 'Ținte de execuție'] }),
+        panel('processes', 'Background programs', 'Programe în fundal', { aliases: ['Processes', 'Procese', 'Servers'] }),
         panel('sandbox', 'Sandbox', 'Mediu izolat', MORE),
       ] },
       { id: 'skills', en: 'Skills', ro: 'Abilități', pages: [
-        panel('skills-import', 'Import skills', 'Importă abilități'),
+        panel('skills', 'Skills', 'Abilități', { aliases: ['Skill manager', 'Capabilities', 'Capabilități', 'Toolsets', 'Tools', 'Learn a skill'] }),
+        panel('skills-import', 'Import skills', 'Importă abilități', MORE),
         panel('marketplace', 'Marketplace', 'Piață'),
         panel('marketplace-admin', 'Marketplace admin', 'Administrarea pieței', MORE),
         panel('skill-history', 'Skill history', 'Istoricul abilităților', MORE),
@@ -285,6 +290,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('host-readiness', 'Host readiness', 'Pregătirea gazdei', MORE),
         panel('desktop-allowlist', 'Desktop allowlist', 'Lista permisă pe desktop', MORE),
         panel('extensions', 'Extensions', 'Extensii', MORE),
+        panel('ui-plugins', 'UI plugins', 'Pluginuri de interfață', { ...MORE, aliases: ['Plugins', 'Pluginuri', 'Install a plugin'] }),
         panel('acquisition', 'Acquisition', 'Achiziție', MORE),
         panel('code-review', 'Code review', 'Revizuire cod', MORE),
       ] },
@@ -306,9 +312,11 @@ const SPEC: readonly AreaSpec[] = [
       ] },
       { id: 'elsewhere', en: 'Agents elsewhere', ro: 'Agenți în altă parte', pages: [
         panel('a2-a-inbox', 'A2A inbox', 'Mesaje A2A'),
+        panel('outside-agents', 'Outside agents', 'Agenți din afară', { aliases: ['Coding agents', 'ACP agents', 'Agenți de programare'] }),
         panel('mesh-peers', 'Mesh peers', 'Noduri mesh', MORE),
         panel('satellites', 'Satellites', 'Sateliți', MORE),
         panel('device-sync', 'Device sync', 'Sincronizare dispozitive'),
+        panel('migration', 'Move in', 'Mutare', { aliases: ['Import from Hermes', 'Import from Claude Code', 'Import from Codex', 'Migration'] }),
       ] },
       { id: 'tools', en: 'Tools and feeds', ro: 'Unelte și fluxuri', pages: [
         panel('mcp', 'MCP servers', 'Servere MCP'),
@@ -354,7 +362,7 @@ const SPEC: readonly AreaSpec[] = [
     landing: mode('admin', OVERVIEW[0], OVERVIEW[1], { aliases: ['Admin', 'Settings', 'Setări'] }),
     lead: [
       panel('appearance', 'Personalisation', 'Personalizare', {
-        aliases: ['Appearance', 'Aspect', 'Theme', 'Temă'],
+        aliases: ['Appearance', 'Aspect', 'Theme', 'Temă', 'Notifications', 'Notificări'],
         optional: 'Phase A adds this panel (theme contract §8); without it in CONSOLE_PANELS the entry has no page to open.',
       }),
     ],
@@ -362,6 +370,7 @@ const SPEC: readonly AreaSpec[] = [
       { id: 'models', en: 'Models', ro: 'Modele', pages: [
         panel('model-setup', 'Model setup', 'Configurarea modelului'),
         panel('lm-studio', 'Local models', 'Modele locale'),
+        panel('model-panel', 'Model panel', 'Panoul modelelor'),
         panel('llm-routing', 'Model routing', 'Rutarea modelelor'),
         panel('custom-endpoints', 'Custom endpoints', 'Puncte de acces personalizate', MORE),
         panel('provider-packages', 'Provider packages', 'Pachete de furnizori', MORE),
@@ -372,9 +381,12 @@ const SPEC: readonly AreaSpec[] = [
       ] },
       { id: 'system', en: 'System', ro: 'Sistem', pages: [
         panel('settings', 'All settings', 'Toate setările'),
+        panel('profiles', 'Profiles', 'Profiluri', { ...MORE, aliases: ['Switch profile', 'Schimbă profilul', 'Personas'] }),
         panel('system-profile', 'System profile', 'Profilul sistemului'),
+        panel('gateways', 'Gateways', 'Gateway-uri'),
         panel('restart-update', 'Restart and update', 'Repornire și actualizare'),
         panel('backup', 'Backup', 'Copie de rezervă'),
+        panel('profile-files', 'Export or import a profile', 'Exportă sau importă un profil', MORE),
         panel('files', 'Files', 'Fișiere'),
         panel('inspector', 'Inspector', 'Inspector', MORE),
         panel('support-voice', 'Voice support', 'Asistență vocală', MORE),

@@ -22,11 +22,17 @@ description, :class:`ReceiverSwitch`, which reads the platform switch so that it
 closed, and :class:`PushLimit`, which caps how often one hook may push.
 
 H039 closes the Hermes row: a declarative **payload filter** (``filter``: ``{path, op,
-value}`` rules over the JSON payload, all of which must hold; ``filter_verdict``) in place
-of Hermes' ``--script`` transform, which ran owner code over attacker-controlled text and
-was deliberately not copied; and a **test delivery** (``WebhookStore.sample_delivery``):
-a sample for the hook's event, signed exactly as a sender must, that the route runs
-through the receive path dry.
+value}`` rules over the JSON payload, all of which must hold; ``filter_verdict``); and a **test
+delivery** (``WebhookStore.sample_delivery``): a sample for the hook's event, signed exactly
+as a sender must, that the route runs through the receive path dry.
+
+H648: GitHub can be the sender as it is. A signed hook accepts GitHub's own signature header,
+and ``deliver: github_review`` (one repository, the hook's ``repo``) turns a pull request
+delivery into a review draft that waits for the owner's approval (``webhook_review.py``).
+
+H479: a hook may also keep a **transform**, the owner's own Python program, which decides after
+the rules what a delivery becomes or that it is dropped. ``webhook_transform.py`` runs it, in a
+container and nowhere else.
 
 File-backed store (JSON under ``memory_logs/webhooks.json``), pure-Python and
 offline-testable. Tokens/signatures are compared with constant-time checks.
@@ -48,6 +54,7 @@ from typing import Optional, Union
 
 from agents.core.paths import data_path
 
+from . import webhook_review as _review
 from .persistence import JsonStore
 
 logger = logging.getLogger("jarvis.webhooks")
@@ -65,6 +72,7 @@ MAX_FIELD = 4_000        # one placeholder's value
 MAX_RENDERED = 16_000    # the whole rendered prompt
 MAX_DELIVERED_EVENT = 256   # an event name a delivery carries, read (never cut to match)
 MAX_DESCRIPTION = 500
+MAX_REVIEWED = 500       # H648: the pull request heads one hook remembers having reviewed
 _PLACEHOLDER = re.compile(r"\{([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\}")
 
 # H153 review — where a delivery goes (Hermes' "Deliver to"). The log keeps the reply in
@@ -75,7 +83,9 @@ DELIVER_LOG = "log"
 #: The owner's channels a delivery can reach. ``web`` is a direct-send channel too, but
 #: nothing in the hub connects a client to it, so a push there would never arrive.
 DELIVER_CHANNELS: tuple[str, ...] = ("telegram", "voice")
-DELIVER_CHOICES: tuple[str, ...] = (DELIVER_LOG, *DELIVER_CHANNELS)
+#: H648 — not a channel: the agent's review of a pull request, as a draft the owner approves.
+DELIVER_REVIEW = _review.DESTINATION
+DELIVER_CHOICES: tuple[str, ...] = (DELIVER_LOG, *DELIVER_CHANNELS, DELIVER_REVIEW)
 #: The channels that reach the owner's pocket or ears (all of them): quiet hours hold them.
 PUSH_CHANNELS = frozenset(DELIVER_CHANNELS)
 #: Destinations a Hermes subscription (or an earlier build) offers that a hook refuses, and why.
@@ -83,7 +93,9 @@ REFUSED_DESTINATIONS = {
     "email": "email is not a channel of this hub",
     "ntfy": "ntfy is not a channel of this hub",
     "github_comment": "a GitHub comment writes to someone else's system: the hook's agent "
-                      "proposes it through governed write-back, one approval each",
+                      "proposes it through governed write-back, one approval each; to have "
+                      "pull requests reviewed, use github_review, which drafts the review for "
+                      "your approval",
     "discord": "Discord is not a channel of this hub",
     "slack": "Slack is not a channel of this hub",
     "web": "the HUD has no receiver for a pushed message yet (nothing connects a client to "
@@ -109,6 +121,42 @@ def delivery_problem(deliver, deliver_only) -> str:
     """"" when a hook may keep this pair, else why not: deliver-only runs no turn, so
     with the log as its destination the text would be kept nowhere."""
     return DELIVER_ONLY_NEEDS_A_CHANNEL if deliver_only is True and deliver == DELIVER_LOG else ""
+
+
+REVIEW_NEEDS_A_SIGNATURE = ("github_review needs a signed hook: create it with a signing secret, "
+                            "which GitHub calls the webhook's secret")
+REVIEW_NEEDS_AN_AGENT = "github_review is written by an agent: the target is an agent, not a workflow"
+REVIEW_IS_NOT_DELIVER_ONLY = "github_review is written by the hook's agent, so it cannot be deliver only"
+REVIEW_NEEDS_A_REPO = "github_review watches one repository: set repo to owner/name"
+
+
+def review_problem(deliver, repo, *, signed, target_type, deliver_only) -> str:
+    """"" when a hook may keep this destination and repository, else why not (H648). A
+    repository is kept on any hook (it is only read by ``github_review``), but never one
+    that is not a repository."""
+    if repo and not _review.valid_repo(repo):
+        return _review.REPO_RULE
+    if deliver != DELIVER_REVIEW:
+        return ""
+    if signed is not True:
+        return REVIEW_NEEDS_A_SIGNATURE
+    if target_type != "agent":
+        return REVIEW_NEEDS_AN_AGENT
+    if deliver_only is True:
+        return REVIEW_IS_NOT_DELIVER_ONLY
+    return "" if repo else REVIEW_NEEDS_A_REPO
+
+
+#: The headers a signed hook reads its signature from, the first one present: Nerva's own,
+#: then the one GitHub sends.
+#: GitHub's older ``X-Hub-Signature`` is HMAC-SHA1 and is not read.
+SIGNATURE_HEADERS = ("x-signature-256", "x-hub-signature-256")
+
+
+def _same(a: str, b: str) -> bool:
+    """Constant-time equality over the UTF-8 bytes: ``hmac.compare_digest`` refuses text
+    that is not ASCII, which would answer a malformed header with a server error."""
+    return hmac.compare_digest(a.encode("utf-8", "surrogatepass"), b.encode("utf-8", "surrogatepass"))
 
 
 def compute_signature(secret: str, body: Union[bytes, str]) -> str:
@@ -237,6 +285,26 @@ def render_prompt(template: str, payload, event: str) -> str:
     return "".join(out)[:MAX_RENDERED]
 
 
+MAX_TRANSFORM = 8_192        # bytes of a transform's source (H479)
+TRANSFORM_NOT_FOR_REVIEWS = ("github_review reads the pull request itself, so it takes no transform: "
+                             "choose another destination, or remove the transform")
+
+
+def transform_problem(source) -> str:
+    """"" when *source* is a transform a hook may keep ("" is none), else why not."""
+    if not isinstance(source, str) or "\0" in source:
+        return "transform is the text of a Python program"
+    try:
+        size = len(source.encode("utf-8"))
+    except UnicodeEncodeError:
+        return "transform is the text of a Python program"
+    return f"transform is at most {MAX_TRANSFORM} bytes" if size > MAX_TRANSFORM else ""
+
+
+def transform_digest(source: str) -> str:
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
 def extract_input(payload) -> str:
     """Derive the agent input text from an arbitrary JSON payload."""
     if isinstance(payload, str):
@@ -250,9 +318,7 @@ def extract_input(payload) -> str:
     return str(payload)
 
 
-# H039 — the payload filter. Hermes' ``--script`` ran an owner-supplied transform over
-# the inbound payload, which is attacker-controlled text; it was not copied. A hook gets
-# a list of declarative rules instead, all of which must hold (AND) for a delivery to go
+# H039 — the payload filter: a list of declarative rules, all of which must hold (AND) for a delivery to go
 # on; a rule reads one path of the payload (as a template placeholder does) and compares
 # it. There is deliberately no regex op: a pattern over attacker-controlled text can be made
 # to backtrack for as long as the sender likes (an alternation repeated in sequence doubles
@@ -670,17 +736,23 @@ class WebhookStore(JsonStore):
     def create(self, target: str, target_type: str = "agent", name: str = "",
                signed: bool = False, events=None, prompt: str = "", *,
                deliver: str = DELIVER_LOG, deliver_only: bool = False, description: str = "",
-               filter=None) -> dict:
+               filter=None, repo: str = "", transform: str = "") -> dict:
         """Create a webhook; returns the full record incl. the (only) token.
 
         When *signed*, also provisions an HMAC ``signing_secret`` (returned once)
-        and requires a valid ``X-Signature-256`` header on every trigger. *filter*
-        (H039) is a list of rules a delivery must satisfy; None or empty is none.
+        and requires a valid ``X-Signature-256`` (or GitHub's ``X-Hub-Signature-256``)
+        header on every trigger. *filter* (H039) is a list of rules a delivery must
+        satisfy; None or empty is none. *repo* (H648) is the one GitHub repository a
+        ``github_review`` hook reviews.
         """
         if target_type not in ("agent", "workflow"):
             raise ValueError(f"invalid target_type: {target_type}")
         problem = (destination_problem(deliver) or delivery_problem(deliver, deliver_only)
-                   or (filter_problem(filter) if filter is not None else ""))
+                   or review_problem(deliver, repo, signed=bool(signed), target_type=target_type,
+                                     deliver_only=deliver_only)
+                   or (filter_problem(filter) if filter is not None else "")
+                   or transform_problem(transform)
+                   or (TRANSFORM_NOT_FOR_REVIEWS if transform.strip() and deliver == DELIVER_REVIEW else ""))
         if problem:
             raise ValueError(problem)
         hook_id = secrets.token_urlsafe(8).replace("-", "_")  # a CLI positional: never "-h…"
@@ -700,6 +772,8 @@ class WebhookStore(JsonStore):
             "deliver_only": deliver_only is True,
             "description": str(description or "")[:MAX_DESCRIPTION],
             "filter": normalize_filter(filter),
+            "repo": repo or "",
+            "transform": transform if transform.strip() else "",
             "created_at": time.time(),
             "calls": 0,
             "skipped": 0,
@@ -737,14 +811,20 @@ class WebhookStore(JsonStore):
         """
         return self.update(hook_id, enabled=enabled)
 
-    _EDITABLE = ("enabled", "events", "prompt", "deliver", "deliver_only", "description", "filter")
+    _EDITABLE = ("enabled", "events", "prompt", "deliver", "deliver_only", "description", "filter",
+                 "repo", "transform")
+
+    @classmethod
+    def settings_of(cls, rec: dict) -> dict:
+        """What the owner can change on a hook, without its counters: equal while nothing changed."""
+        return {key: rec.get(key) for key in cls._EDITABLE}
 
     def update(self, hook_id: str, *, enabled: Optional[bool] = None, events=None,
                prompt: Optional[str] = None, deliver: Optional[str] = None,
                deliver_only: Optional[bool] = None, description: Optional[str] = None,
-               filter=None) -> Optional[dict]:
+               filter=None, repo: Optional[str] = None, transform: Optional[str] = None) -> Optional[dict]:
         """Change a hook's switch, event list, prompt template, destination,
-        description or payload filter (H153, H039): the masked record, or None when
+        description, payload filter or transform (H153, H039, H479): the masked record, or None when
         unknown. A save that fails undoes the change in memory. A change to where a
         delivery goes is refused when it would leave deliver-only on the log; a change
         to anything else is not (a record from before that rule can still be switched
@@ -766,6 +846,15 @@ class WebhookStore(JsonStore):
                                        else self.delivers_only(rec))
             if problem:
                 raise ValueError(problem)
+        if transform is not None:
+            problem = transform_problem(transform)
+            if problem:
+                raise ValueError(problem)
+        if any(value is not None for value in (deliver, deliver_only, repo, transform)):
+            problem = self.review_change_problem(rec, deliver=deliver, deliver_only=deliver_only, repo=repo,
+                                                 transform=transform)
+            if problem:
+                raise ValueError(problem)
         before = {key: rec[key] for key in self._EDITABLE if key in rec}
         if enabled is not None:
             rec["enabled"] = bool(enabled)
@@ -781,6 +870,10 @@ class WebhookStore(JsonStore):
             rec["description"] = str(description)[:MAX_DESCRIPTION]
         if filter is not None:
             rec["filter"] = normalize_filter(filter)
+        if repo is not None:
+            rec["repo"] = repo
+        if transform is not None:
+            rec["transform"] = transform if transform.strip() else ""
         try:
             self._save()
         except Exception:
@@ -835,12 +928,38 @@ class WebhookStore(JsonStore):
         return value if isinstance(value, str) and not destination_problem(value) else DELIVER_LOG
 
     @staticmethod
+    def review_repo(rec: dict) -> str:
+        """The repository a ``github_review`` hook reviews, "" when there is none (H648)."""
+        value = rec.get("repo")
+        return value if _review.valid_repo(value) else ""
+
+    @staticmethod
+    def stored_transform(rec: dict) -> Optional[str]:
+        """A hook's transform (H479): "" for none, and None when a hand edit left something
+        that is no program. The trigger reads None as "could not run", never as "none"."""
+        source = rec.get("transform", "")
+        return None if transform_problem(source) else source if source.strip() else ""
+
+    def review_change_problem(self, rec: dict, *, deliver=None, deliver_only=None, repo=None,
+                              transform=None) -> str:
+        """Why a hook may not take these changes to where it delivers (H648), or ""."""
+        if transform is None:
+            transform = self.stored_transform(rec)
+        if transform != "" and (deliver if deliver is not None else self.destination(rec)) == DELIVER_REVIEW:
+            return TRANSFORM_NOT_FOR_REVIEWS
+        return review_problem(
+            deliver if deliver is not None else self.destination(rec),
+            repo if repo is not None else self.review_repo(rec),
+            signed=bool(rec.get("signed")), target_type=rec.get("target_type"),
+            deliver_only=deliver_only if deliver_only is not None else self.delivers_only(rec))
+
+    @staticmethod
     def delivers_only(rec: dict) -> bool:
         """Whether a delivery skips the agent: only a literal true does."""
         return rec.get("deliver_only") is True
 
     def _masked(self, rec: dict) -> dict:
-        safe = {k: v for k, v in rec.items() if k not in ("token", "signing_secret")}
+        safe = {k: v for k, v in rec.items() if k not in ("token", "signing_secret", "reviewed")}
         safe["token_hint"] = rec["token"][:4] + "…"
         safe["signed"] = bool(rec.get("signed"))
         safe["enabled"] = self.is_enabled(rec)
@@ -858,6 +977,12 @@ class WebhookStore(JsonStore):
         safe["filter"] = rules or []
         if rules is None:
             safe["filter_unreadable"] = True
+        safe["repo"] = self.review_repo(rec)
+        source = self.stored_transform(rec)
+        safe["transform"] = source or ""
+        safe["transform_sha256"] = transform_digest(source) if source else ""
+        if source is None:
+            safe["transform_unreadable"] = True
         safe["filtered"] = rec["filtered"] if isinstance(rec.get("filtered"), int) else 0
         for key in ("last_delivery", "last_test"):
             if not isinstance(rec.get(key), dict):
@@ -875,7 +1000,7 @@ class WebhookStore(JsonStore):
         rec = self._hooks.get(hook_id)
         if not rec or not token:
             return False
-        return hmac.compare_digest(rec["token"], token)
+        return _same(rec["token"], token)
 
     def verify_signature(self, hook_id: str, raw_body: Union[bytes, str], signature: str) -> bool:
         """H16.4 — constant-time HMAC check of a signed source's request body."""
@@ -886,7 +1011,14 @@ class WebhookStore(JsonStore):
         provided = signature.strip()
         if "=" not in provided:                       # allow a bare hexdigest
             provided = f"sha256={provided}"
-        return hmac.compare_digest(expected, provided)
+        return _same(expected, provided)
+
+    def verify_delivery(self, hook_id: str, raw_body: Union[bytes, str], headers) -> bool:
+        """Whether a signed hook's delivery is signed (H648): by Nerva's header, or by
+        GitHub's when Nerva's is not there. Only the first one present is read, so a wrong
+        ``X-Signature-256`` is never excused by another header beside it."""
+        given = next((headers.get(name) for name in SIGNATURE_HEADERS if headers.get(name)), "")
+        return self.verify_signature(hook_id, raw_body, given)
 
     def mark_called(self, hook_id: str) -> None:
         rec = self._hooks.get(hook_id)
@@ -913,9 +1045,25 @@ class WebhookStore(JsonStore):
                                     "reason": _event_name(reason, 300)}
             self._save()
 
+    @staticmethod
+    def was_reviewed(rec: dict, key: str) -> bool:
+        """Whether this pull request head (``number@commit``) was already reviewed (H648)."""
+        done = rec.get("reviewed")
+        return isinstance(done, list) and key in done
+
+    def mark_reviewed(self, hook_id: str, key: str) -> None:
+        """Remember a pull request head whose review is done, the newest :data:`MAX_REVIEWED`
+        of them. Kept in the hook's record, so it outlives a restart and the delivery id."""
+        rec = self._hooks.get(hook_id)
+        if rec:
+            done = rec.get("reviewed")
+            kept = [item for item in done if isinstance(item, str) and item != key] if isinstance(done, list) else []
+            rec["reviewed"] = [*kept, key][-MAX_REVIEWED:]
+            self._save()
+
     def mark_filtered(self, hook_id: str, reason: str) -> None:
-        """A delivery the payload filter turned away (H039): counted apart from calls and
-        skips, with the rule that turned it away, so the owner can see what a rule does."""
+        """A delivery the payload filter or the transform turned away (H039, H479): counted apart from calls and
+        skips, with what turned it away, so the owner can see what a rule or script does."""
         rec = self._hooks.get(hook_id)
         if rec:
             rec["filtered"] = (rec["filtered"] if isinstance(rec.get("filtered"), int) else 0) + 1
@@ -946,8 +1094,13 @@ class WebhookStore(JsonStore):
         if rec is None:
             return None
         events = self.stored_events(rec) or []
-        name = _event_name(event, MAX_EVENT_NAME) if event else (events[0] if events else "test")
-        if payload is None:
+        review = self.destination(rec) == DELIVER_REVIEW
+        first = (_review.EVENT if review and (not events or event_subscribed(events, _review.EVENT))
+                 else events[0] if events else "test")
+        name = _event_name(event, MAX_EVENT_NAME) if event else first
+        if payload is None and review:
+            payload = _review.sample_payload(self.review_repo(rec))
+        elif payload is None:
             label = str(rec.get("name") or rec.get("target") or hook_id)
             payload = {
                 "event": name,

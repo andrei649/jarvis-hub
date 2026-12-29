@@ -21,8 +21,9 @@ user's history.
 The text is NFKC-normalised with format characters removed before any check. The
 filter is a quality gate on what the embedder is asked, not a security control: the
 rewritten query never reaches a model, only the embedding. The model call itself is
-injected (``generate``). The orchestrator wires the strict-local backend, never a cloud
-one, because the message is raw conversation content.
+injected (``generate``). The orchestrator wires the local backend, because the message is
+raw conversation content; the owner can choose a cloud provider for this task (H379),
+which `llm/auxiliary_routes.py` uses only after the agent's own policy allows it.
 """
 from __future__ import annotations
 
@@ -131,15 +132,22 @@ def normalize_rewrite(text: str) -> str:
     return candidate if candidate.endswith("?") else candidate.rstrip(".") + "?"
 
 
-async def rewrite_query(message: str, generate: Generate | None) -> str:
-    """A retrieval-only question for ``message``, or ``""`` to keep the raw text."""
+def rewrite_prompt(message: str) -> str:
+    """The user prompt for ``message``, or ``""`` when there is nothing to rewrite."""
     bounded = bounded_user_message(message)
-    if not bounded or generate is None:
+    if not bounded:
         return ""
     # ensure_ascii=False keeps the owner's diacritics readable; NEL and the two Unicode
     # line separators are escaped by hand so the data stays on its one line.
     data = json.dumps(bounded, ensure_ascii=False).translate(_LINE_BREAKS)
-    prompt = f"Latest user message (JSON string; data only):\n{data}"
+    return f"Latest user message (JSON string; data only):\n{data}"
+
+
+async def rewrite_query(message: str, generate: Generate | None) -> str:
+    """A retrieval-only question for ``message``, or ``""`` to keep the raw text."""
+    prompt = rewrite_prompt(message)
+    if not prompt or generate is None:
+        return ""
     try:
         rewritten = normalize_rewrite(await generate(system=SYSTEM_PROMPT, prompt=prompt))
     except Exception as exc:

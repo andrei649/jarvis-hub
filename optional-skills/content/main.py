@@ -24,6 +24,12 @@ def get_commands() -> list[str]:
     return ["draft", "list_drafts"]
 
 
+def takes(command: str, args: str) -> bool:
+    """Whether the words after a command word are for this skill (see the skill loader). "draft"
+    needs its ``|`` marks; "draft a letter to my landlord" is a request for an agent."""
+    return command != "draft" or "|" in args
+
+
 def _platform_file(platform: str) -> Path:
     safe = "".join(c for c in platform.lower() if c.isalnum() or c in "-_") or "general"
     return DRAFTS_DIR / f"{safe}.json"

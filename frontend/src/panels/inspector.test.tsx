@@ -16,9 +16,9 @@ const PAYLOAD = {
   agent: 'jarvis', view: 'owner', posture: 'operator/owner',
   status: { version: '1.0.0', backend: 'lmstudio', model: 'qwen3-8b', model_state: 'ready', loaded_model: 'qwen3-8b',
     context_tokens: 0, tool_loop: true, safe_mode: false },
-  tools: { loop_enabled: true, wired: true, registry: 3,
+  tools: { loop_enabled: true, wired: true, registry: 3, offer_tokens: 442,
     offered: [
-      { name: 'file_write', gated: true, untrusted_output: false, description: 'Write one file' },
+      { name: 'file_write', gated: true, untrusted_output: false, description: 'Write one file', tokens: 125 },
       { name: 'web_search', gated: false, untrusted_output: true, description: 'Search the web' },
     ],
     withheld: ['memory'] },
@@ -57,7 +57,8 @@ describe('InspectorPanel — H227', () => {
     expect(screen.getByText('gated')).toBeTruthy();
     expect(screen.getByText('untrusted output')).toBeTruthy();
     expect(screen.getByText('withheld (1): memory')).toBeTruthy();
-    expect(screen.getByText(/2 offered of 3/)).toBeTruthy();
+    expect(screen.getByText(/2 offered of 3, about 442 tokens/)).toBeTruthy();
+    expect(screen.getByText('Write one file (125 tokens)')).toBeTruthy();
     expect(screen.getByText('weather')).toBeTruthy();
     expect(screen.getByText('notes')).toBeTruthy();
     expect(screen.getByText('connected')).toBeTruthy();
@@ -131,13 +132,54 @@ describe('InspectorPanel — H227', () => {
     await waitFor(() => expect(screen.getByText('no agent named jarvis')).toBeTruthy());
   });
 
+  it('looks at one conversation, through its own door unless a view is chosen', async () => {
+    reply = { status: 200, body: { ...PAYLOAD, view: 'inbound-owner@telegram', session: { id: 'ch_telegram_sender_1', title: 'Garden' },
+      status: { ...PAYLOAD.status, context: { used: 5200, window: 32768, percent: 15.9, turns: 12, history_tokens: 900 } },
+      tools: { ...PAYLOAD.tools, plan_mode: true, offered: [{ ...PAYLOAD.tools.offered[0], refused: 'plan_mode' }, PAYLOAD.tools.offered[1]] },
+      skills: { in_prompt: true, count: 2, loaded: ['weather'], rows: PAYLOAD.skills.rows, groups: [
+        { category: 'home', names_only: false, skills: [{ skill: 'weather', text: 'weather: the forecast (commands: weather)' },
+          { skill: 'house-style', text: 'house-style: how we write' }] }] },
+      mcp: { connected: 1, servers: [{ ...PAYLOAD.mcp.servers[0], offered: 1, one_conversation: true }] } } };
+    render(<InspectorPanel />);
+    await waitFor(() => expect(calls.length).toBe(1));
+    fireEvent.change(screen.getByLabelText('Conversation'), { target: { value: 'Garden' } });
+    fireEvent.submit(screen.getByLabelText('Conversation').closest('form'));
+    await waitFor(() => expect(calls.some((u) => u.endsWith('/api/admin/inspector?agent=jarvis&session=Garden'))).toBe(true));
+    await waitFor(() => expect(screen.getByText(/what the next message of this conversation would find: Garden · inbound-owner@telegram/)).toBeTruthy());
+    expect(screen.getByText('context about 5200 of 32768 tokens (15.9%) · 12 messages kept, about 900 tokens of them')).toBeTruthy();
+    expect(screen.getAllByText('refused in plan mode').length).toBe(1);
+    expect(screen.getByText('how we write')).toBeTruthy();          // a skill with no command
+    expect(screen.getByText('read in full by this conversation: weather')).toBeTruthy();
+    expect(screen.getByText('only this conversation')).toBeTruthy();
+    expect(screen.getByText('2 tools, 1 offered: search, read')).toBeTruthy();
+    fireEvent.click(screen.getByText('guest · HUD'));
+    await waitFor(() => expect(calls.some((u) => u.endsWith('?agent=jarvis&view=guest&session=Garden'))).toBe(true));
+  });
+
+  it('says why a conversation cannot be looked at', async () => {
+    render(<InspectorPanel />);
+    await waitFor(() => expect(calls.length).toBe(1));
+    reply = { status: 404, body: { error: 'session_not_found' } };
+    fireEvent.change(screen.getByLabelText('Conversation'), { target: { value: 'gone' } });
+    fireEvent.submit(screen.getByLabelText('Conversation').closest('form'));
+    await waitFor(() => expect(screen.getByText('no saved conversation has that id or title')).toBeTruthy());
+    expect(screen.queryByText(/no agent named/)).toBeNull();
+  });
+
   it('builds its path and status line, and is an admin console panel', () => {
-    expect(INSPECTOR_VIEWS).toEqual(['owner', 'guest', 'inbound-owner', 'inbound', 'internal']);
+    expect(INSPECTOR_VIEWS).toEqual(['owner', 'guest', 'inbound-owner', 'group-owner', 'inbound', 'internal']);
     expect(inspectorPath('  ', 'guest')).toBe('/api/admin/inspector?agent=jarvis&view=guest');
     expect(inspectorPath('friday', 'inbound-owner')).toBe('/api/admin/inspector?agent=friday&view=inbound-owner');
     expect(statusLine({ backend: 'lmstudio', model: 'm', model_state: 'ready', context_tokens: 24000, tool_loop: false, safe_mode: true }))
       .toBe('backend lmstudio · model m · ready · context budget 24000 · tool loop off · SAFE MODE');
     expect(statusLine(null)).toBe('');
+    expect(statusLine({ backend: 'lm-studio', model: 'm', model_state: 'ready', loaded_model: 'qwen3:8b', loaded_on: 'ollama' }))
+      .toContain('ready (qwen3:8b on ollama)');
+    // H076: a chosen model is named with who chose it; one that cannot answer says so.
+    expect(statusLine({ runtime: { chosen: 'ollama:m', source: 'channel', route: 'local-ollama' } }))
+      .toContain('chosen ollama:m (channel) via local-ollama');
+    expect(statusLine({ runtime: { chosen: 'ollama:m', source: 'channel', problem: 'x' } }))
+      .toContain('the chosen model cannot answer');
     expect(CONSOLE_PANELS.find((p) => p.component === 'InspectorPanel')?.group).toBe('Admin');
   });
 });

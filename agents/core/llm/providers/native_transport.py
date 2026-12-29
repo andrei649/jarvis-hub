@@ -16,9 +16,12 @@ from dataclasses import dataclass
 import httpcore
 import httpx
 
+from agents.core import outbound
 from agents.core.turn_usage import physical_transport_entry, record_dispatch
 
+from .. import cloud_ledger
 from ..egress import _record, _recorder, llm_async_client, mark_admitted_request
+from ..wire_witness import show_wire_request
 from .admitted_profiles import AdmittedProviderProfile, current_signed_preparation
 from .hook_runtime import ProviderHookRuntimeError
 
@@ -88,16 +91,28 @@ def _consume_attempt(request, profile, model, transport):
     ticket.used = True
 
 
-async def native_post(profile, prepared, client, url, *, headers, json):
+def _pool_auth(profile, auth) -> dict:
+    """The ``auth`` keyword of a built-in provider's key pool (H372); a signed profile sends
+    its one sealed credential, so a pool is refused there."""
+    if auth is None:
+        return {}
+    if type(profile) is AdmittedProviderProfile:
+        raise ProviderHookRuntimeError('native_egress_unavailable')
+    return {'auth': auth}
+
+
+async def native_post(profile, prepared, client, url, *, headers, json, auth=None):
+    pooled = _pool_auth(profile, auth)
     with _attempt_scope(profile, prepared, client, 'POST', url, headers=headers, json_body=json):
-        return await client.post(url, headers=headers, json=json)
+        return await client.post(url, headers=headers, json=json, **pooled)
 
 
 @asynccontextmanager
-async def native_stream(profile, prepared, client, method, url, *, headers, json=None, content=None):
+async def native_stream(profile, prepared, client, method, url, *, headers, json=None, content=None, auth=None):
+    pooled = _pool_auth(profile, auth)
     with _attempt_scope(profile, prepared, client, method, url, headers=headers,
                         json_body=json, content=content):
-        async with client.stream(method, url, headers=headers, json=json, content=content) as response:
+        async with client.stream(method, url, headers=headers, json=json, content=content, **pooled) as response:
             yield response
 
 
@@ -294,13 +309,14 @@ class AdmittedNativeTransport(httpx.AsyncBaseTransport):
                 await check_physical_request(request)
                 self._check(request)
                 wire = runtime.wire_request(request, address, key)
+                cloud_ledger.follow(request, wire)
                 if type(self.inner) is httpx.MockTransport:
                     attempt_inner = self.inner
                 else:
-                    attempt_inner = httpx.AsyncHTTPTransport(
-                        verify=trust, trust_env=False)
+                    attempt_inner = outbound.transport(verify=trust)
                 entered = True
                 entry = physical_transport_entry(request)
+                show_wire_request(wire)
                 try:
                     response = await attempt_inner.handle_async_request(wire)
                 finally:
@@ -339,6 +355,8 @@ class AdmittedNativeTransport(httpx.AsyncBaseTransport):
                                 'selected physical request refused before transport'))
                 if entered:
                     record_dispatch(profile.id, request, entry=entry)
+                else:
+                    cloud_ledger.never_sent(request)
             if isinstance(exc, asyncio.CancelledError):
                 failure = asyncio.CancelledError()
             elif isinstance(exc, httpx.TimeoutException):
@@ -492,7 +510,7 @@ def native_admitted_client(profile, credential, model, *, timeout=120.0, inner=N
         trust = verify_for(profile.id, profile.default_base_url)
         if trust is False:
             raise ProviderHookRuntimeError('native_egress_unavailable')
-        inner = httpx.AsyncHTTPTransport(verify=trust, trust_env=False)
+        inner = outbound.transport(verify=trust)
     guard = AdmittedNativeTransport(profile, credential, model, inner, selected=selected)
     async def mark(request):
         mark_admitted_request(request)

@@ -9,6 +9,7 @@
    or label names one is refused when the registry is built, so a key can never approve,
    reject or decide anything — those stay a deliberate click on the card. */
 
+import { say } from './romanian/words';
 import { useCallback, useState } from 'react';
 
 export type Scope = 'global' | 'cinema';
@@ -53,7 +54,7 @@ export function defineActions(actions: ShortcutAction[]): ShortcutAction[] {
 }
 
 const modeActions = (modes: [string, string, string][]): ShortcutAction[] => modes.map(([key, mode, label]) => ({
-  id: `mode.${mode}`, category: 'Navigation' as Category, label: `Go to ${label}`, chord: key, scope: 'global' as Scope,
+  id: `mode.${mode}`, category: 'Navigation' as Category, get label() { return `Go to ${say(label)}`; }, chord: key, scope: 'global' as Scope,
 }));
 
 const SHARED_ACTIONS: ShortcutAction[] = [
@@ -61,9 +62,20 @@ const SHARED_ACTIONS: ShortcutAction[] = [
   { id: 'cinema.orb', category: 'View', label: 'Cinema: the voice orb', chord: 'o', scope: 'cinema' },
   { id: 'cinema.mesh', category: 'View', label: 'Cinema: the neural mesh', chord: 'n', scope: 'cinema' },
   { id: 'cinema.brain', category: 'View', label: 'Cinema: the briefing wall', chord: 'b', scope: 'cinema' },
+  // Not a chord the desktop app takes from every program (Quick Entry, desktop/src-tauri/src/hotkey.rs).
+  // A key pressed in a field stays the field's, so this one is not `inInputs` (talk-key.tsx).
+  { id: 'voice.talk', category: 'Session', label: 'Talk: hold and speak', chord: 'mod+shift+m', scope: 'global' },
   { id: 'composer.focus', category: 'Composer', label: 'Focus the message box', chord: '/', scope: 'global' },
   { id: 'session.palette', category: 'Session', label: 'Command palette', chord: 'mod+k', scope: 'global', inInputs: true },
   { id: 'session.shortcuts', category: 'Session', label: 'Keyboard shortcuts', chord: 'mod+/', scope: 'global', inInputs: true },
+  { id: 'session.screen', category: 'Session', label: 'Ask about the screen', chord: 'mod+shift+x', scope: 'global', inInputs: true },
+  // The terminals (panels/terminal-requests.ts). The backtick with shift is a tilde on most keyboards. The last three
+  // answer only on the terminal's page; elsewhere they stay the browser's, and some browsers keep Ctrl+Shift+W always.
+  { id: 'terminal.toggle', category: 'Navigation', label: 'Terminal', chord: 'mod+`', scope: 'global', inInputs: true },
+  { id: 'terminal.new', category: 'Session', label: 'New terminal', chord: 'mod+~', scope: 'global', inInputs: true },
+  { id: 'terminal.previous', category: 'Session', label: 'Previous terminal', chord: 'mod+shift+arrowup', scope: 'global', inInputs: true },
+  { id: 'terminal.next', category: 'Session', label: 'Next terminal', chord: 'mod+shift+arrowdown', scope: 'global', inInputs: true },
+  { id: 'terminal.close', category: 'Session', label: 'Close the terminal', chord: 'mod+shift+w', scope: 'global', inInputs: true },
 ];
 
 /** The registry (PHASE_B_PLAN.md §3.6): masthead order on 1–9, 0 the conversation;
@@ -78,6 +90,15 @@ export const ACTIONS: ShortcutAction[] = defineActions([
 
 // O(1) lookup index for shortcut actions to avoid O(N) array scans during hotkey handling and UI rendering
 export const ACTIONS_MAP: Map<string, ShortcutAction> = new Map(ACTIONS.map((a) => [a.id, a]));
+
+/** The defaults the owner set for every client on the hub (`voice.talk_key`, H532); '' is no key. A rebinding of
+    this browser still wins. */
+const published = new Map<string, string>();
+export function publishDefault(id: string, chord: string): void {
+  if (ACTIONS_MAP.has(id) && (chord === '' || acceptsChord(id, chord))) published.set(id, normalizeChord(chord));
+  else published.delete(id);
+}
+const defaultChord = (action: ShortcutAction): string => published.get(action.id) ?? action.chord;
 
 const MODIFIER_KEYS = new Set(['control', 'meta', 'alt', 'shift', 'os', 'altgraph', 'capslock', 'fn']);
 const MODIFIER_NAMES = new Set([...MODIFIER_KEYS, 'mod', 'ctrl', 'cmd']);
@@ -170,8 +191,8 @@ export function bindings(overrides: Overrides = {}): Binding[] {
   const res: Binding[] = new Array(ACTIONS.length);
   for (let i = 0; i < ACTIONS.length; i++) {
     const a = ACTIONS[i];
-    const current = overrides[a.id] ?? a.chord;
-    res[i] = { ...a, current, custom: current !== a.chord };
+    const usual = defaultChord(a), current = overrides[a.id] ?? usual;
+    res[i] = { ...a, current, custom: current !== usual };
   }
   return res;
 }
@@ -189,7 +210,8 @@ export function conflictsFor(id: string, chord: string, list: Binding[]): Bindin
 
 /** The chord action *id* answers now, for a hint next to it. */
 export function chordOf(overrides: Overrides, id: string): string {
-  return overrides[id] ?? ACTIONS_MAP.get(id)?.chord ?? '';
+  const action = ACTIONS_MAP.get(id);
+  return overrides[id] ?? (action ? defaultChord(action) : '');
 }
 
 /** The action a key event triggers in *scope*: the first one bound to its chord. Shift+letter
@@ -218,7 +240,7 @@ export function rebind(overrides: Overrides, id: string, chord: string): Overrid
   if (!action || !acceptsChord(id, chord)) return overrides;
   const next = { ...overrides };
   const normal = normalizeChord(chord);
-  if (normal === action.chord) delete next[id];
+  if (normal === defaultChord(action)) delete next[id];
   else next[id] = normal;
   return next;
 }

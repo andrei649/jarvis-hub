@@ -6,8 +6,12 @@ Bridges ``creative/video_pipeline.py`` (pure production planner) to local offlin
   serialization from ``plan_localization`` tracks or cue lists, sanitizing control characters,
   blank-line cue splits, and ``-->`` header injection.
 * ``render_video_plan_local(...)`` — governed local ``ffmpeg`` renderer over approved workspace
-  roots with zero network protocols (``-protocol_whitelist file,pipe``), ``OwnedJobProcess``
-  containment on Windows, atomic output swap, and SHA-256 provenance receipts.
+  roots with zero network protocols and no playlists or manifests (``local_media.LOCAL_INPUT``),
+  ``OwnedJobProcess`` containment on Windows, atomic output swap, and SHA-256 provenance receipts.
+* **The file is what the plan says, or there is no file.** A picture stands for its whole scene, a
+  clip keeps its sound, and each transition of the planner is made (:data:`XFADES`). A transition or
+  an effect that cannot be made is refused by its name, and the length in the receipt is read from
+  the finished file.
 * **Publish remains held**: rendering produces a local reviewable ``.mp4`` + provenance receipt
   (``published: False``, ``release_held: True``); external publishing stays gated behind
   ``creative/publishing.py`` and the Action Kernel.
@@ -17,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 import os
 import re
@@ -26,17 +31,32 @@ import subprocess  # nosec B404 - fixed argv, shell=False, local file protocol w
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from ..env_config import env_str
+from ..local_media import LOCAL_INPUT
 from .provenance import fingerprint
-from .video_pipeline import build_video_plan, plan_localization
+from .video_pipeline import TRANSITIONS, build_video_plan, plan_localization
 
 MAX_RENDER_SCENES = 32
 MAX_TOTAL_RENDER_SECONDS = 600.0
 MAX_INPUT_FILE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 MAX_SUBTITLE_CUES = 2000
+MAX_RENDER_TIMEOUT_SECONDS = 900.0
+MAX_INPUT_PIXELS = 7680 * 4320
+#: How much of a scene its clip may leave open; the last picture stands for that long. A service
+#: rounds the length it was asked for, and more than this is another length.
+CLIP_SLACK_SECONDS = 0.5
+#: The planner's transitions, by the name ffmpeg's ``xfade`` gives them. A cut needs none.
+XFADES = {"dissolve": "fade", "fade": "fade", "fadeblack": "fadeblack", "wipe": "wipeleft", "slide": "slideleft"}
+#: The planner's effects that a filter here makes. The others are refused, not left out.
+RENDERED_EFFECTS = frozenset({"color_grade", "denoise", "speed_ramp", "zoom"})
+_SOUND_RATE = 48_000
+_SOUND_BITS = 128_000
+_PROBE_SECONDS = 20.0
+#: How often a running encode asks whether it should stop.
+_STOP_CHECK_SECONDS = 0.25
 _MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB JobObject ceiling
 _FORBIDDEN_SCHEMES = (
     "://", "concat:", "subfile:", "pipe:", "crypto:", "data:", "fd:", "udp:", "tcp:", "rtp:", "rtmp:",
@@ -191,6 +211,101 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def is_still(path: Path) -> bool:
+    """Whether the file is one picture (PNG, JPEG, WebP), which has no length of its own."""
+    with path.open("rb") as handle:
+        head = handle.read(12)
+    return head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+
+
+def probe_media(ffprobe: str, path: Path, *, still: bool = False) -> dict:
+    """What ffprobe reads in a file: picture size, codec, container, length and sound.
+    A *still* has no length, so its ``seconds`` is None."""
+    try:
+        run = subprocess.run(  # nosec B603
+            [ffprobe, "-v", "error", *LOCAL_INPUT, "-show_entries",
+             "stream=codec_type,codec_name,width,height,avg_frame_rate,duration:format=duration,format_name",
+             "-of", "json", str(path)],
+            stdin=subprocess.DEVNULL, capture_output=True, shell=False, timeout=_PROBE_SECONDS,
+            check=False, env=_minimal_env(ffprobe))
+        found = json.loads(run.stdout.decode("utf-8", errors="replace") or "{}")
+        streams = found.get("streams") or []
+        picture = next(s for s in streams if s.get("codec_type") == "video")
+        seconds = math.inf if still else float(found["format"]["duration"])
+        over, under = (picture.get("avg_frame_rate") or "0/1").split("/")
+        rate = float(over) / float(under) if float(under) else 0.0
+        if run.returncode != 0 or (not still and not math.isfinite(seconds)) or seconds <= 0:
+            raise ValueError("no length")
+        return {"width": int(picture["width"]), "height": int(picture["height"]),
+                "codec": str(picture.get("codec_name") or ""),
+                "container": str((found.get("format") or {}).get("format_name") or ""),
+                "seconds": None if still else round(seconds, 3), "rate": rate,
+                # The sound can outlast the picture. WebM names no length per stream.
+                "picture_seconds": None if still else min(seconds, float(picture.get("duration") or seconds)),
+                "sound": any(s.get("codec_type") == "audio" for s in streams)}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, StopIteration):
+        raise VideoRenderError("unreadable_media", f"The size and length of {path.name} cannot be read") from None
+
+
+def _named(scene: dict, index: int) -> str:
+    return str(scene.get("id") or f"scene {index + 1}")
+
+
+def timeline_frames(plan: dict, fps: int) -> list[tuple[int, int]]:
+    """``(frames of the scene, frames it shares with the one before)`` for each scene, or a refusal
+    that names the transition: one nobody makes, or one longer than a scene it joins."""
+    assembly = plan.get("assembly") or {}
+    scenes = assembly.get("scenes") or []
+    unknown = [str(name) for name in assembly.get("unknown_transitions") or []]
+    unknown += [str(sc.get("transition")) for sc in scenes if sc.get("transition", "cut") not in TRANSITIONS]
+    if unknown:
+        raise VideoRenderError("transition_unsupported", "The renderer cannot make the transition "
+                               f"{', '.join(repr(name) for name in dict.fromkeys(unknown))}. It makes: {', '.join(TRANSITIONS)}")
+    frames: list[tuple[int, int]] = []
+    for index, scene in enumerate(scenes):
+        seconds, name = _clamp_seconds(scene.get("seconds")), scene.get("transition", "cut")
+        length = max(1, round(seconds * fps))
+        shared = 0
+        if index and name != "cut":
+            before = _clamp_seconds(scenes[index - 1].get("seconds"))
+            shared = max(1, round(TRANSITIONS[name] * fps))
+            if TRANSITIONS[name] > min(before, seconds) or shared > min(length, frames[-1][0]):
+                raise VideoRenderError(
+                    "transition_too_long", f"The transition '{name}' into {_named(scene, index)} takes {TRANSITIONS[name]:g} s, "
+                    f"and the scenes it joins last {before:g} s and {seconds:g} s. Make them longer or use a cut")
+        frames.append((length, shared))
+    return frames
+
+
+def _check_effects(effects_plan: dict) -> None:
+    asked = [str(item.get("name")) for item in effects_plan.get("effects") or [] if isinstance(item, dict)]
+    refused = [name for name in asked if name not in RENDERED_EFFECTS]
+    refused += [str(name) for name in effects_plan.get("unknown_effects") or []]
+    if refused:
+        raise VideoRenderError("effect_unsupported", f"The renderer cannot make the effect "
+                               f"{', '.join(repr(name) for name in dict.fromkeys(refused))}. It makes: {', '.join(sorted(RENDERED_EFFECTS))}")
+
+
+def _speed(effects_plan: dict) -> float:
+    """How much faster than its source a scene runs (``speed_ramp``, bounded as in the filter)."""
+    speed = 1.0
+    for item in effects_plan.get("effects") or []:
+        if isinstance(item, dict) and item.get("name") == "speed_ramp":
+            raw = (item.get("params") or {}).get("factor", 1.0)
+            speed *= max(0.25, min(4.0, float(raw) if isinstance(raw, (int, float)) else 1.0))
+    return speed
+
+
+def _sound_filters(speed: float) -> list[str]:
+    """The sound at *speed* times its pace, in the steps ``atempo`` takes."""
+    steps = []
+    while speed > 2.0 or speed < 0.5:
+        step = 2.0 if speed > 2.0 else 0.5
+        steps.append(f"atempo={step}")
+        speed /= step
+    return steps if speed == 1.0 else [*steps, f"atempo={speed:.4f}"]
+
+
 def _effect_filters(effects_plan: dict) -> list[str]:
     filters: list[str] = []
     for item in (effects_plan or {}).get("effects") or []:
@@ -218,6 +333,32 @@ def _effect_filters(effects_plan: dict) -> list[str]:
     return filters
 
 
+def _joined(kind: str, scenes: list[dict], frames: list[tuple[int, int]], fps: int) -> list[str]:
+    """The filters that join the parts ``v0, v1, …`` (or ``a0, …``) into ``vout`` (``aout``): one
+    part after the other, a transition over the frames both share."""
+    if len(scenes) == 1:
+        return [f"[{kind}0]{'null' if kind == 'v' else 'anull'}[{kind}out]"]
+    parts, before, made = [], f"{kind}0", frames[0][0]
+    for index in range(1, len(scenes)):
+        length, shared = frames[index]
+        after = f"{kind}out" if index == len(scenes) - 1 else f"{kind}j{index}"
+        if kind == "v":
+            how = (f"xfade=transition={XFADES[scenes[index]['transition']]}:duration={shared / fps:.6f}:offset={(made - shared) / fps:.6f}"
+                   if shared else "concat=n=2:v=1:a=0")
+            # ``concat`` drops the frame rate and time base that the next ``xfade`` asks for.
+            how += f",fps={fps},settb=AVTB,format=yuv420p"
+        else:
+            how = f"acrossfade=d={shared / fps:.6f}:c1=tri:c2=tri" if shared else "concat=n=2:v=0:a=1"
+        parts.append(f"[{before}][{kind}{index}]{how}[{after}]")
+        before, made = after, made + length - shared
+    return parts
+
+
+def _rate_limit(max_bytes: int, seconds: float, sound: bool) -> int:
+    """The most video bits a second with which a file of *seconds* stays under *max_bytes*."""
+    return int(max_bytes * 8 * 0.9 / seconds) - (_SOUND_BITS if sound else 0)
+
+
 def _build_ffmpeg_command(
     ffmpeg_bin: str,
     scenes: list[dict],
@@ -227,7 +368,10 @@ def _build_ffmpeg_command(
     width: int,
     height: int,
     fps: int,
+    frames: list[tuple[int, int]] | None = None,
+    max_bytes: int | None = None,
 ) -> list[str]:
+    frames = frames or timeline_frames({"assembly": {"scenes": scenes}}, fps)
     cmd: list[str] = [
         ffmpeg_bin,
         "-hide_banner",
@@ -238,40 +382,64 @@ def _build_ffmpeg_command(
     ]
     filter_parts: list[str] = []
     post_filters = _effect_filters(effects_plan)
-    concat_inputs: list[str] = []
+    sound = any(sc.get("sound") for sc in scenes)
+    for sc in scenes:
+        # One thread each: every decoder thread holds pictures of its own, and all inputs are open at once.
+        cmd.extend(["-threads", "1", *LOCAL_INPUT, "-i", sc["resolved_source"]])
+    # The sound is read from inputs of its own. ``acrossfade`` asks for the sound of later clips early,
+    # and from a shared input their pictures would come along and wait in memory (gigabytes at 720p).
+    heard: dict[int, int] = {}
     for idx, sc in enumerate(scenes):
-        cmd.extend(["-protocol_whitelist", "file,pipe", "-i", sc["resolved_source"]])
-        dur = sc["seconds"]
+        if sc.get("sound"):
+            heard[idx] = len(scenes) + len(heard)
+            cmd.extend(["-vn", *LOCAL_INPUT, "-i", sc["resolved_source"]])
+    for idx in range(len(scenes)):
+        count = frames[idx][0]
         chain = [
-            f"trim=duration={dur:.3f}",
             "setpts=PTS-STARTPTS",
+            # ``fps`` gives no frame at all for a lone picture, so it gets a second of itself first.
+            "tpad=stop_mode=clone:stop_duration=1",
             *post_filters,
             f"scale={width}:{height}:force_original_aspect_ratio=decrease",
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2",
             "setsar=1",
             f"fps={fps}",
             "format=yuv420p",
+            # A picture stands until its scene ends. So does the last frame of a clip.
+            f"tpad=stop_mode=clone:stop={count}",
+            f"trim=end_frame={count}",
+            "setpts=PTS-STARTPTS",
+            "settb=AVTB",
         ]
-        label = f"v{idx}"
-        filter_parts.append(f"[{idx}:v]{','.join(chain)}[{label}]")
-        concat_inputs.append(f"[{label}]")
-    filter_parts.append(f"{''.join(concat_inputs)}concat=n={len(scenes)}:v=1:a=0[vout]")
+        filter_parts.append(f"[{idx}:v]{','.join(chain)}[v{idx}]")
+        if sound:
+            source = f"[{heard[idx]}:a:0]" if idx in heard else f"anullsrc=r={_SOUND_RATE}:cl=stereo,"
+            tempo = [*_sound_filters(_speed(effects_plan))] if idx in heard else []
+            filter_parts.append(source + ",".join([
+                *tempo, f"aresample={_SOUND_RATE}", "aformat=sample_fmts=fltp:channel_layouts=stereo",
+                "apad", f"atrim=duration={count / fps:.6f}", "asetpts=PTS-STARTPTS"]) + f"[a{idx}]")
+    filter_parts += _joined("v", scenes, frames, fps)
+    if sound:
+        filter_parts += _joined("a", scenes, frames, fps)
+    size = ["-preset", "ultrafast", "-crf", "23"]
+    if max_bytes is not None:
+        rate = _rate_limit(max_bytes, sum(length - shared for length, shared in frames) / fps, sound)
+        size = ["-preset", "veryfast", "-crf", "23", "-maxrate", str(rate), "-bufsize", str(rate * 2),
+                # Stops an encode that is already too large; its size then refuses it.
+                "-fs", str(max_bytes + 1024 * 1024)]
     cmd.extend([
         "-filter_complex",
         ";".join(filter_parts),
         "-map",
         "[vout]",
+        *(["-map", "[aout]", "-c:a", "aac", "-b:a", str(_SOUND_BITS)] if sound else ["-an"]),
         "-c:v",
         "libx264",
-        "-preset",
-        "ultrafast",
-        "-crf",
-        "23",
+        *size,
         "-pix_fmt",
         "yuv420p",
         "-movflags",
         "+faststart",
-        "-an",
         str(temp_output),
     ])
     return cmd
@@ -286,7 +454,13 @@ def _minimal_env(ffmpeg_bin: str) -> dict[str, str]:
     return env
 
 
-async def _run_windows_ffmpeg(command: list[str], scratch: Path, env: dict[str, str], timeout_s: float) -> bytes:
+def _check_stop(stopped: Callable[[], bool] | None) -> None:
+    if stopped is not None and stopped():
+        raise VideoRenderError("render_stopped", "The render was stopped before it was finished")
+
+
+async def _run_windows_ffmpeg(command: list[str], scratch: Path, env: dict[str, str], timeout_s: float,
+                              stopped: Callable[[], bool] | None = None) -> bytes:
     from agents.core.workspace.win_job_process import OwnedJobProcess
 
     try:
@@ -304,6 +478,7 @@ async def _run_windows_ffmpeg(command: list[str], scratch: Path, env: dict[str, 
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise VideoRenderError("render_timeout", "FFmpeg render exceeded timeout")
+            _check_stop(stopped)
             try:
                 chunk = await asyncio.wait_for(owner.reader.read(4096), min(remaining, 0.1))
                 if chunk:
@@ -329,7 +504,8 @@ async def _run_windows_ffmpeg(command: list[str], scratch: Path, env: dict[str, 
     return b"".join(chunks)
 
 
-def _run_posix_ffmpeg(command: list[str], scratch: Path, env: dict[str, str], timeout_s: float) -> None:
+def _run_posix_ffmpeg(command: list[str], scratch: Path, env: dict[str, str], timeout_s: float,
+                      stopped: Callable[[], bool] | None = None) -> None:
     child = subprocess.Popen(  # nosec B603
         command,
         cwd=str(scratch),
@@ -339,13 +515,17 @@ def _run_posix_ffmpeg(command: list[str], scratch: Path, env: dict[str, str], ti
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
+    deadline = time.monotonic() + timeout_s
     try:
-        _out, err = child.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired as exc:
-        if child.poll() is None:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
-        raise VideoRenderError("render_timeout", "FFmpeg render exceeded timeout") from exc
+        while True:
+            _check_stop(stopped)
+            left = deadline - time.monotonic()
+            try:
+                _out, err = child.communicate(timeout=max(0.0, left if stopped is None else min(left, _STOP_CHECK_SECONDS)))
+                break
+            except subprocess.TimeoutExpired as exc:
+                if time.monotonic() >= deadline:
+                    raise VideoRenderError("render_timeout", "FFmpeg render exceeded timeout") from exc
     finally:
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGKILL)
@@ -353,6 +533,19 @@ def _run_posix_ffmpeg(command: list[str], scratch: Path, env: dict[str, str], ti
     if child.returncode != 0:
         detail = (err or b"").decode("utf-8", errors="replace").strip()[:400]
         raise VideoRenderError("ffmpeg_failed", detail or f"FFmpeg exited with code {child.returncode}")
+
+
+def _check_source(scene: dict, index: int, ffprobe: str, speed: float = 1.0) -> dict:
+    """The facts of a scene's file, or a refusal: a picture too large, or a clip that ends early."""
+    path = Path(scene["resolved_source"])
+    still = is_still(path)
+    found = probe_media(ffprobe, path, still=still)
+    if found["width"] * found["height"] > MAX_INPUT_PIXELS:
+        raise VideoRenderError("source_too_large", f"The picture of {_named(scene, index)} is larger than 8K")
+    if not still and found["picture_seconds"] / speed + CLIP_SLACK_SECONDS < scene["seconds"]:
+        raise VideoRenderError("clip_too_short", f"The clip of {_named(scene, index)} lasts {found['picture_seconds'] / speed:g} s, "
+                                                 f"and the scene {scene['seconds']:g} s")
+    return {**found, "still": still}
 
 
 def render_video_plan_local(
@@ -366,16 +559,21 @@ def render_video_plan_local(
     fps: int = 24,
     timeout_seconds: float = 60.0,
     export_subtitles: bool = True,
+    max_bytes: int | None = None,
+    stopped: Callable[[], bool] | None = None,
 ) -> dict:
-    """Render a ``video_pipeline`` plan locally via governed ``ffmpeg`` without publishing."""
+    """Render a ``video_pipeline`` plan locally via governed ``ffmpeg`` without publishing.
+
+    With *max_bytes* the picture is kept as good as that size allows and a larger file is refused;
+    *stopped* is asked a few times a second and ends the encode when it answers True."""
     if (
         not isinstance(width, int) or isinstance(width, bool) or not (64 <= width <= 3840) or width % 2
         or not isinstance(height, int) or isinstance(height, bool) or not (64 <= height <= 2160) or height % 2
         or not isinstance(fps, int) or isinstance(fps, bool) or not (1 <= fps <= 60)
     ):
         raise VideoRenderError("invalid_dimensions", "Even dimensions in [64..3840]x[64..2160] and fps in [1..60] required")
-    if not isinstance(timeout_seconds, (int, float)) or not (1.0 <= float(timeout_seconds) <= 300.0):
-        raise VideoRenderError("invalid_timeout", "Timeout must be between 1 and 300 seconds")
+    if not isinstance(timeout_seconds, (int, float)) or not (1.0 <= float(timeout_seconds) <= MAX_RENDER_TIMEOUT_SECONDS):
+        raise VideoRenderError("invalid_timeout", f"Timeout must be between 1 and {MAX_RENDER_TIMEOUT_SECONDS:g} seconds")
 
     roots = _normalize_roots(allowed_roots)
     raw_out = Path(output_path)
@@ -394,13 +592,15 @@ def render_video_plan_local(
     raw_scenes = (plan.get("assembly") or {}).get("scenes") or []
     if not raw_scenes or len(raw_scenes) > MAX_RENDER_SCENES:
         raise VideoRenderError("invalid_scene_count", f"Expected 1..{MAX_RENDER_SCENES} scenes to render")
+    if any(not isinstance(sc, dict) for sc in raw_scenes):
+        raise VideoRenderError("invalid_scene", "Scene entry must be a dict")
+    effects = plan.get("effects") or {}
+    _check_effects(effects)
 
     prepared_scenes: list[dict] = []
     input_hashes: list[dict] = []
     total_duration = 0.0
     for sc in raw_scenes:
-        if not isinstance(sc, dict):
-            raise VideoRenderError("invalid_scene", "Scene entry must be a dict")
         secs = _clamp_seconds(sc.get("seconds"))
         if secs <= 0.0:
             raise VideoRenderError("invalid_scene_duration", "Each rendered scene requires seconds > 0")
@@ -414,10 +614,17 @@ def render_video_plan_local(
         prepared_scenes.append({**sc, "seconds": secs, "resolved_source": str(src_resolved)})
         input_hashes.append({"id": sc.get("id"), "sha256": _sha256_file(src_resolved), "bytes": st.st_size})
 
+    frames = timeline_frames(plan, fps)
+    planned = sum(length - shared for length, shared in frames) / fps
     ffmpeg_bin = ffmpeg_path or shutil.which("ffmpeg")
     if not ffmpeg_bin or not Path(ffmpeg_bin).is_file():
         raise VideoRenderError("ffmpeg_unavailable", "Local ffmpeg binary is not installed on PATH")
-    ffmpeg_bin = str(Path(ffmpeg_bin).resolve())
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        raise VideoRenderError("ffprobe_unavailable", "Local ffprobe binary is not installed on PATH")
+    ffmpeg_bin, ffprobe_bin = str(Path(ffmpeg_bin).resolve()), str(Path(ffprobe_bin).resolve())
+    for index, scene in enumerate(prepared_scenes):
+        scene["sound"] = _check_source(scene, index, ffprobe_bin, _speed(effects))["sound"]
 
     temp_fd, temp_str = tempfile.mkstemp(prefix=".nerva-render-", suffix=".mp4", dir=str(parent_dir))
     os.close(temp_fd)
@@ -428,19 +635,26 @@ def render_video_plan_local(
             cmd = _build_ffmpeg_command(
                 ffmpeg_bin,
                 prepared_scenes,
-                plan.get("effects") or {},
+                effects,
                 temp_out,
                 width=width,
                 height=height,
                 fps=fps,
+                frames=frames,
+                max_bytes=max_bytes,
             )
             env = _minimal_env(ffmpeg_bin)
             if sys.platform == "win32":
-                asyncio.run(_run_windows_ffmpeg(cmd, scratch, env, float(timeout_seconds)))
+                asyncio.run(_run_windows_ffmpeg(cmd, scratch, env, float(timeout_seconds), stopped))
             else:
-                _run_posix_ffmpeg(cmd, scratch, env, float(timeout_seconds))
+                _run_posix_ffmpeg(cmd, scratch, env, float(timeout_seconds), stopped)
         if not temp_out.is_file() or temp_out.stat().st_size <= 0:
             raise VideoRenderError("empty_render_output", "FFmpeg produced an empty output file")
+        if max_bytes is not None and temp_out.stat().st_size > max_bytes:
+            raise VideoRenderError("render_too_large", f"The video is over {max_bytes / (1024 * 1024):g} MB")
+        measured = probe_media(ffprobe_bin, temp_out)
+        if abs(measured["seconds"] - planned) > max(0.2, 3 / fps):
+            raise VideoRenderError("wrong_length", f"The video lasts {measured['seconds']:g} s, and the plan {planned:g} s")
         os.replace(temp_out, final_out)
     except BaseException:
         temp_out.unlink(missing_ok=True)
@@ -472,7 +686,8 @@ def render_video_plan_local(
     plan_hash = fingerprint({
         "title": plan.get("title"),
         "inputs": input_hashes,
-        "effects": (plan.get("effects") or {}).get("effects"),
+        "effects": effects.get("effects"),
+        "timeline": [[sc["seconds"], sc.get("transition", "cut")] for sc in prepared_scenes],
         "dimensions": f"{width}x{height}@{fps}",
     })
     return {
@@ -483,7 +698,9 @@ def render_video_plan_local(
         "output_path": str(final_out),
         "size_bytes": out_size,
         "sha256": out_sha,
-        "runtime_seconds": round(total_duration, 3),
+        "runtime_seconds": measured["seconds"],
+        "planned_seconds": round(planned, 3),
+        "sound": measured["sound"],
         "subtitles": subtitles_written,
         "provenance": {
             "stage": "local_ffmpeg_render",

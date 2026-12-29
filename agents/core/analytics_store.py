@@ -33,6 +33,7 @@ from typing import Optional
 
 from agents.core.env_config import env_int
 from agents.core.paths import data_path
+from agents.core.security.store_seal import SealedConnection
 
 logger = logging.getLogger("jarvis.analytics.store")
 
@@ -89,7 +90,7 @@ def initialize(db_path: Optional[str] = None) -> sqlite3.Connection:
         path = db_path or str(DEFAULT_DB)
         if path != ":memory:":
             DEFAULT_DB.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(path, check_same_thread=False)
+        conn = sqlite3.connect(path, check_same_thread=False, factory=SealedConnection)
         conn.row_factory = sqlite3.Row
         # WAL + synchronous=NORMAL: ingest is a single cheap INSERT per beacon;
         # keep those commits fast. (:memory: ignores journal_mode, which is fine.)

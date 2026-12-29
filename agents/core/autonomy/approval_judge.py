@@ -1,8 +1,8 @@
 """approval_judge.py — H277: a separate, small model reviews queued tool calls.
 
 The default risk score remains advisory. With trusted smart approvals enabled, an
-eligible terminal task instead gets a typed decision bound to the live policy and
-judge route. The queue applies that decision against its exact queued task.
+eligible terminal task (or a file edit, when the owner names that kind) instead gets a
+typed decision bound to the live policy and judge route. The queue applies that decision against its exact queued task.
 
 When the owner sets ``JARVIS_ROLE_APPROVAL_JUDGE_MODEL`` (unset by default: no judge), a
 tool call queued on :class:`~agents.core.autonomy.action_approvals.ActionApprovalQueue`
@@ -65,6 +65,7 @@ from dataclasses import asdict, dataclass, field
 from ..env_config import env_flag, env_float, env_str
 from ..llm import model_roles
 from ..llm.hybrid_router import LOCAL_ONLY_AGENTS
+from ..llm.local_turn import strict_local
 from ..security import quarantine, taint
 
 logger = logging.getLogger("jarvis.autonomy.approval_judge")
@@ -220,7 +221,7 @@ def approval_judge_status(env: Mapping[str, str] | None = None, *, settings: Cal
     if not local:
         if not env_flag(ENV_ALLOW_REMOTE):
             return _off("judge_remote_not_allowed", **ident)
-        if env_flag("JARVIS_STRICT_LOCAL"):
+        if strict_local():
             return _off("judge_strict_local", **ident)
         # safe_mode.get_value: the stricter of the owner's value and the shipped one (H490);
         # ``settings`` stands in for it in tests.
@@ -297,7 +298,23 @@ def _wire_identity(backend, provider):
             raise ValueError("invalid judge credential")
         if key:
             authorization = f"Bearer {key}"
+    elif not authorization:
+        from ..llm.local_keys import authorization as server_key
+
+        authorization = server_key(endpoint)                        # H382: what its client adds
     return endpoint, authorization
+
+
+def _openrouter_block(endpoint) -> dict | None:
+    """The owner's routing constraints when the judge's address is OpenRouter's (H583), else
+    ``None``. Raises when they are not usable: the judge then has no target and sends nothing."""
+    from ..llm.provider_routing import at_openrouter
+
+    if not at_openrouter(endpoint):
+        return None
+    from ..llm.vision_openrouter import current_provider_block
+
+    return current_provider_block()
 
 
 def _data_target(provider, model, mode, endpoint, authorization):
@@ -309,6 +326,11 @@ def _data_target(provider, model, mode, endpoint, authorization):
         policy, note = "unknown", "The local adapter points outside loopback; data handling is unknown."
     binding = ("approval_judge-wire-v1", provider, model, mode, endpoint, authorization,
                profile.data_policy, tuple(profile.data_policy_models))
+    routing = _openrouter_block(endpoint)
+    if routing is not None:
+        if provider != "openai-compatible":
+            raise ValueError("this judge adapter cannot carry the OpenRouter routing constraints")
+        binding += ("openrouter_provider", json.dumps(routing, sort_keys=True))
     return JudgeDataTarget("role:approval_judge", provider, model, mode, policy, note, binding)
 
 
@@ -512,24 +534,32 @@ class _CompatibleJudgeBackend:
 
     async def generate(self, model: str, prompt: str, system: str = "", max_tokens: int = MAX_TOKENS,
                        temperature: float | None = 0.0) -> str:
+        from ..llm import cloud_ledger
+        from ..llm.tool_dialects import compatible_usage
+
         headers = {"Content-Type": "application/json"}
         if self._key:
             headers["Authorization"] = f"Bearer {self._key}"
-        payload = _compatible_judge_body(model, prompt, system, max_tokens, temperature)
+        payload = _compatible_judge_body(model, prompt, system, max_tokens, temperature,
+                                         _openrouter_block(self.base_url))
         resp = await self.client.post("/chat/completions", json=payload, headers=headers)
         resp.raise_for_status()
-        return str(resp.json()["choices"][0]["message"].get("content") or "")
+        data = resp.json()
+        cloud_ledger.settle(compatible_usage(data), data)
+        return str(data["choices"][0]["message"].get("content") or "")
 
     async def aclose(self) -> None:
         await self.client.aclose()
 
 
 def _compatible_judge_body(model: str, prompt: str, system: str, max_tokens: int,
-                           temperature: float | None) -> dict:
+                           temperature: float | None, routing: dict | None = None) -> dict:
     body = {"model": model, "max_tokens": max_tokens, "stream": False,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}]}
     if temperature is not None:
         body["temperature"] = temperature
+    if routing is not None:
+        body["provider"] = routing
     return body
 
 
@@ -537,22 +567,31 @@ def _judge_key(status: JudgeStatus, *, env=None) -> str:
     """The credential this judge's base URL may receive — never one issued for another.
 
     ``JARVIS_ROLE_APPROVAL_JUDGE_KEY`` when set (the only key a judge address ever gets);
-    otherwise none for ``lm-studio`` / ``ollama``, and for ``openai-compatible`` the
-    profile's ``OPENAI_API_KEY`` only when the judge's scheme, host and port are those of
-    ``OPENAI_BASE_URL`` (or the profile default) — the address that key belongs to."""
+    otherwise for ``lm-studio`` / ``ollama`` the key of the hub's own server, only when the judge
+    is at the address that key was given for (H382), and for ``openai-compatible`` the
+    profile's own key only when the judge's scheme, host and port are those of
+    ``OPENAI_BASE_URL`` (or the profile default) — the address that key belongs to. That key
+    is the usable one of the provider's pool (H372); a judgement is never sent twice. The
+    owner's data consent covers the accounts of the pool, so another one asks for it again."""
     from ..llm.providers import get_profile
 
     dedicated = (str(env.get(ENV_KEY, "")) if env is not None else env_str(ENV_KEY, "")).strip()
     if dedicated:
         return dedicated
     if status.provider != "openai-compatible":
-        return ""
+        from ..llm.local_keys import key_for
+
+        return key_for(status.base_url) if env is None else ""
     profile = get_profile("openai-compatible")
     own = ((str(env.get(profile.base_url_env, "")) if env is not None else env_str(profile.base_url_env, "")).strip() if profile.base_url_env else "") \
         or profile.default_base_url or ""
     if not (profile.auth_env and model_roles.same_origin(status.base_url, own)):
         return ""
-    return str(env.get(profile.auth_env, "")) if env is not None else env_str(profile.auth_env, "")
+    if env is not None:
+        return str(env.get(profile.auth_env, ""))
+    from ..llm.key_pools import ready_key
+
+    return ready_key(profile.id)
 
 
 def _backend_for(status: JudgeStatus, *, env=None):
@@ -585,6 +624,11 @@ def _deep_tainted(obj, depth: int = 0) -> bool:
     if isinstance(obj, (list, tuple)):
         return any(_deep_tainted(v, depth + 1) for v in obj)
     return False
+
+
+def _from_outside(snapshot: Mapping) -> bool:
+    """Whether the request came from, or carries, text that is not the owner's."""
+    return taint.is_tainted(dict(snapshot)) or _deep_tainted(snapshot.get("args"))
 
 
 def action_is_tainted(action: Mapping) -> bool:
@@ -654,15 +698,15 @@ class ApprovalJudge:
         return True
 
     async def score(self, snapshot: Mapping, status: JudgeStatus):
-        """Return a smart terminal decision or the default advisory annotation."""
+        """Return the guardian's decision or the default advisory annotation."""
         from ..llm.job_selection import SelectionError, current_selection
-        from .smart_approvals import smart_policy, terminal_args
+        from .smart_approvals import smart_policy
 
         if current_selection() is not None:
             raise SelectionError("job model pins exclude the approval judge")
 
         policy = smart_policy(self._env)
-        if policy.enabled and terminal_args(snapshot) is not None:
+        if policy.guarded(snapshot) is not None:
             from .smart_observers import score_scope
 
             with score_scope(snapshot):
@@ -698,20 +742,22 @@ class ApprovalJudge:
             return False
 
     def smart_current(self, result, snapshot: Mapping) -> bool:
-        """An opinion still matches trusted configuration and terminal eligibility."""
-        from .smart_approvals import smart_policy, terminal_args
+        """An opinion still matches trusted configuration and the request's eligibility."""
+        from .smart_approvals import smart_policy
 
         try:
             policy = smart_policy(self._env)
-            args = terminal_args(snapshot)
-            return (args is not None and (result.verdict != "approve" or policy.permits(args["command"]))
+            request = policy.guarded(snapshot)
+            return (request is not None
+                    and (result.verdict != "approve"
+                         or (policy.permits_request(*request) and not _from_outside(snapshot)))
                     and self.smart_binding_current(result.policy_revision, result.judge_revision)
                     and self.wants(snapshot, self.status()))
         except Exception:  # noqa: BLE001 — uninspectable live state cannot authorize
             return False
 
     async def smart_score(self, snapshot: Mapping, status: JudgeStatus):
-        """Judge one eligible terminal request under trusted, revocable smart policy."""
+        """Judge one eligible request under trusted, revocable smart policy."""
         from ..llm.data_handling import DataHandlingRefused
         from ..llm.job_selection import SelectionError
         from .smart_approvals import (
@@ -720,12 +766,11 @@ class ApprovalJudge:
             judge_revision,
             parse_smart_verdict,
             smart_policy,
-            terminal_args,
         )
 
         policy = smart_policy(self._env)
-        args = terminal_args(snapshot)
-        if not policy.enabled or args is None or not status.configured or not self.wants(snapshot, status):
+        request = policy.guarded(snapshot)
+        if request is None or not status.configured or not self.wants(snapshot, status):
             return None
         target = describe_data_target(self._router, env=self._env)
         if target is None:
@@ -738,12 +783,12 @@ class ApprovalJudge:
         def request_current():
             try:
                 validity = _request_validity.get()
-                return (terminal_args(snapshot) == args
+                return (policy.guarded(snapshot) == request
                         and (validity is None or validity()))
             except Exception:  # noqa: BLE001 — a stale queued request cannot gain a decision
                 return False
 
-        if not policy.permits(args["command"]):
+        if not policy.permits_request(*request):
             denied = result("deny")
             return denied if self.smart_current(denied, snapshot) and request_current() else None
 
@@ -767,7 +812,12 @@ class ApprovalJudge:
         except Exception:  # noqa: BLE001 — no provider exception text enters the decision
             escalated = result("escalate")
             return escalated if self.smart_current(escalated, snapshot) and request_current() else None
-        answer = result(parse_smart_verdict(text))
+        verdict = parse_smart_verdict(text)
+        if verdict == "approve" and _from_outside(snapshot):
+            # The kernel lets only a person approve what text from outside asked for. An
+            # approval it refuses would close the card without the owner ever seeing it.
+            verdict = "escalate"
+        answer = result(verdict)
         return answer if self.smart_current(answer, snapshot) and request_current() else None
 
     async def _generate_text(self, snapshot: Mapping, status: JudgeStatus, *, prompt: str,
@@ -786,6 +836,7 @@ class ApprovalJudge:
             physical_request_scope,
         )
         from ..llm.direct_transport import require_direct_async_transport
+        from ..llm.key_pools import keep_key
 
         target = describe_data_target(self._router, env=self._env)
         validity = _request_validity.get()
@@ -800,7 +851,8 @@ class ApprovalJudge:
         elif model_roles.resolve(ROLE, self._env).model == ACTIVE and self._router is not None:
             backend, owned = self._router.local_backend, False   # the router owns it
         else:
-            backend = _backend_for(status, env=self._env)
+            with keep_key(target.binding[5].removeprefix("Bearer ")):
+                backend = _backend_for(status, env=self._env)
         path = {"openai-compatible": "/chat/completions", "lm-studio": "/v1/chat/completions",
                 "ollama": "/api/generate"}[target.provider]
         import httpx
@@ -811,7 +863,8 @@ class ApprovalJudge:
             target.provider == "openai-compatible" and type(backend) is _CompatibleJudgeBackend
             and getattr(backend.generate, "__func__", None) is _CompatibleJudgeBackend.generate
         )
-        expected_body = (_compatible_judge_body(model, prompt, system, max_tokens, 0)
+        routing = json.loads(target.binding[9]) if len(target.binding) > 8 else None
+        expected_body = (_compatible_judge_body(model, prompt, system, max_tokens, 0, routing)
                          if native_compatible else None)
         body_fingerprint = (json.dumps(expected_body, sort_keys=True, separators=(",", ":"),
                                        ensure_ascii=False, allow_nan=False)
@@ -823,7 +876,9 @@ class ApprovalJudge:
             if current_selection() is not None:
                 raise SelectionError("job model pins exclude the approval judge")
             current = self.status()
-            configured = describe_data_target(self._router, env=self._env)
+            # H372: another key of the pool being ready by now is no other judge.
+            with keep_key(target.binding[5].removeprefix("Bearer ")):
+                configured = describe_data_target(self._router, env=self._env)
             if (not current.configured or current.model != model or configured != target
                     or not self.wants(snapshot, current) or (validity is not None and not validity())):
                 raise DataHandlingRefused("approval judge configuration or request changed")
@@ -903,7 +958,7 @@ class ApprovalJudge:
                                 raise RuntimeError("approval judge provider request failed") from None
                             check()
                             expected_body = _compatible_judge_body(
-                                model, prompt, system, max_tokens, None)
+                                model, prompt, system, max_tokens, None, routing)
                             body_fingerprint = json.dumps(
                                 expected_body, sort_keys=True, separators=(",", ":"),
                                 ensure_ascii=False, allow_nan=False)

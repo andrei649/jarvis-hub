@@ -216,8 +216,9 @@ def test_interrupted_catch_up_can_finish_once_after_reopen(env, monkeypatch, hou
 
 @pytest.mark.parametrize(("hour", "minute", "slot_hour", "late_minutes", "action"), [
     (0, 40, 0, 10, "queued"),
-    (1, 15, 0, 45, "missed"),
-    (1, 40, 1, 10, "queued"),
+    (1, 15, 0, 45, "queued"),
+    (1, 40, 0, 70, "queued"),       # H620: 03:30 comes twice and counts once, the first time
+    (7, 0, 0, 390, "missed"),
 ])
 def test_bucharest_restart_uses_elapsed_time_across_the_repeated_hour(
     env, hour, minute, slot_hour, late_minutes, action,
@@ -237,8 +238,8 @@ def test_time_until_first_and_second_bucharest_slots_counts_real_seconds(env):
     runner._pinned_timezone = ZoneInfo("Europe/Bucharest")
     day = datetime(2026, 10, 25, tzinfo=UTC)
     job = _job(store, "30 3 * * *", at=day - timedelta(hours=12))
-    assert runner.slot_timing(job, now=day) == (1800, 3600)
-    assert runner.slot_timing(job, now=day + timedelta(minutes=45)) == (2700, 86400)
+    assert runner.slot_timing(job, now=day) == (1800, 90000)                 # H620: the next one is tomorrow's,
+    assert runner.slot_timing(job, now=day + timedelta(minutes=45)) == (89100, 86400)   # 25 hours after the first
 
 
 def test_enqueue_refusal_does_not_consume_the_slot(env, monkeypatch):

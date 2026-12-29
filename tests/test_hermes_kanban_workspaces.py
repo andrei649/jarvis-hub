@@ -100,6 +100,37 @@ def test_worktree_branch_reuse_and_dirty_unpushed_cleanup(owner):
         assert target.exists()
 
 
+@pytest.mark.parametrize("kept", ["ignored", "marked", "untracked_unsaid", "cache"])
+def test_a_finished_cards_tree_with_a_file_git_would_delete_unsaid_is_kept(owner, kept):
+    """H053: the board's own cleanup asks nobody, so a file that is nowhere else keeps the tree."""
+    _, root, context = owner
+    repo = root / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    (repo / ".gitignore").write_text("results/\n__pycache__/\n")
+    (repo / "local.cfg").write_text("theirs\n")
+    _git(repo, "add", ".")
+    _git(repo, "-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "-m", "base")
+    with kanban_scope(context):
+        spec = plan_workspace(_task(kind="worktree", path=str(repo)))
+        target = materialize_workspace(spec, still_current=lambda: True)
+        name = {"ignored": "results/answer.txt", "marked": "local.cfg", "untracked_unsaid": "answer.txt",
+                "cache": "pkg/__pycache__/a.pyc"}[kept]
+        if kept == "marked":
+            _git(target, "update-index", "--assume-unchanged", "local.cfg")
+        if kept == "untracked_unsaid":           # set after the tree was made: git then lists none
+            _git(repo, "config", "status.showUntrackedFiles", "no")
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        (target / name).write_text("made by the worker")
+        assert _git(target, "status", "--porcelain") == ""
+        done = cleanup_workspace(_db(target, "worktree"), "t_abc", expected_run_id=7, still_current=lambda: True)
+        if kept == "cache":
+            assert done["removed"] and not target.exists(), "what a program makes again is no reason to keep it"
+        else:
+            assert done == {"removed": False, "reason": "dirty_or_unpushed", "path": str(target)}
+            assert (target / name).read_text() == "made by the worker"
+
+
 def _db(path: Path, kind: str):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row

@@ -341,7 +341,7 @@ async def test_an_upload_whose_outcome_is_unknown_is_never_retried(tmp_path):
 
     def service(request):
         attempts.append(request)
-        raise httpx.ConnectError("simulated loss", request=request)
+        raise httpx.ReadError("simulated loss", request=request)          # sent, and no answer: it may have arrived
 
     backend = ComfyUIBackend(configured(tmp_path), transport=httpx.MockTransport(service))
     with pytest.raises(ImageGenerationError, match="reference_upload_unknown"):

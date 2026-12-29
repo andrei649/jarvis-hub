@@ -99,7 +99,7 @@ describe('the kit class names Phase B builds on (contract §8b)', () => {
     expect(decl(child.body, 'border-radius')).toBe('0');
     expect(decl(ruleOpening('.n-seg > :first-child').body, 'border-start-start-radius')).toBe('var(--n-r-control)');
     expect(decl(ruleOpening('.n-seg > :last-child').body, 'border-end-end-radius')).toBe('var(--n-r-control)');
-    const checked = ruleOpening('.n-seg > :is([aria-checked="true"], [aria-pressed="true"])');
+    const checked = ruleOpening('.n-seg > :is([aria-checked="true"], [aria-pressed="true"], [aria-selected="true"])');
     expect(checked, 'the aria-checked rule').toBeTruthy();
     expect(decl(checked.body, 'background')).toBe('var(--n-emph-wash)');
     // the word stays in the ink the contract holds to 4.5:1 on the emphasis wash, and the

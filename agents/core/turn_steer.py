@@ -8,7 +8,11 @@ runtime-owned steering inbox to live interactive conversation turns (``POST /cha
   authenticated HTTP request credentials (``http_actor``), never from a payload field,
   and steers only a live turn started by that exact credential matching ``session_id``
   or ``turn_id`` (``X-Nerva-Turn-Id``). Another credential's turn is reported as
-  ``no_active_turn`` (404), never revealed or modified.
+  ``no_active_turn`` (404), never revealed or modified. The owner reaches every turn of
+  their own, whichever window, terminal or chat started it (H236).
+* **Redirect** (H236) — the same message, read at once: the model request in flight ends
+  (:func:`agents.core.steering.redirect`) and the same turn goes on with it. What its tools
+  did stays, and a tool that runs is left to finish.
 * **Owner isolation on ``/steer``** — the ``/steer <instruction>`` slash command is
   ``ADMIN``-tier and steers only an active ``owner=True`` turn in the target session.
 * **Governance invariant** — every message pushed here constructs a ``SteerMessage``
@@ -27,7 +31,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
-from .steering import steering_available, steering_scope
+from .steering import redirect, steering_available, steering_scope
 from .subagents import SteerChannel, SteerMessage
 from .turn_interrupts import turn_id_from
 
@@ -123,13 +127,14 @@ def update_session_id(session_id: str | None) -> None:
             entry.session_id = str(session_id)
 
 
-def _deliver(entry: LiveSteerTurn, message: str) -> tuple[str, int, dict[str, str | int] | None]:
+def _deliver(entry: LiveSteerTurn, message: str, *, now: bool = False) -> tuple[str, int, dict[str, str | int] | None]:
     pending_now = len(entry.channel._pending)
     if pending_now >= MAX_STEER_PENDING:
         return "queue_full", pending_now, None
     entry.channel.push(SteerMessage(entry.channel.spawn_id, message, origin="user"))
     entry.issued += 1
-    return "queued", len(entry.channel._pending), {"queue": entry.queue, "position": entry.issued}
+    cut = {"redirected": redirect(entry.channel)} if now else {}
+    return "queued", len(entry.channel._pending), {"queue": entry.queue, "position": entry.issued, **cut}
 
 
 def steer_http(
@@ -151,8 +156,12 @@ def steer_http_receipt(
     *,
     session_id: str | None = None,
     turn_id: str | None = None,
+    owner: bool = False,
+    now: bool = False,
 ) -> tuple[str, int, dict[str, str | int] | None]:
-    """Atomically deliver guidance and return its anonymous FIFO position."""
+    """Atomically deliver guidance and return its anonymous FIFO position. *owner*: the caller is
+    the owner, who reaches their turns of any credential. *now*: a redirect, and the receipt says
+    whether a model request was ended for it (``redirected``)."""
     cleaned = _clean_message(message)
     if cleaned is None:
         return "invalid", 0, None
@@ -165,32 +174,42 @@ def steer_http_receipt(
         candidates = [
             entry for entry in _live
             if entry.active
-            and entry.actor == actor
+            and (entry.actor == actor or (owner and entry.owner))
             and (session_id is None or entry.session_id == session_id)
             and (valid_turn is None or entry.turn_id == valid_turn)
         ]
         if len(candidates) != 1:
             return "no_active_turn", 0, None
-        return _deliver(candidates[0], cleaned)
+        return _deliver(candidates[0], cleaned, now=now)
 
 
 def steer_owner_session(session_id: str | None, message: str) -> tuple[str, int]:
     """Deliver mid-turn owner guidance to the owner's active turn in *session_id*."""
+    status, pending, _ = _owner_session(session_id, message, now=False)
+    return status, pending
+
+
+def redirect_owner_session(session_id: str | None, message: str) -> tuple[str, bool]:
+    """H236: ``(status, whether a model request was ended for it)``."""
+    status, _pending, receipt = _owner_session(session_id, message, now=True)
+    return status, bool((receipt or {}).get("redirected"))
+
+
+def _owner_session(session_id: str | None, message: str, *, now: bool) -> tuple[str, int, dict[str, str | int] | None]:
     cleaned = _clean_message(message)
     if cleaned is None:
-        return "invalid", 0
+        return "invalid", 0, None
     sid = str(session_id or "").strip()
     if not sid:
-        return "no_active_turn", 0
+        return "no_active_turn", 0, None
     with _lock:
         candidates = [
             entry for entry in _live
             if entry.active and entry.owner and entry.session_id == sid
         ]
         if len(candidates) != 1:
-            return "no_active_turn", 0
-        status, pending, _ = _deliver(candidates[0], cleaned)
-        return status, pending
+            return "no_active_turn", 0, None
+        return _deliver(candidates[0], cleaned, now=now)
 
 
 def active_steer_turns() -> int:

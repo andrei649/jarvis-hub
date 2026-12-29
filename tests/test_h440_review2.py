@@ -517,7 +517,10 @@ def test_no_lineage_query_scans_a_table_once_per_session(cp):
         ("stale", cp._STALE_SQL), ("expired", cp._EXPIRED_SQL), ("is_expired", cp._IS_EXPIRED_SQL),
         ("delete_expired", cp._DELETE_EXPIRED_SQL), ("list", listing))}
     for name, steps in plans.items():
-        inner = [step for step in steps if step.startswith("SCAN") and not step.startswith("SCAN sessions")]
+        # A list the query makes once, before it starts, is read once however many sessions there are.
+        once = {n + 1 for n, step in enumerate(steps) if step.startswith("LIST SUBQUERY")}
+        inner = [step for n, step in enumerate(steps)
+                 if step.startswith("SCAN") and not step.startswith("SCAN sessions") and n not in once]
         assert inner == [], (name, steps)
         assert sum(step.startswith("SCAN sessions") for step in steps) <= 1, (name, steps)
     assert not any(step.startswith("SCAN") for step in plans["is_expired"] + plans["delete_expired"])

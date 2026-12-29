@@ -251,6 +251,7 @@ class LocalVLMLocator:
             api_key=self.config.api_key,
             max_image_dim=self.max_dim,
         )
+        backend.may_send_smaller = False        # H520: a click is measured on the size first sent
         model = self.config.model
 
         async def _generate(prompt, images, system):

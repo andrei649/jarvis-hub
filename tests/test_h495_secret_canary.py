@@ -19,33 +19,13 @@ Walked here, one test per path:
 * exports and replies — the day report's receipt, the error text a tool call returns.
 
 The planted key has a vendor shape (``sk-ant-``), so the paths other than the two audit
-stores are shown to mask a key their scanners know by its shape. A key of no known format
-that the hub holds is walked through the two audit stores only, and the secret broker is
-stood in for by a redactor installed with ``install_known_secret_redactor``. The intent-log
-routes are called as handler functions, not over HTTP; the cards and the admin preview are
-built from task dicts made here; the log reader and the support bundle read a line written
-to a file here.
-
-Not walked, because the planted key is still readable there (open work on H495; not a
-complete list):
-
-* a queued autonomy task's own row in ``autonomy.db`` — its title, its payload and the
-  failure text stored as its result — and the HUD approval list that shows them. The
-  payload is what the task runs with, and the HUD's edit decision sends a payload back, so
-  neither can simply be masked;
-* the data export (``POST /api/admin/export`` → ``data_export.export_data``), which copies
-  ``autonomy.db``, and so a queued task's title, payload and result, as written;
-* a large tool result spilled to disk (``tool_result_store``), which ``file_read`` pages
-  back;
-* conversation memory at rest;
-* the in-memory request traces (``GET /api/traces`` and ``/api/traces/{id}``), which keep
-  the start of the person's message and of the reply as written;
-* rows written to either audit store before this change: they are signed history and are
-  not rewritten (the last two tests pin that).
-
-Other stores that keep text were not walked at all, so nothing is claimed for them: job
-outputs and the job inbox, the OpenAI-compatible response store, missions, kanban task
-bodies, tool-recovery questions and notes.
+stores are shown to mask a key their scanners know by its shape. The intent-log routes are
+called as handler functions, not over HTTP; the cards and the admin preview are built from
+task dicts made here; the log reader and the support bundle read a line written to a file
+here. ``test_h495_store_scrub.py`` walks a running hub instead, every file it writes and
+every list it answers, with a credential of no known shape beside this one. Rows written to
+either audit store before the scrub are signed history and are not rewritten (the last two
+tests pin that); the routes that list them mask them.
 
 The second half pins the scrub the two audit stores run (``security/log_redaction``,
 ``scrub_credentials`` and ``scrub_record``): what it masks, what it leaves alone, and that it
@@ -120,10 +100,10 @@ def _intent_log(tmp_path: Path) -> IntentLog:
 def known_redactor(monkeypatch):
     """Install a known-secret redactor for one test, and put back what was there.
 
-    The redactor and its stream attestation go back as a pair. Reinstalling the redactor
-    alone drops the attestation, and the outbound gate then holds every streamed reply
+    The redactor and what it knows of an unfinished text go back as a pair. Reinstalling the
+    redactor alone drops the second, and the outbound gate then holds every streamed reply
     until its end for whatever test runs next in the same process."""
-    for name in ("_known_redactor", "_known_stream_attestation"):
+    for name in ("_known_redactor", "_known_draft_end"):
         monkeypatch.setattr(outbound_safety, name, getattr(outbound_safety, name))
     return outbound_safety.install_known_secret_redactor
 
@@ -617,7 +597,7 @@ def test_audit_rows_written_before_the_scrub_still_verify_and_new_rows_chain_ont
 
     db = str(tmp_path / "audit.db")
     with monkeypatch.context() as earlier:
-        earlier.setattr(audit_module, "scrub_credentials", lambda value: value)   # the code before
+        earlier.setattr(audit_module, "scrub_stored_text", lambda value: value)   # the code before
         old = AuditLogger(db_path=db)
         try:
             old.log(_security_event())

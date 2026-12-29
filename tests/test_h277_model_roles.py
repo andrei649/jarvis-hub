@@ -175,8 +175,10 @@ def test_role_env_mapping_is_honoured(monkeypatch):
 # ── 4. an unknown provider is rejected ────────────────────────────────────────────────
 
 def test_unknown_vision_provider_is_rejected(monkeypatch):
-    monkeypatch.setenv("JARVIS_ROLE_VISION_PROVIDER", "lmstudio")   # a typo for lm-studio
     monkeypatch.setenv("JARVIS_ROLE_VISION_MODEL", "m")
+    monkeypatch.setenv("JARVIS_ROLE_VISION_PROVIDER", "lmstudio")   # a second name of lm-studio
+    assert model_roles.resolve("vision").provider_id == "lm-studio"
+    monkeypatch.setenv("JARVIS_ROLE_VISION_PROVIDER", "lm-studoi")   # a typo
     with pytest.raises(RoleConfigError) as exc:
         model_roles.resolve("vision")
     assert exc.value.reason == "role_provider_unknown"
@@ -309,10 +311,26 @@ def test_video_configuration_is_confined_to_policy_and_pure_route_parser():
     guard = (REPO / "agents/core/boot_guards.py").read_text(encoding="utf-8")
     assert re.findall(r"JARVIS_ROLE_VIDEO\w*", guard) == ["JARVIS_ROLE_VIDEO_ALLOW_REMOTE"]
     assert not re.search(r"resolve\(\s*[\"']video[\"']", guard)
+    # H030: the setup note tells the owner which of these to set. It reads only the consent
+    # switch, and takes every route from the policy.
+    note = (REPO / "agents/core/tool_setup.py").read_text(encoding="utf-8")
+    assert re.findall(r"env_\w+\(\s*[\"'](JARVIS_ROLE_VIDEO\w*)", note) == ["JARVIS_ROLE_VIDEO_ALLOW_REMOTE"]
+    assert not re.search(r"resolve\(\s*[\"']video[\"']", note) and "environ" not in note
+    # H296: what the model is told about video_analyze says whether the owner allowed a remote video
+    # model. It reads only that switch, and takes the routes from the policy.
+    tool = (REPO / "agents/core/video_analysis.py").read_text(encoding="utf-8")
+    assert re.findall(r"JARVIS_ROLE_VIDEO\w*", tool) == ["JARVIS_ROLE_VIDEO_ALLOW_REMOTE"]
+    assert not re.search(r"resolve\(\s*[\"']video[\"']", tool)
+    # H269: the list of every credential names the keys of the video role, and reads no value.
+    catalog = (REPO / "agents/core/credential_catalog.py").read_text(encoding="utf-8")
+    named = re.findall(r"JARVIS_ROLE_VIDEO[\w{}]*", catalog)
+    assert named and all(name.endswith("_KEY") for name in named) and not re.search(r"environ[\[.]|getenv|env_\w+\(", catalog)
     assert sorted(offenders) == [
-        "agents/core/boot_guards.py",
+        "agents/core/boot_guards.py", "agents/core/credential_catalog.py",
         "agents/core/llm/video_policy.py", "agents/core/llm/video_retry.py",
         "agents/core/llm/video_routes.py",
+        "agents/core/tool_setup.py",
+        "agents/core/video_analysis.py",
     ]
 
 
@@ -402,7 +420,7 @@ def test_doctor_model_roles_row_ok_by_default():
 def test_doctor_model_roles_row_warns_on_a_bad_provider():
     from scripts import doctor
 
-    check = doctor.check_model_roles({"JARVIS_ROLE_VISION_PROVIDER": "lmstudio"})
+    check = doctor.check_model_roles({"JARVIS_ROLE_VISION_PROVIDER": "lm-studoi"})
     assert check.status == doctor.WARN
     assert "role_provider_unknown" in check.reason + check.detail
 

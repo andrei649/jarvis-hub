@@ -19,7 +19,7 @@ The terminal sends the selected names separately on each ordinary text turn. You
 
 The selection lives in this terminal conversation. Changing recipients or starting another conversation clears it. Clearing also drops queued messages that depended on the selection and tells you how many were dropped. Interactive slash commands and image turns skip the selection. Clearing does not erase history or independent recent reads. Preloading itself adds nothing to automatic carry-over. A hub without this request field needs an update.
 
-These controls cover desktop and terminal. Native mobile remains frozen. Historical conversation titles that already contain expanded instructions still need separate review.
+These controls cover desktop and terminal. Native mobile remains frozen. The history keeps the message you typed, and a title made from it uses those words, not the text of the procedures.
 
 ## How uses and views are counted
 

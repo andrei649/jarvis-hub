@@ -66,6 +66,7 @@ from __future__ import annotations
 import builtins
 import contextlib
 import errno
+import functools
 import hashlib
 import io
 import json
@@ -463,22 +464,8 @@ def _apply_disk_full(handle: FaultHandle) -> Callable[[], None]:
             handle.record("disk_full:sqlite")
             raise sqlite3.OperationalError("database or disk is full")
 
-    class DiskFullCursor(sqlite3.Cursor):
-        def execute(self, sql, *args):
-            _guard(sql)
-            return super().execute(sql, *args)
-
-        def executemany(self, sql, *args):
-            _guard(sql)
-            return super().executemany(sql, *args)
-
-        def executescript(self, sql):
-            _guard(sql)
-            return super().executescript(sql)
-
-    class DiskFullConnection(sqlite3.Connection):
-        def cursor(self, factory=DiskFullCursor):
-            return super().cursor(factory)
+    class Guarded:
+        """In front of a store's own connection or cursor class, such as the one that seals (H495)."""
 
         def execute(self, sql, *args):
             _guard(sql)
@@ -492,18 +479,30 @@ def _apply_disk_full(handle: FaultHandle) -> Callable[[], None]:
             _guard(sql)
             return super().executescript(sql)
 
-        def commit(self):
-            if handle.active and self.in_transaction:
-                handle.record("disk_full:sqlite-commit")
-                raise sqlite3.OperationalError("database or disk is full")
-            return super().commit()
+    @functools.cache
+    def _cursor(kind: type) -> type:
+        return type("DiskFullCursor", (Guarded, kind), {})
+
+    @functools.cache
+    def _connection(kind: type) -> type:
+        class DiskFullConnection(Guarded, kind):
+            def cursor(self, factory=None):
+                return super().cursor(_cursor(factory or type(super().cursor())))
+
+            def commit(self):
+                if handle.active and self.in_transaction:
+                    handle.record("disk_full:sqlite-commit")
+                    raise sqlite3.OperationalError("database or disk is full")
+                return super().commit()
+
+        return DiskFullConnection
 
     def fake_connect(database, *args, **kwargs):
-        if (handle.active and "factory" not in kwargs and not isinstance(database, int)
+        if (handle.active and not isinstance(database, int)
                 and os.fsdecode(os.fspath(database)) != ":memory:"
                 and not os.fsdecode(os.fspath(database)).startswith("file:")
                 and _path_in_scope(database, scope)):
-            kwargs["factory"] = DiskFullConnection
+            kwargs["factory"] = _connection(kwargs.get("factory", sqlite3.Connection))
         return orig_connect(database, *args, **kwargs)
 
     builtins.open = fake_open

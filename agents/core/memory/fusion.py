@@ -106,6 +106,13 @@ class HybridRetriever:
             vhits = self.vectors.search(embedding, k=top_k) or []
             ranked["vector"] = [(str(h.get("id")), h) for h in vhits if h.get("id")]
 
+        # H432: a store that keeps texts before a model has read them finds those by their words;
+        # without a model, all of them.
+        by_words = getattr(self.vectors, "search_words", None) if keyword else None
+        found = by_words(keyword, top_k, waiting_only=embedding is not None) if callable(by_words) else []
+        if isinstance(found, list) and found:
+            ranked["words"] = [(str(h["id"]), h) for h in found]
+
         if keyword and self.graph is not None:
             ghits = self.graph.search(keyword) or []
             # de-dup graph entities (search may yield a name twice: name + prop match)

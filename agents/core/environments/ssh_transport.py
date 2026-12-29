@@ -38,6 +38,10 @@ Default-off. ``from_env()`` reads:
   file, no transport.
 - ``JARVIS_TERMINAL_SSH_CONNECT_TIMEOUT_S`` — TCP/handshake budget (default 10).
 
+:meth:`SshTransport.exchange` is a second way over the same wire, for the hub alone: it
+carries the fixed scripts of ``remote_checkpoint`` (H442) and ``remote_jobs`` (H588). A command
+of an agent goes that way only as the words after such a script, once :meth:`run` let it pass.
+
 The enabling flag ``JARVIS_TERMINAL_SSH_HOST`` is checked by the runner, not
 here: a transport object existing is not a permission to run.
 
@@ -81,6 +85,8 @@ DEFAULT_MAX_OUTPUT_BYTES = 16_000
 _MAX_OUTPUT_CEILING = 1_000_000
 DEFAULT_CONNECT_TIMEOUT_S = 10
 MAX_CONNECT_TIMEOUT_S = 120
+#: What the hub's own scripts may say beside the files they send: a line for each file and folder.
+_MAX_EXCHANGE_NOTES = 32 * 1024 * 1024
 
 _TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _USER_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,31}")
@@ -351,8 +357,12 @@ class SshTransport:
         cwd: str | Path | None = None,
         timeout: int | None = None,
         max_output: int | None = None,
+        background: Callable[[list[str], str], Awaitable[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
-        """Execute ``argv`` on ``target``; every refusal is a named reason, never an exception."""
+        """Execute ``argv`` on ``target``; every refusal is a named reason, never an exception.
+
+        *background* starts it there instead and leaves it running (H588): it is given the argv and the
+        folder once every check of a command that is waited for has passed, and answers for the result."""
         host = self.host_for(target)
         if host is None:
             return {"ok": False, "reason": "ssh_target_not_declared"}
@@ -403,6 +413,15 @@ class SshTransport:
         if legacy_physical_gate(self, backend="ssh", argv=tuple(argv_list),
                                 cwd=workdir, timeout=bounded) is False:
             return {"ok": False, "reason": "legacy_terminal_dispatch_unavailable", **base}
+        from agents.core.security import child_network
+
+        try:
+            # H645: the owner's network lists cannot follow a command to another machine.
+            await asyncio.to_thread(child_network.refuse_elsewhere, f"terminal:{host.target}")
+        except child_network.ChildNetworkRefused as refusal:
+            return {"ok": False, "reason": refusal.reason, "detail": refusal.detail, **base}
+        if background is not None:
+            return {**await background(argv_list, workdir), **base, "cwd": workdir}
         try:
             proc = await self._spawn(
                 *self.ssh_argv(host, remote),
@@ -462,6 +481,74 @@ class SshTransport:
             # reported this way too; the stderr above says which it was.
             result["reason"] = "ssh_error"
         return result
+
+    async def exchange(self, target: str, command: Sequence[str], *, stdin: bytes | None = None,
+                       timeout: int, max_stdout: int) -> dict[str, Any]:
+        """Run one of the hub's own fixed scripts on *target* and hand back its raw output.
+
+        For the checkpoints of a remote folder (``remote_checkpoint``), which move file bytes, and for the
+        programs that stay on a machine (``remote_jobs``). No agent and no request reaches it by itself. The machine, its key and the owner's network lists
+        are held to as in :meth:`run`; an answer longer than *max_stdout* is cut off and refused.
+        """
+        host = self.host_for(target)
+        if host is None:
+            return {"reason": "ssh_target_not_declared"}
+        if not self._known_hosts.is_file():
+            return {"reason": "known_hosts_missing"}
+        if host.identity_file and not Path(host.identity_file).is_file():
+            return {"reason": "identity_file_missing"}
+        from agents.core.environments import prepare_python_child_env
+        from agents.core.security import child_network
+
+        try:
+            await asyncio.to_thread(child_network.refuse_elsewhere, f"terminal:{host.target}")
+        except child_network.ChildNetworkRefused as refusal:
+            return {"reason": refusal.reason, "detail": refusal.detail}
+        try:
+            proc = await self._spawn(
+                *self.ssh_argv(host, self.remote_command(command)),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
+                env=prepare_python_child_env({}),
+            )
+        except OSError as exc:
+            return {"reason": "ssh_client_not_found" if isinstance(exc, FileNotFoundError) else "spawn_failed"}
+
+        async def read(stream: Any, limit: int) -> bytes:
+            parts, size = [], 0
+            while chunk := await stream.read(65536):
+                size += len(chunk)
+                if size > limit:
+                    raise OverflowError
+                parts.append(chunk)
+            return b"".join(parts)
+
+        async def feed() -> None:
+            if stdin is None:
+                return
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                for at in range(0, len(stdin), 65536):
+                    proc.stdin.write(stdin[at:at + 65536])
+                    await proc.stdin.drain()
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+
+        try:
+            async with asyncio.timeout(timeout):
+                out, err, _ = await asyncio.gather(
+                    read(proc.stdout, max_stdout), read(proc.stderr, _MAX_EXCHANGE_NOTES), feed())
+                await proc.wait()
+        except TimeoutError:
+            await self._kill(proc)
+            return {"reason": "timeout"}
+        except OverflowError:
+            await self._kill(proc)
+            return {"reason": "output_too_large"}
+        except BaseException:
+            await self._kill(proc)
+            raise
+        return {"exit_code": proc.returncode, "stdout": out, "stderr": err,
+                **({"reason": "ssh_error"} if proc.returncode == 255 else {})}
 
     @staticmethod
     async def _kill(proc: Any) -> None:

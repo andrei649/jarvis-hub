@@ -1,5 +1,6 @@
 """The pinned helper installer rejects unsafe ZIP entries before replacing a binary."""
 
+import contextlib
 import hashlib
 import io
 import platform
@@ -24,7 +25,7 @@ def test_pinned_installer_rejects_unsafe_extra_member_without_replacing_binary(t
     payload = archive_buffer.getvalue()
     filename = install._PINNED[target][0]
     monkeypatch.setitem(install._PINNED, target, (filename, hashlib.sha256(payload).hexdigest()))
-    monkeypatch.setattr(install.urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(payload))
+    monkeypatch.setattr(install.outbound, "download", lambda *_args, **_kwargs: contextlib.nullcontext(iter([payload])))
 
     with pytest.raises(RuntimeError, match="invalid"):
         install.install_bws(destination=destination)

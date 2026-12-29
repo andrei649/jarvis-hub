@@ -14,7 +14,8 @@ This is that destination. One in-process, thread-safe, bounded ring buffer, read
 through ``GET /api/admin/tool-events`` and ``nerva tools``.
 
 In memory on purpose. This is live observability, not the durable record — the signed
-audit log is that — so it resets on restart and can never grow without bound. The
+audit log is that — so it resets on restart and can never grow without bound. How each
+call ended is also counted by day, which does outlast a restart (``tool_stats.py``, H047). The
 events the runtime emits already carry only bounded identifiers, machine reasons and
 counts, never a tool's arguments and never its result; :func:`_bounded` re-applies
 those limits here rather than trusting them, because a future emitter that forgets is
@@ -32,29 +33,51 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
+from agents.core.observability.tool_stats import TOOL_STATS
+
 logger = logging.getLogger("jarvis.tool_events")
 
 #: G11 (H544) — the fields of a row a turn's own client is shown live (an editor's
-#: tool-call card): which tool, which call, where it stands. Never more than the trail.
+#: tool-call card): which tool, which call, where it stands. Never more than the trail, unless the
+#: client asks for :data:`PLACE_FIELDS` too.
 LIVE_FIELDS = ("event", "tool", "call_id", "status")
+#: H544 — which file a call of a file tool is about, and which lines. The turn's own client alone is
+#: told, and only when it asks: this trail, the turn's record and the counts never hold it.
+PLACE_FIELDS = ("path", "line", "end_line")
 #: The turn's own listeners. The ContextVar holds a **mutable list** bound by whoever
 #: started the turn: a tool call runs in a child task or a worker thread with a *copy*
 #: of the context, and a copy still points at the same list (``turn_approvals`` does
 #: the same). Nothing outside that turn's context tree reaches it.
 _turn_listeners: ContextVar[list[Callable[[dict[str, Any]], None]] | None] = ContextVar(
     "nerva_turn_tool_listeners", default=None)
+#: ``(agent, call id)`` -> the place of a call that has not ended. None when nobody asked for places.
+_turn_places: ContextVar[dict[tuple[Any, Any], dict[str, Any]] | None] = ContextVar(
+    "nerva_turn_tool_places", default=None)
 
 
 @contextmanager
-def turn_listener(callback: Callable[[dict[str, Any]], None]) -> Iterator[None]:
+def turn_listener(callback: Callable[[dict[str, Any]], None], *, places: bool = False) -> Iterator[None]:
     """Tell *callback* about every tool event of the turn running in this context, as a
-    row cut to :data:`LIVE_FIELDS`. The callback may be called from a worker thread and
-    must not block; one that raises is dropped from this turn's list."""
-    token = _turn_listeners.set([callback])
+    row cut to :data:`LIVE_FIELDS` (with *places*, :data:`PLACE_FIELDS` too). The callback may be
+    called from a worker thread and must not block; one that raises is dropped from this turn's list."""
+    token, placed = _turn_listeners.set([callback]), _turn_places.set({} if places else None)
     try:
         yield
     finally:
+        _turn_places.reset(placed)
         _turn_listeners.reset(token)
+
+
+def places_wanted() -> bool:
+    return _turn_places.get() is not None
+
+
+def note_place(agent_id: str, call_id: str, place: dict[str, Any]) -> None:
+    """The next events of this call carry *place* (``FileTools.place``) to the turn's own client."""
+    places = _turn_places.get()
+    if places is not None:
+        places[(agent_id, call_id)] = {key: place[key] for key in PLACE_FIELDS if key in place}
+
 
 #: Events kept. A busy turn emits a handful per tool call, so this is roughly the last
 #: few dozen turns — enough to answer "what did it just do", short of a log file.
@@ -98,7 +121,9 @@ def _bounded(event: Any) -> dict[str, Any]:
 class ToolEventLog:
     """Bounded, thread-safe. The runtime hands events over from a worker thread."""
 
-    def __init__(self, max_events: int = MAX_EVENTS) -> None:
+    def __init__(self, max_events: int = MAX_EVENTS, *, outcomes: Any = None) -> None:
+        self._outcomes = outcomes       # H047 — counts how calls ended, by day, on disk
+        self._started = datetime.now(UTC)
         self._events: deque[dict[str, Any]] = deque(maxlen=max(1, int(max_events)))
         self._counts: Counter[str] = Counter()
         self._seq = 0
@@ -121,16 +146,36 @@ class ToolEventLog:
             self._coalesce_heartbeat(row)
             self._events.append(row)
             self._counts[str(row.get("event", "unknown"))] += 1
+        self._counted(row)
         self._observed(row)
         self._traced(row)
         self._live(row)
 
+    def _counted(self, row: dict[str, Any]) -> None:
+        if self._outcomes is None:
+            return
+        try:
+            self._outcomes.count(row)
+        except Exception:
+            logger.warning("the end of a tool call could not be counted", exc_info=True)
+
     @staticmethod
     def _live(row: dict[str, Any]) -> None:
+        try:
+            from agents.core.turn_events import note_tool
+
+            note_tool({key: row[key] for key in LIVE_FIELDS if key in row})     # H194
+        except Exception:
+            logger.debug("a turn's own record missed a tool event", exc_info=True)
         listeners = _turn_listeners.get()
         if not listeners:
             return
         live = {key: row[key] for key in LIVE_FIELDS if key in row}
+        places, call = _turn_places.get(), (row.get("agent_id"), row.get("call_id"))
+        if places:
+            live |= places.get(call, {})
+            if row.get("event") in ("tool_result", "tool_failed"):
+                places.pop(call, None)              # a server may give the next call the same id
         for callback in list(listeners):
             try:
                 callback(dict(live))
@@ -216,6 +261,13 @@ class ToolEventLog:
         with self._lock:
             return dict(self._counts)
 
+    def health(self) -> dict[str, Any]:
+        """What this trail holds of what it was given, and since when."""
+        with self._lock:
+            return {"since": self._started.isoformat(timespec="seconds"), "kept": len(self._events),
+                    "seen": self._seq, "limit": self._events.maxlen,
+                    "last": self._events[-1]["at"] if self._events else None}
+
     def clear(self) -> None:
         with self._lock:
             self._events.clear()
@@ -225,4 +277,4 @@ class ToolEventLog:
 
 
 #: The process-wide log. One per process, like the egress monitor next door.
-TOOL_EVENTS = ToolEventLog()
+TOOL_EVENTS = ToolEventLog(outcomes=TOOL_STATS)

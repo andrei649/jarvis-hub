@@ -8,6 +8,7 @@ from importlib import import_module
 from .autonomy.mode import normalize_mode
 from .autonomy.restart_records import NoticeClaim, VerifiedRestart, valid_boot
 from .channels.delivery_ledger import valid_delivery_key
+from .channels.send_result import confirmed
 
 NOTICE_TEXT = "Nerva is back online."
 MAX_NOTICES = 32
@@ -163,7 +164,7 @@ async def notify_completed_restart(orch, *, boot_id: str) -> dict[str, int | str
                 sent = await manager.send(
                     "telegram", NOTICE_TEXT, chat_id=verified.chat_id,
                     plain=True, voice=False, delivery_key=claim.delivery_key)
-                if sent is True:
+                if confirmed(sent):
                     outcome = "sent"
         except asyncio.CancelledError:
             await _finish_owned(queue, claim, "unknown")

@@ -67,6 +67,8 @@ REASON_NOT_LOCAL = "local_vlm_not_proven_local"
 REASON_NO_VLM = "vlm_not_configured"
 REASON_EMPTY = "empty_image"
 REASON_TOO_LARGE = "image_too_large"
+#: H520: the bytes are not a picture that can be read, so no model was asked.
+REASON_UNREADABLE = "image_unreadable"
 REASON_FAILED = "vlm_failed"
 REASON_POLICY = "vision_owner_configuration_required"
 #: Not raised here: the caller downloads the bytes, so it owns this failure and
@@ -281,6 +283,7 @@ class InboundImageReader:
         if refused is not None:
             return Description(False, sha256=digest, reason=refused.reason)
 
+        from agents.core.image_source import ImageRefused
         from agents.core.llm.data_handling import DataHandlingRefused
         from agents.core.llm.selection_guards import SelectionRefused
 
@@ -289,6 +292,8 @@ class InboundImageReader:
             raw = await generate(prompt, [bytes(image_bytes)], DESCRIBE_SYSTEM)
         except (DataHandlingRefused, SelectionRefused):
             return Description(False, sha256=digest, reason=REASON_POLICY)
+        except ImageRefused:
+            return Description(False, sha256=digest, reason=REASON_UNREADABLE)
         except Exception:
             # Never carry model or transport exception text upward.
             logger.info("inbound image description failed (sha256=%s)", digest[:12])
@@ -340,9 +345,12 @@ class InboundImageReader:
             with unattended_media_request_scope(config, backend, resolve_config=self._current_config,
                                                 frozen=frozen):
                 try:
-                    return await backend.generate_vision_checked(
+                    said = await backend.generate_vision_checked(
                         config.model, prompt, images=images, system=system
                     )
+                    if getattr(backend, "sent_smaller", False) and isinstance(said, str) and said.strip():
+                        return f"(Read from a smaller copy; small text may be wrong.) {said}"      # H520
+                    return said
                 finally:
                     closed = True
                     await backend.aclose()
@@ -362,6 +370,7 @@ NOTES: dict[str, str] = {
     REASON_NO_VLM: "no local vision model is configured here yet",
     REASON_EMPTY: "the download came back empty",
     REASON_TOO_LARGE: "it is bigger than I will hand to a local vision model",
+    REASON_UNREADABLE: "it is damaged, animated or not a picture I can read",
     REASON_FAILED: "the local vision model did not answer",
     REASON_DOWNLOAD: "I could not download it from Telegram",
 }

@@ -13,7 +13,7 @@ from agents.core.observability.egress_monitor import EGRESS_MONITOR
 
 OWNER = Principal(channel="web", admin=True)
 GUEST = Principal(channel="telegram", sender="guest", admin=False)
-PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "WSS_PROXY",
+PROXY_KEYS = ("NERVA_PROXY", "NERVA_NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "WSS_PROXY",
               "DISCORD_PROXY", "TELEGRAM_PROXY", "http_proxy", "https_proxy",
               "all_proxy", "no_proxy", "wss_proxy")
 
@@ -78,7 +78,7 @@ async def test_owner_receives_bounded_status_guest_and_args_do_not_read(rig, mon
     assert "{{secret:github_token}}" in answer.reply
 
 
-async def test_proxy_env_is_configured_not_claimed_active_and_value_is_withheld(rig, monkeypatch):
+async def test_the_way_out_is_named_by_its_setting_and_the_address_is_withheld(rig, monkeypatch):
     secret_url = "http://user:proxy-password-123@egress.internal:8080"
     monkeypatch.setenv("HTTPS_PROXY", secret_url)
     monkeypatch.setattr(env_provenance, "provenance", lambda: {
@@ -86,9 +86,13 @@ async def test_proxy_env_is_configured_not_claimed_active_and_value_is_withheld(
         "GEMINI_API_KEY": {"layer": env_provenance.RUNTIME, "shadowed": []},
     })
     answer = (await _dispatch(rig)).reply
-    assert "HTTPS_PROXY" in answer and "configured" in answer.lower()
-    assert "unverified" in answer.lower() and "active proxy" not in answer.lower()
-    assert secret_url not in answer and "proxy-password-123" not in answer
+    assert "Way out: through this computer's own proxy setting (HTTPS_PROXY); this computer and the home network go straight" in answer
+    assert "Set: HTTPS_PROXY (" in answer
+    assert secret_url not in answer and "proxy-password-123" not in answer and "egress.internal" not in answer
+    monkeypatch.setenv("NERVA_PROXY", "socks5://user:proxy-password-123@egress.internal:1080")
+    answer = (await _dispatch(rig)).reply
+    assert "the proxy in NERVA_PROXY cannot be used (a SOCKS proxy" in answer and "Repair NERVA_PROXY" in answer
+    assert "proxy-password-123" not in answer and "egress.internal" not in answer
     assert "reverse proxy" not in answer.lower()
 
 

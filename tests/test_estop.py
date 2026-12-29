@@ -254,7 +254,7 @@ def test_backup_never_carries_the_kill_switch(profiled_install, tmp_path):
     profiled_install.mkdir(parents=True)
     (profiled_install / "notes.json").write_text("{}", encoding="utf-8")
     estop.engage("during backup")
-    snap = backup.create_backup(source_root=str(profiled_install), out_dir=str(tmp_path / "bk"))
+    snap = backup.create_backup(source_root=str(profiled_install), out_dir=str(tmp_path / "bk"), encrypt=False)
     with tarfile.open(snap["archive"]) as tar:
         assert "ESTOP" not in {Path(m.name).name for m in tar.getmembers()}
     assert backup.verify_backup(snap["archive"])["ok"] is True

@@ -16,6 +16,8 @@ import urllib.request
 from contextlib import suppress
 from pathlib import Path
 
+from agents.core.security import child_network
+
 from .distribution import load_pin, runtime_environment, validate_python, verify_source
 
 WORKER_SCRIPT = Path(__file__).resolve().with_name("worker.py")
@@ -24,6 +26,15 @@ WORKER_SCRIPT = Path(__file__).resolve().with_name("worker.py")
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, file, code, message, headers, url):
         return None
+
+
+def refuse_unheld() -> None:
+    """Raises while the owner restricts where programs may connect and has not named this one.
+
+    The worker is an agent of its own, with web tools and a network. The hub connects to it, so it
+    cannot live in a network the hub is not in (H645, security/child_network.py)."""
+    child_network.refuse_unless_open(
+        "hermes", "the Hermes worker needs this machine's own network, where that cannot be applied")
 
 
 class RuntimeProcess:
@@ -90,6 +101,7 @@ class RuntimeProcess:
 
     async def start(self, *, bridge_url: str, bridge_token: str) -> dict:
         self._check_bridge(bridge_url, bridge_token)
+        await asyncio.to_thread(refuse_unheld)
         async with self._lock:
             if self._process and self._process.poll() is None:
                 if self._url is None:

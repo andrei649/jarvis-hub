@@ -17,8 +17,13 @@
 
    Below 760px nothing in the foot is cut (frame.css): its groups fold onto lines, and an unknown
    machine reading is its label and its mark ("RAM ◌"), its words ("Unknown — not reported") read,
-   not drawn, and in its title, as the meters and the latency are left out below 1680px (§4.3). */
+   not drawn, and in its title, as the meters and the latency are left out below 1680px (§4.3).
+
+   H191: every readout but the version can be hidden, and more can be added, from "Readouts" at the
+   end or with a right click on one (readout-choices.ts, Readouts.tsx). One the owner asked for is drawn at
+   every width; the foot takes another line for it. A lost channel is said although Channels is hidden. */
 import React, { memo, useMemo } from 'react';
+import type { TurnOutcome } from '../turn-outcome';
 import { chordOf, displayChord, type Overrides } from '../shortcuts';
 import { agentsByException, agentsSummary } from '../signals/agents-exception';
 import { useAway, useBlockedTasks, useKillSwitchReading, useRunningTasks, useSubagents } from '../signals/hooks';
@@ -26,6 +31,8 @@ import { machineLabel, machineReadings, machineValue } from '../signals/machine'
 import type { HubSnapshot, MachineReading, TabTurn } from '../signals/types';
 import { Mark, SourceLabel } from './kit';
 import { RUNFOOT_STRINGS } from './frame-strings';
+import { ExtraReadouts, ReadoutMenu } from './Readouts';
+import { READOUTS, isShown, useReadoutChoices, type ReadoutId } from './readout-choices';
 import { RuntimeDetails } from './RuntimeDetails';
 import { useStaleNow } from './stale-now';
 import { fmt, pick, plural, type Lang } from './strings';
@@ -72,12 +79,18 @@ export interface RunningFootProps {
   shortcutOverrides?: Overrides;
   /** Home's spread carries the agents and the machine at ≥ 2200px: the foot leaves them out there. */
   spread?: boolean;
+  /** The live outcome of the reply being written, else the last one (App's footOutcome), and the open chat, for the readouts that follow them. */
+  outcome?: TurnOutcome | null;
+  sessionId?: string | null;
+  navigate?: (path: string) => void;
   /** Something the window adds at the end (the desktop app's "Float chat"). */
   aside?: React.ReactNode;
 }
 
-export const RunningFoot = memo(function RunningFoot({ hub, lang, demo, turns, shortcutOverrides, spread = false, aside }: RunningFootProps) {
+export const RunningFoot = memo(function RunningFoot({ hub, lang, demo, turns, shortcutOverrides, spread = false, outcome = null, sessionId = null, navigate, aside }: RunningFootProps) {
   const s = pick(RUNFOOT_STRINGS, lang);
+  const choices = useReadoutChoices();
+  const shown = (id: ReadoutId) => isShown(READOUTS.find((item) => item.id === id)!, choices);
   const now = useStaleNow(hub);
   const blocked = useBlockedTasks({ demo });
   const running = useRunningTasks({ demo });
@@ -99,10 +112,25 @@ export const RunningFoot = memo(function RunningFoot({ hub, lang, demo, turns, s
   const sessions = hub.chrome.sessions;
   // the window the hub counted over, as it said it; none said is "the recent window", never a default
   const minutes = sessions.windowS !== null && sessions.windowS > 0 ? Math.round(sessions.windowS / 60) : null;
+  /** A right click on a readout opens the list at it, the keyboard focus on its switch. */
+  const openAt = (event: React.MouseEvent<HTMLElement>) => {
+    // an open detail keeps the browser's own menu, to copy from it
+    const on = event.target instanceof Element && !event.target.closest('.n-disclosure__panel') ? event.target : null;
+    const id = on?.closest('[data-readout]')?.getAttribute('data-readout');
+    const button = event.currentTarget.querySelector<HTMLButtonElement>('.n-runfoot__readouts > button');
+    if (!id || !button) return;
+    event.preventDefault();
+    if (button.getAttribute('aria-expanded') !== 'true') button.click();
+    const foot = event.currentTarget;
+    setTimeout(() => {
+      const row = foot.querySelector<HTMLInputElement>(`[data-readout-choice="${id}"]`);
+      (row?.disabled ? button : row)?.focus();
+    }, 0);
+  };
   const below = spread ? { 'data-show-upto': 'l' } : {};
   return (
-    <footer className="n-runfoot" data-frame="runfoot">
-      <div className="n-runfoot__group" role="group" aria-label={s.agentsGroup} data-runfoot="agents" {...below}>
+    <footer className="n-runfoot" data-frame="runfoot" onContextMenu={openAt}>
+      {shown('agents') && <div className="n-runfoot__group" role="group" aria-label={s.agentsGroup} data-runfoot="agents" data-readout="agents" {...below}>
         <span className="n-runfoot__item n-runfoot__lead">{summary.label}</span>
         {demo ? <SourceLabel reading={{ state: 'demo', lastGoodAt: null }} lang={lang} /> : <>
           {/* below 1680px the foot also carries the channels, so the agents with no activity
@@ -116,21 +144,21 @@ export const RunningFoot = memo(function RunningFoot({ hub, lang, demo, turns, s
           {summary.elsewhere && <span className="n-runfoot__item" data-runfoot="elsewhere">{summary.elsewhere}</span>}
           {summary.unread.map((words) => <span key={words} className="n-runfoot__item n-runfoot__detail" data-show-from="l">{words}</span>)}
         </>}
-      </div>
-      <div className="n-runfoot__group" role="group" aria-label={s.machineGroup} data-runfoot="machine" {...below}>
+      </div>}
+      {shown('machine') && <div className="n-runfoot__group" role="group" aria-label={s.machineGroup} data-runfoot="machine" data-readout="machine" {...below}>
         {machine.map((r) => <Machine key={r.key} reading={r} lang={lang} />)}
-      </div>
+      </div>}
       {/* The channels at every width (status chrome H133: the gateway and the session count must be
           painted on an ordinary screen): in full from 2200px, below it the session count drops its
           window from the line and keeps it in its title. */}
-      <div className="n-runfoot__group" role="group" aria-label={s.channelsGroup} data-runfoot="channels">
+      {(shown('channels') || shown('sessions') || (!demo && !!gw.trouble?.length)) && <div className="n-runfoot__group" role="group" aria-label={s.channelsGroup} data-runfoot="channels">
         {/* Over the demo sample the hub's channels and sessions are not drawn: they are live
             readings, and the page says it shows seeded data, not the hub. */}
-        {demo ? <span className="n-runfoot__item" data-chrome="gateway" data-state="demo">
+        {demo ? <span className="n-runfoot__item" data-chrome="gateway" data-state="demo" data-readout={shown('channels') ? 'channels' : 'sessions'}>
           <span className="n-runfoot__key">{s.channels}</span>
           <SourceLabel reading={{ state: 'demo', lastGoodAt: null }} lang={lang} />
         </span> : <>
-        <span className="n-runfoot__item" data-chrome="gateway" data-state={gw.state}
+        {shown('channels') && <span className="n-runfoot__item" data-chrome="gateway" data-state={gw.state} data-readout="channels"
           title={gw.running.length ? gw.running.join(', ') : undefined}>
           <span className="n-runfoot__key">{s.channels}</span>
           {gw.state === 'running' ? <>
@@ -141,23 +169,35 @@ export const RunningFoot = memo(function RunningFoot({ hub, lang, demo, turns, s
           </> : gw.state === 'stopped' ? <><Mark kind="held" size="sm" lang={lang} /><span>{s.channelsStopped}</span></>
             : gw.state === 'none' ? <span>{s.channelsNone}</span>
               : <Mark kind="unknown" size="sm" lang={lang} word />}
-        </span>
-        {sessions.active === null ? <span className="n-runfoot__item" data-chrome="sessions">{s.sessionsUnknown}</span> : (() => {
+        </span>}
+        {/* H100: a channel that lost its connection is named here, so a silent bot is not a quiet one. */}
+        {(gw.trouble || []).map((row) => (
+          <span key={row.id} className="n-runfoot__item" data-chrome="channel-trouble" title={row.error || undefined}>
+            <Mark kind={row.stopped ? 'problem' : 'attn'} size="sm" lang={lang} />
+            {row.stopped ? fmt(s.channelFailed, { channel: row.id })
+              : row.retryIn ? fmt(s.channelRetriesIn, { channel: row.id, seconds: row.retryIn }) : fmt(s.channelRetries, { channel: row.id })}
+          </span>
+        ))}
+        {shown('sessions') && (sessions.active === null ? <span className="n-runfoot__item" data-chrome="sessions" data-readout="sessions">{s.sessionsUnknown}</span> : (() => {
           const full = minutes === null ? plural(lang, s.sessionsRecent, sessions.active) : plural(lang, s.sessions, sessions.active, { min: minutes });
           return (
-            <span className="n-runfoot__item" data-chrome="sessions" title={full}>
+            <span className="n-runfoot__item" data-chrome="sessions" data-readout="sessions" title={full}>
               <span data-show-from="xl">{full}</span>
               <span data-show-upto="l">{plural(lang, s.sessionsShort, sessions.active)}</span>
             </span>
           );
-        })()}
+        })())}
         </>}
-      </div>
-      <div className="n-runfoot__group" data-runfoot="keys" data-show-from="xl">
+      </div>}
+      <ExtraReadouts lang={lang} demo={demo} turns={turns} outcome={outcome} sessionId={sessionId} shown={shown} />
+      {shown('keys') && <div className="n-runfoot__group" data-runfoot="keys" data-readout="keys" {...(choices.keys ? {} : { 'data-show-from': 'xl' })}>
         <KeyHint lang={lang} chord={chord} />
-      </div>
+      </div>}
       {aside}
-      <span className="n-runfoot__ver"><RuntimeDetails hub={hub} lang={lang} demo={demo} /></span>
+      <span className="n-runfoot__end">
+        <ReadoutMenu lang={lang} navigate={navigate} />
+        <span className="n-runfoot__ver" data-readout="version"><RuntimeDetails hub={hub} lang={lang} demo={demo} /></span>
+      </span>
     </footer>
   );
 });

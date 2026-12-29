@@ -107,7 +107,31 @@ EGRESS_IDENTITY = "websearch"
 _ADAPTERS: dict[int, type] = {}
 
 
-def _rows(result: Any, max_results: int, call: httpx.EgressCall, registry: ModuleType) -> list[dict]:
+#: H607: where each vendor's answer keeps its rows, and the field with a row's date, by their REST
+#: documentation. The vendored files drop that field, and they are not edited here.
+ROW_DATES = {"exa": (("results",), "publishedDate"), "brave-free": (("web", "results"), "page_age"),
+             "parallel": (("results",), "publish_date")}
+
+
+def _dates(name: str, answers: list | None) -> dict[str, str]:
+    """``{url: date as the vendor wrote it}`` of the rows that carry one."""
+    where, key = ROW_DATES.get(name, ((), ""))
+    dates: dict[str, str] = {}
+    for answer in answers or []:
+        try:
+            rows = answer.json()
+        except ValueError:
+            continue
+        for step in where:
+            rows = rows.get(step) if isinstance(rows, dict) else None
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and isinstance(row.get("url"), str) and isinstance(row.get(key), str):
+                dates[row["url"]] = row[key]
+    return dates
+
+
+def _rows(result: Any, max_results: int, call: httpx.EgressCall, registry: ModuleType,
+          name: str = "") -> list[dict]:
     """Hermes ``{"success", "data": {"web": [...]}}`` to Nerva ``title``/``url``/``snippet`` rows."""
     if not isinstance(result, dict) or result.get("success") is not True:
         raise registry.ProviderFailure(call.failure or "hermes_error")
@@ -116,12 +140,21 @@ def _rows(result: Any, max_results: int, call: httpx.EgressCall, registry: Modul
     if not isinstance(web, list):
         raise registry.ProviderFailure("bad_rows")
     rows = []
+    dates = _dates(name, call.answers)
     for hit in web:
         if not isinstance(hit, dict):
             continue
         rows.append({"title": str(hit.get("title") or ""), "url": str(hit.get("url") or ""),
                      "snippet": str(hit.get("description") or "")})
+        if rows[-1]["url"] in dates:
+            rows[-1]["published"] = dates[rows[-1]["url"]]
     return rows[:max(0, int(max_results))]
+
+
+def _own_key(plugin: Any, name: str) -> str | None:
+    """H496: the key the search plugin's view carries for this provider, a guest's own one."""
+    bound = getattr(plugin, "own_key", None)
+    return bound[1] if bound and bound[0] == name else None
 
 
 def adapter_class(registry: ModuleType) -> type:
@@ -158,7 +191,7 @@ def adapter_class(registry: ModuleType) -> type:
             return f"<HermesSearchProvider {self.name}>"
 
         def configured(self, plugin: Any) -> bool:
-            with provider_scope(self.name):
+            with provider_scope(self.name, _own_key(plugin, self.name)):
                 return bool(self.hermes.supports_search() and self.hermes.is_available())
 
         async def search(self, client: Any, plugin: Any, query: str, max_results: int) -> list[dict]:
@@ -171,7 +204,8 @@ def adapter_class(registry: ModuleType) -> type:
                 raise registry.ProviderFailure("busy") from None
             try:
                 with httpx.bound_egress(client, loop, deadline=deadline) as call, \
-                        provider_scope(self.name):
+                        provider_scope(self.name, _own_key(plugin, self.name)):
+                    call.answers = []
                     ctx = contextvars.copy_context()
                     work = loop.run_in_executor(_EXECUTOR, ctx.run, self.hermes.search,
                                                 str(query), int(max_results))
@@ -192,7 +226,7 @@ def adapter_class(registry: ModuleType) -> type:
                 sem.release()
             if call.policy_block:
                 raise registry.PolicyBlock(call.policy_block)
-            return _rows(result, max_results, call, registry)
+            return _rows(result, max_results, call, registry, self.name)
 
     _ADAPTERS[id(registry)] = HermesSearchProvider
     return HermesSearchProvider

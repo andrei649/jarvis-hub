@@ -12,11 +12,15 @@ from typing import Optional
 import httpx
 
 from ..http_client import PluginHTTPClient
+from ..secret_refs import Configured
 
 logger = logging.getLogger("jarvis.plugins.homebridge")
 
 
 class HomebridgePlugin:
+    # H272: written as a reference to a stored secret, it is read there at each use.
+    api_token = Configured(env="HOMEBRIDGE_TOKEN")
+
     def __init__(self, bridge_url: str = "http://192.168.1.100:8581", api_token: str = ""):
         self.bridge_url = bridge_url.rstrip("/")
         self.api_token = api_token

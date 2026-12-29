@@ -137,7 +137,7 @@ def test_admin_add_takes_options_and_refuses_bad_ones(api):
     hdr = {"X-Admin-Token": "h547-admin"}
     ok = client.post("/api/admin/mcp", headers=hdr, json={
         "name": "slow", "command": "slow-mcp", "timeout": 300, "connect_timeout": 60,
-        "keepalive_interval": 2, "max_lifetime_seconds": 86400})
+        "keepalive_interval": 2, "max_lifetime_seconds": 86400, "unchecked": True})
     assert ok.status_code == 200
     srv = orch.mcp.servers["slow"]
     assert srv.request_timeout == 300.0 and srv.connect_timeout == 60.0 and srv.keepalive_interval == 5.0
@@ -150,7 +150,7 @@ def test_admin_add_takes_options_and_refuses_bad_ones(api):
     assert stdio_tls.status_code == 400 and stdio_tls.json()["option"] == "client_cert"
     http = client.post("/api/admin/mcp", headers=hdr, json={
         "name": "h2", "transport": "streamable-http", "url": "https://mcp.example.test/mcp",
-        "ssl_verify": "/etc/ssl/private-ca.pem"})
+        "ssl_verify": "/etc/ssl/private-ca.pem", "unchecked": True})
     assert http.status_code == 200 and orch.mcp.servers["h2"].options == {"ssl_verify": "/etc/ssl/private-ca.pem"}
     listed = client.get("/api/admin/mcp", headers=hdr).json()["servers"]
     assert {r["name"]: r["options"] for r in listed}["slow"]["timeout"] == 300.0

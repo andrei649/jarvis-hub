@@ -17,11 +17,15 @@ from .checkpoint_payloads import EMPTY_BLOB_SHA, CheckpointPayloadStore, Payload
 from .checkpoint_windows_write import is_reparse_or_link, sqlite_ro_uri
 from .commands import Principal
 from .file_checkpoint_history import HISTORY_SUPPORTED
-from .file_tools import FileScope, SnapshotStore
+from .file_tools import FileScope, FileScopeError, SnapshotStore
+from .worktrees import checkout_label
 
 MAX_LIMIT = 500
-MAX_INDEX_ROWS = 5_000
-MAX_STORAGE_FILES = 10_000
+# A command's checkpoint holds a row for each file of the project, so a project of 1,000 files
+# passed the old bound of 5,000 with its sixth command: from then on every restore and every
+# clear was refused. begin_scope refuses to add past this bound instead.
+MAX_INDEX_ROWS = 50_000
+MAX_STORAGE_FILES = 200_000
 _INCOMPLETE = {
     "capturing", "ready", "running", "restore_incomplete", "incomplete",
     "pending", "prepared", "failed",
@@ -30,9 +34,21 @@ _FILE_TERMINAL = {"restored"}
 _GROUP_TERMINAL = {"restored", "no_process"}
 _FILE_COMPLETE = {"applied", "restored"}
 _GROUP_COMPLETE = {"finished", "restored", "no_process"}
+#: The root states a restore can go to: a folder here, or one of a machine the owner declares (H442).
+RESTORABLE_ROOTS = frozenset({"live", "remote"})
 MAX_KEEP_LAST = 5_000
 MAX_RETENTION_BYTES = 1 << 40
 MAX_GC_CANDIDATES = 500
+
+
+def indexed_row(row: sqlite3.Row) -> dict:
+    """A row of the index. One from before H643 reads the same before and after the two columns are added.
+
+    ``remote`` (H442) is there only for a folder of another machine, so every other row reads as it did."""
+    item = {"branch": None, "tree_mark": None, **dict(row)}
+    if item.get("remote") is None:
+        item.pop("remote", None)
+    return item
 
 
 def stored_file_ids(dev: int, ino: int) -> tuple:
@@ -66,17 +82,40 @@ class CheckpointInventory:
             raise ValueError("invalid_limit")
         if project is None:
             return
+        from .remote_checkpoint import split_root
+
+        if split_root(project) is not None:
+            return
         if (type(project) is not str or not project or len(project) > 4096
                 or not os.path.isabs(project)
                 or os.path.normpath(project) != project
                 or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in project)):
             raise ValueError("invalid_project")
 
-    def _root_state(self, root: str, dev: int | str, ino: int | str) -> str:
-        # Exact lexical root matching is intentional: never resolve or probe a
-        # stored path outside the owner's configured scope.
-        if root not in {str(item) for item in self.scope.roots}:
-            return "unconfigured"
+    def _root_state(self, root: str, dev: int | str, ino: int | str,
+                    tree_mark: str | None = None) -> str:
+        # Exact lexical matching is intentional: never resolve or probe a stored
+        # path outside the owner's configured scope. A folder strictly inside a
+        # configured root (a git worktree, the folder a command ran in) is in it.
+        if root.startswith("ssh://"):           # H442: a folder of another machine; nothing is asked of it here
+            from .remote_checkpoint import root_state
+
+            return root_state(root, dev)
+        inside = root in {str(item) for item in self.scope.roots}
+        if not inside:
+            if (os.path.normpath(root) != root or not os.path.isabs(root)
+                    or self.scope.root_for(Path(root)) is None):
+                return "unconfigured"
+            try:
+                info = os.stat(root, follow_symlinks=False)
+                if not stat.S_ISDIR(info.st_mode) or is_reparse_or_link(Path(root)):
+                    return "changed"
+                if str(self.scope.resolve(root)) != root:
+                    return "changed"
+            except FileScopeError:
+                return "unconfigured"
+            except OSError:
+                return "unreachable"
         try:
             info = os.stat(root, follow_symlinks=False)
         except OSError:
@@ -84,6 +123,8 @@ class CheckpointInventory:
         if (is_reparse_or_link(Path(root)) or not stat.S_ISDIR(info.st_mode)
                 or stored_file_ids(info.st_dev, info.st_ino) != (dev, ino)):
             return "changed"
+        if tree_mark is not None and checkout_label(root)[1] != tree_mark:
+            return "changed"        # a worktree made again under the name of one that was removed
         return "live"
 
     def _storage(self) -> tuple[dict, list[tuple], bool]:
@@ -169,8 +210,8 @@ class CheckpointInventory:
             if len(file_rows) > MAX_INDEX_ROWS:
                 complete = False
             for row in file_rows[:MAX_INDEX_ROWS]:
-                item = dict(row)
-                item["_generation"] = dict(row)
+                item = indexed_row(row)
+                item["_generation"] = indexed_row(row)
                 item["id"] = f"file:{item['id']}"
                 item["type"] = "file"
                 item["observed_post_bytes"] = (
@@ -215,8 +256,8 @@ class CheckpointInventory:
                         elif size_row["post_existed"] != 0:
                             bytes_exact = False
                 for row in group_rows[:MAX_INDEX_ROWS]:
-                    item = dict(row)
-                    item["_generation"] = {"group": dict(row),
+                    item = indexed_row(row)
+                    item["_generation"] = {"group": indexed_row(row),
                                             "files": group_metadata.get(row["id"], [])}
                     item["id"] = "group:" + str(item["id"])
                     item["type"] = "group"
@@ -239,12 +280,15 @@ class CheckpointInventory:
             rows, raw_group_files, has_groups, index_complete, index_state = [], [], False, False, "invalid"
         else:
             rows, raw_group_files, has_groups, index_complete, index_state = self._read_index()
+        states: dict[tuple, str] = {}
         for row in rows:
-            try:
-                row["root_state"] = self._root_state(
-                    row["root"], row["root_dev"], row["root_ino"])
-            except (TypeError, ValueError):
-                row["root_state"] = "unconfigured"
+            place = (row["root"], row["root_dev"], row["root_ino"], row.get("tree_mark"))
+            if place not in states:
+                try:
+                    states[place] = self._root_state(*place)
+                except (TypeError, ValueError):
+                    states[place] = "unconfigured"
+            row["root_state"] = states[place]
         rows.sort(key=lambda row: (-float(row["created_at"]), row["id"]))
         complete = storage_complete and index_complete
         if index_state not in {"ready", "absent"}:
@@ -296,6 +340,11 @@ class CheckpointInventory:
 
     @staticmethod
     def _complete_row(row: dict) -> bool:
+        if row.get("remote"):
+            from .remote_checkpoint import settled
+
+            if settled(row):
+                return True
         return row["status"] in (_FILE_COMPLETE if row["type"] == "file" else _GROUP_COMPLETE)
 
     @staticmethod
@@ -424,8 +473,15 @@ class CheckpointInventory:
     @staticmethod
     def _public_row(row: dict) -> dict:
         keys = ("id", "type", "path", "root", "root_dev", "root_ino",
-                "root_state", "op", "status", "created_at", "observed_post_bytes")
-        return {key: row[key] for key in keys if key in row}
+                "root_state", "branch", "op", "status", "created_at", "observed_post_bytes")
+        public = {key: row[key] for key in keys if key in row}
+        if row["type"] == "group":
+            # What was kept together, and how many files it changed.
+            public["covers"] = {"file_turn": "file changes of one turn",
+                                "remote_restore": "a restore"}.get(row.get("source_kind"), "commands")
+            public["files"] = sum(item.get("change_kind") in {"modified", "created", "deleted"}
+                                  for item in row["_generation"].get("files", []))
+        return public
 
     def status(self, principal: Principal, project: str | None = None,
                limit: int = 100) -> dict:
@@ -532,11 +588,11 @@ class CheckpointInventory:
                 by_project.setdefault(identity, []).append(row)
             for project_rows in by_project.values():
                 complete = [row for row in project_rows if self._complete_row(row)]
-                live = [row for row in complete if row["root_state"] == "live"]
+                live = [row for row in complete if row["root_state"] in RESTORABLE_ROOTS]
                 # The inventory is newest-first; a retained newest complete row
                 # stays protected even when the requested byte cap is impossible.
                 logical = accounting.get("row_logical", {})
-                retained_live = [row for row in project_rows if row["root_state"] == "live"]
+                retained_live = [row for row in project_rows if row["root_state"] in RESTORABLE_ROOTS]
                 current_bytes = (sum(logical[row["id"]] for row in retained_live)
                                  if all(logical.get(row["id"]) is not None
                                         for row in retained_live) else None)
@@ -567,9 +623,10 @@ class CheckpointInventory:
         if action != "prune":
             budget_unknown = False
         remaining_eligible_rows = 0
-        if action == "clear" and len(selected) > MAX_LIMIT:
+        if action in {"clear", "prune"} and len(selected) > MAX_LIMIT:
+            # One approval takes one batch; a prune takes the oldest first, so what stays is always the newest.
             remaining_eligible_rows = len(selected) - MAX_LIMIT
-            selected = selected[:MAX_LIMIT]
+            selected = selected[:MAX_LIMIT] if action == "clear" else selected[-MAX_LIMIT:]
         selected_ids = {row["id"] for row in selected}
         remaining = [row for row in all_rows if row["id"] not in selected_ids]
         owned = view["owned"]
@@ -642,7 +699,7 @@ class CheckpointInventory:
         if max_bytes is not None and accounting.get("row_logical") is not None:
             totals: dict[tuple, int | None] = {}
             for row in remaining:
-                if row["root_state"] != "live":
+                if row["root_state"] not in RESTORABLE_ROOTS:
                     continue
                 identity = (row["root"], row["root_dev"], row["root_ino"])
                 size = accounting["row_logical"].get(row["id"])

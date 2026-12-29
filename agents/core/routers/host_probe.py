@@ -9,6 +9,12 @@ with the machine id only as a keyed hash prefix.  It never actuates, never promp
 OS permission, and never mounts a driver — the honesty surface for the desktop
 operator, nothing more.
 
+``setup`` in the same answer is the ordered path to a working desktop operator
+(:mod:`agents.core.desktop_setup`), and ``POST /api/host/desktop-access`` (admin) is
+the proof at its end (H044): one look and one picture through the driver, asked of the
+Action Kernel like any other step and thrown away. It says what *this hub* may do,
+which on a Mac is not what a terminal may do.
+
 A probe failure is itself reported honestly (``probed: false``,
 ``reason: probe_failed``) with no exception text, so the HUD can say "not
 probed" instead of painting an empty, green-chipped host.
@@ -21,9 +27,10 @@ import time
 
 from fastapi import APIRouter, Depends
 
-from agents.core import host_identity
+from agents.core import desktop_access, desktop_setup, host_identity
+from agents.core.app_state import get_orch
 from agents.core.host_probe import REFUSAL_HINTS, REFUSAL_REASONS, probe_host
-from agents.core.routers._deps import user_guard
+from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import nocache_json
 
 router = APIRouter(tags=["host"])
@@ -61,9 +68,65 @@ async def host_probe():
         identity = {"detected": False, "reason": "identity_failed"}
     payload.update({
         "identity": identity,
+        "setup": desktop_setup.plan(probe).to_dict(),
         "probed": True,
         "vocabulary": vocabulary,
         "vocabulary_hints": dict(REFUSAL_HINTS),
         "probed_at": time.time(),
     })
     return nocache_json(payload)
+
+
+#: Longer than any honest look takes. One program that hangs can hold up the whole list.
+LOOK_SECONDS = 30.0
+
+
+class _OffLoop:
+    """The driver on a thread of its own: reading the tree of a slow program must not stop the hub."""
+
+    requires_kernel = True
+
+    def __init__(self, driver) -> None:
+        self.driver = driver
+
+    async def perform(self, action: str, args: dict):
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(lambda: asyncio.run(self.driver.perform(action, args))), LOOK_SECONDS)
+        except TimeoutError:
+            return {"ok": False, "reason": "no_answer_in_time"}
+
+
+@router.post("/api/host/desktop-access", dependencies=[Depends(admin_guard)])
+async def desktop_access_check():
+    """May this hub really see the screen: one look, one picture, nothing kept (H044)."""
+    from agents.core.desktop_operator import DesktopActionExecutor
+    from agents.core.kernel.binding import make_action_kernel
+    from agents.core.routers import multimodal
+
+    try:
+        probe = await asyncio.to_thread(_probe)
+    except Exception:
+        return nocache_json({"effective": False, "reason": "probe_failed", "checks": []})
+    choice = await asyncio.to_thread(multimodal.driver_for_host, probe) if multimodal.desktop_host_enabled() else None
+    executor = None
+    if choice is not None and choice.ok:
+        executor = DesktopActionExecutor(_OffLoop(choice.driver), authorizer=make_action_kernel(get_orch()))
+
+    async def look(action: str):
+        if executor is None:
+            return {"ok": False, "reason": choice.reason if choice is not None else "desktop_host_disabled"}
+        outcome = await executor.perform({"action": action, "args": {}})
+        if outcome.status == "completed":
+            return outcome.output
+        if outcome.status == "queued":
+            return {"ok": False, "reason": "held_for_approval"}
+        return {"ok": False, "reason": outcome.reason or "kernel_refused",
+                "hint": "Nerva's own rules held this back; it did not get as far as the screen."}
+
+    try:
+        return nocache_json(await desktop_access.check_access(look, probe))
+    finally:
+        close = getattr(choice.driver, "close", None) if choice is not None else None
+        if callable(close):
+            await close()

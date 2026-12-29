@@ -5,11 +5,12 @@ the tier table suggests (spec-based, never benchmarked), whether a loopback
 Ollama is present and whether the pick is already installed.
 
 ``POST /api/onboarding/model-pull`` is the only mutating route and it is
-default-off: it refuses ``model_pull_disabled`` until ``JARVIS_MODEL_PULL`` is
-set, and when it is on the pull crosses the O27 unified action facade
+default-off: it refuses until ``JARVIS_MODEL_PULL``, ``JARVIS_UNIFIED_ACTION_API`` and
+``JARVIS_ACTION_KERNEL`` are on, naming each one that is not. Then the pull crosses the O27 unified action facade
 (``action:model.pull``) with the Action Kernel as its authorizer — the router
 holds no authority of its own. Kernel refusals answer 403 so the HUD's failure
-sink records them; a QUEUE answers 202 with the approval card.
+sink records them; a QUEUE puts one card in the approval queue and answers 202 with
+its ``task_id``, and the download starts when the owner accepts it there.
 """
 
 from __future__ import annotations
@@ -26,10 +27,12 @@ _service = None
 
 
 def _ollama_url() -> str:
+    """The Ollama the hub's router talks to: the environment's address before the saved one."""
     from agents.core import settings_db
+    from agents.core.env_config import env_str
     from agents.core.llm.model_setup import DEFAULT_OLLAMA_URL
 
-    value = settings_db.get_value("llm", "ollama_url", DEFAULT_OLLAMA_URL)
+    value = env_str("JARVIS_OLLAMA_URL") or settings_db.get_value("llm", "ollama_url", DEFAULT_OLLAMA_URL)
     return str(value or "").strip() or DEFAULT_OLLAMA_URL
 
 
@@ -50,11 +53,42 @@ def _get_service():
     return _service
 
 
-def _enabled() -> bool:
+def _switches() -> list[tuple[str, str, bool]]:
+    """What a download needs, in the order it is refused for: variable, reason, whether it is on."""
     from agents.core.env_config import env_flag
+    from agents.core.kernel.flags import kernel_enabled, unified_action_api_enabled
     from agents.core.llm.model_setup import MODEL_PULL_ENV
 
-    return env_flag(MODEL_PULL_ENV)
+    return [(MODEL_PULL_ENV, "model_pull_disabled", env_flag(MODEL_PULL_ENV)),
+            ("JARVIS_UNIFIED_ACTION_API", "unified_action_api_disabled", unified_action_api_enabled()),
+            ("JARVIS_ACTION_KERNEL", "action_kernel_disabled", kernel_enabled())]
+
+
+def switched_off() -> str | None:
+    """Which of the switches a pull needs is off, or None: an accepted card reads them again."""
+    return next((reason for _name, reason, on in _switches() if not on), None)
+
+
+def _missing() -> list[str]:
+    return [name for name, _reason, on in _switches() if not on]
+
+
+async def _ask_owner(service, model: str) -> dict:
+    """The kernel wants a person to decide. A pull that cannot start gets no card."""
+    from agents.core.app_state import get_orch
+    from agents.core.llm.model_setup import request_approval
+
+    url, max_bytes = service.ollama_url(), service.max_bytes()
+    settled = await service.nothing_to_pull(model, url, max_bytes)
+    if settled is not None:
+        return {"status": "completed" if settled.get("ok") else "failed",
+                "ok": bool(settled.get("ok")), "reason": settled.get("reason", ""), "output": settled}
+    asked = request_approval(get_orch(), model=model, url=url, max_bytes=max_bytes)
+    if "pending" in asked:
+        return {"status": "queued", "task_id": asked["pending"]}
+    return {"status": "failed", "reason": asked["refused"],
+            **({"detail": asked["detail"]} if asked.get("detail") else {}),
+            **({"task_id": asked["task_id"]} if "task_id" in asked else {})}
 
 
 def _build_api(service):
@@ -82,8 +116,12 @@ class ModelPullBody(BaseModel):
 @router.get("/api/onboarding/model-plan", dependencies=[Depends(user_guard)])
 async def model_plan():
     """Hardware → tier → model, Ollama presence, and the current pull job."""
-    service = _get_service()
-    return nocache_json(await service.plan(enabled=_enabled()))
+    from agents.core.app_state import get_orch
+    from agents.core.llm.model_setup import waiting_pull
+
+    plan = await _get_service().plan(missing=_missing())
+    plan["pull"]["waiting"] = waiting_pull(get_orch())
+    return nocache_json(plan)
 
 
 @router.post("/api/onboarding/model-pull", dependencies=[Depends(user_guard)])
@@ -92,17 +130,17 @@ async def model_pull(body: ModelPullBody):
     from agents.core.capability_actions import PerformContext
     from agents.core.llm.model_setup import (
         MODEL_PULL_CAPABILITY_ID,
-        MODEL_PULL_ENV,
+        how_to_allow,
         recommend_model,
         valid_model_tag,
     )
 
     service = _get_service()
-    if not _enabled():
+    if reason := switched_off():
         return nocache_json({
             "ok": False, "enabled": False, "status": "disabled",
-            "reason": "model_pull_disabled",
-            "hint": f"set {MODEL_PULL_ENV}=1 to allow governed local-model pulls",
+            "reason": reason,
+            "hint": how_to_allow(_missing()),
         })
     model = (body.model or "").strip() or recommend_model(service.hardware())["model"]
     if not valid_model_tag(model):
@@ -125,11 +163,16 @@ async def model_pull(body: ModelPullBody):
     }
     if result.card is not None:
         payload["card"] = result.card
-    if result.status == "refused":
+    if result.status == "queued":
+        payload.update(await _ask_owner(service, model))
+    status = payload["status"]
+    if status == "refused":
         code = 403
-    elif result.status == "queued":
+    elif status == "queued":
         code = 202
-    elif result.status in ("disabled", "completed"):
+    elif status == "failed" and result.status == "queued":
+        code = 409      # nothing was asked and nothing was downloaded; ``reason`` says why
+    elif status in ("disabled", "completed"):
         code = 200
     else:
         code = 500

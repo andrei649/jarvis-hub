@@ -1,7 +1,9 @@
 import React from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { apiPost, clearActionFailures } from '../api/client';
+import { apiFetchOnce, apiGet, apiPost, apiPostZip, apiPut, clearActionFailures } from '../api/client';
+import { BinaryCard } from '../panels/binary-artifacts';
+import { uploadAttachment } from '../panels/kanban/api';
 import { pageForRoute } from '../nav/routes';
 import { POWER_UNKNOWN } from '../power-chip';
 import { readSafeMode } from '../safe-mode-banner';
@@ -127,6 +129,71 @@ describe('Notices', () => {
     expect(line.textContent).toContain('refused (kernel denial or missing admin token)');
     fireEvent.click(within(line).getByRole('button', { name: 'Dismiss' }));
     expect(notice('failures')).toBeNull();
+  });
+
+  it('names a full disk whichever way the write was sent, and offers the detail to copy', async () => {
+    const write = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: write } });
+    const full = { 'X-Nerva-Storage-Full': '1' };
+    stubHub((_method, path) => path === '/api/notes'
+      ? { status: 507, body: { code: 'JARVIS-STORAGE-FULL', message: 'The hub ran out of storage space.' }, headers: full }
+      : { status: 503, body: { error: 'the route hides why' }, headers: full }, vi.stubGlobal);
+    render(<Notices lang="en" hub={hubWith()} page={page} demo={false} />);
+    await act(async () => {
+      await apiPut('/api/notes', { content: 'x' }).catch(() => {});
+      await apiFetchOnce('/api/skills/procedures', { method: 'POST', body: {} });
+    });
+    const line = notice('failures') as HTMLElement;
+    expect(line.textContent?.match(/The hub ran out of storage space\. Free some space on the machine that runs it/g)).toHaveLength(2);
+    expect(line.textContent).toContain('2 actions failed or got no answer. Check whether the changes happened.');
+    expect(line.textContent).not.toContain('the changes did not happen');
+    const details = within(line).getByText('Details').closest('details') as HTMLDetailsElement;
+    expect(details.open).toBe(false);
+    fireEvent.click(within(details).getByRole('button', { name: 'Copy details' }));
+    await within(details).findByText('Copied.');
+    expect(write.mock.calls[0][0]).toMatch(/PUT \/api\/notes \| HTTP 507 \| storage_full \| The hub ran out of storage space\./);
+  });
+
+  it('says that a write got no answer, once for each thing tried, though the caller stayed silent', async () => {
+    stubHub(() => 'down', vi.stubGlobal);
+    render(<Notices lang="ro" hub={hubWith()} page={page} demo={false} />);
+    await act(async () => {
+      for (const _ of [1, 2, 3]) await apiPost('/api/jobs', { name: 'x' }).catch(() => {});
+      await apiGet('/api/jobs').catch(() => {});
+      const given = new AbortController(); given.abort();
+      await apiPost('/sessions/search', { query: 'x' }, { signal: given.signal }).catch(() => {});
+    });
+    const line = notice('failures') as HTMLElement;
+    expect(line.querySelectorAll('li')).toHaveLength(1);
+    expect(line.textContent).toContain('POST /api/jobs → fără răspuns');
+    expect(line.textContent).toContain('Hubul nu a răspuns. Verifică dacă rulează');
+    expect(line.textContent).toContain('1 acțiune a eșuat sau nu a primit răspuns.');
+  });
+
+  it('names a file that could not be kept, though those writes do not go through the shared client', async () => {
+    stubHub((_method, path) => path.includes('/attachments')
+      ? { status: 507, body: { code: 'JARVIS-STORAGE-FULL', message: 'The hub ran out of storage space.' }, headers: { 'X-Nerva-Storage-Full': '1' } }
+      : 'down', vi.stubGlobal);
+    render(<><Notices lang="en" hub={hubWith()} page={page} demo={false} />
+      <BinaryCard item={{ id: 'ba-1', mime: 'image/png', size: 1, agent: 'jarvis', pinned: false }} refresh={() => {}} /></>);
+    await act(async () => {
+      await uploadAttachment('main', 't-1', new File(['x'], 'plan.txt')).catch(() => {});
+      await apiPostZip('/api/admin/profile-bundle/import', new Blob(['x'])).catch(() => {});
+      fireEvent.click(screen.getByRole('button', { name: 'Delete attachment' }));
+    });
+    const line = notice('failures') as HTMLElement;
+    expect(line.querySelectorAll('li')).toHaveLength(3);
+    expect(line.textContent).toContain('Free some space on the machine that runs it');
+    expect(line.textContent?.match(/The hub did not answer\./g)).toHaveLength(2);
+  });
+
+  it('never repeats what was sent when the hub refuses it', async () => {
+    stubHub(() => ({ status: 422, body: { detail: [{ loc: ['body', 'key'], msg: 'bad', input: 'typed-by-the-owner' }] } }), vi.stubGlobal);
+    render(<Notices lang="en" hub={hubWith()} page={page} demo={false} />);
+    await act(async () => { await apiPost('/api/x', { key: 'typed-by-the-owner' }).catch(() => {}); });
+    expect(notice('failures')?.textContent).toContain('The hub did not accept what was entered.');
+    expect(notice('failures')?.textContent).toContain('1 action failed — the change did not happen.');
+    expect(notice('failures')?.textContent).not.toContain('typed-by-the-owner');
   });
 
   it('draws App\'s appearance sync notice as it is', () => {

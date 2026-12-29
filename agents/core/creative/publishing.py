@@ -169,6 +169,8 @@ def validate_asset(platform: str, asset: dict | None) -> list[str]:
             seconds = float(duration)
         except (TypeError, ValueError):
             violations.append("asset duration_seconds must be a non-negative number")
+        except OverflowError:  # a whole number too large for a float
+            violations.append("asset duration_seconds must be finite")
         else:
             if not math.isfinite(seconds):
                 violations.append("asset duration_seconds must be finite")

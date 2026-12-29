@@ -8,7 +8,8 @@ work. What is left for the entry point is the one case the fold will not decide:
 credential, a posture flag or a data root set under both spellings with different
 values. The hub refuses to start on that, by name; the command refuses too, rather than
 send one of two tokens or open one of two data roots. Only the local diagnostics
-(``nerva doctor``, ``completion``, ``logs``, ``config path``, ``config env-path``) are
+(``nerva doctor``, ``completion``, ``logs``, ``config path``, ``config env-path``,
+``config map``, ``config effective``) are
 never refused: they change no setting, print the conflict as a warning and run
 (``doctor``'s ``config_sources`` is red). They are not inert: under a conflicting pair
 ``doctor`` and ``logs`` use the ``JARVIS_``-spelled value — they open (and may create)
@@ -26,10 +27,10 @@ import sys
 
 #: The local diagnostics: they look at the configuration and change no setting, so they
 #: are never refused — they report the conflict and run, on the ``JARVIS_``-spelled value
-#: of a conflicting pair (see the module text). ``logs`` reads the hub's log file here. Of ``config`` only the two verbs that print where
-#: things are; ``config set`` and the rest write, and refuse like everything else.
+#: of a conflicting pair (see the module text). ``logs`` reads the hub's log file here. Of ``config`` only the
+#: verbs that print where things are and what is in force; ``config set`` and the rest write, and refuse like everything else.
 READ_ONLY_VERBS = frozenset({"doctor", "completion", "logs"})
-READ_ONLY_CONFIG_VERBS = frozenset({"path", "env-path"})
+READ_ONLY_CONFIG_VERBS = frozenset({"path", "env-path", "map", "effective"})
 
 
 def _read_only(raw: list[str], at: int) -> bool:

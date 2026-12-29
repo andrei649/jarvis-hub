@@ -28,6 +28,9 @@ import secrets
 import stat
 import tempfile
 import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 logger = logging.getLogger("jarvis.install_identity")
@@ -40,6 +43,10 @@ ID_RE = re.compile(r"^[0-9a-f]{32}$")
 #: Windows locks are mandatory: the byte locked sits past the pid a hub writes at the start
 #: of hub.lock, so a refused hub can still read who holds it.
 _NT_LOCK_BYTE = 64
+
+#: A look at the lock (:func:`hub_lock_taken`) holds it for a moment. A hub that starts just
+#: then tries again this often, this many seconds apart, before it is refused.
+_CLAIM_TRIES, _CLAIM_PAUSE = 5, 0.05
 
 _lock = threading.Lock()
 _cache: dict[str, str] = {}
@@ -68,6 +75,15 @@ class HubAlreadyRunning(RuntimeError):
         super().__init__(f"another hub (pid {pid or 'unknown'}) is running on {root}")
         self.root = root
         self.pid = pid
+
+
+class ProfileRetired(HubAlreadyRunning):
+    """The profile was deleted or renamed while this hub was starting on it."""
+
+    def __init__(self, root: Path, why: str) -> None:
+        RuntimeError.__init__(self, why)
+        self.root = root
+        self.pid = ""
 
 
 def _identity_root(root: str | Path | None) -> Path:
@@ -300,11 +316,63 @@ def acquire_hub_lock(root: str | Path | None = None):
     global _hub_handle
     if _hub_handle is not None:
         return _hub_handle
+    from agents.core.paths import profile_retired
+
     base = _hub_root(root)
+    retired = profile_retired(base)
+    if retired:
+        raise ProfileRetired(base, retired)
+    created = not base.exists()
     base.mkdir(parents=True, exist_ok=True)
+    handle = _claim(base)
+    # A removal closes the name while it holds this lock, so only a look taken with the
+    # lock in hand can tell that the profile went away while this hub was starting.
+    retired = profile_retired(base)
+    if retired:
+        _unclaim(handle)
+        if created:                 # only the empty directory this start made
+            with suppress(OSError):
+                (base / HUB_LOCK_FILE).unlink()
+                base.rmdir()
+        raise ProfileRetired(base, retired)
+    _hub_handle = handle
+    return handle
+
+
+@contextmanager
+def exclusive_root(root: Path) -> Iterator[None]:
+    """Hold an existing data root's hub lock for one offline operation on it.
+
+    Not the process-wide hold of :func:`acquire_hub_lock`: a process that is itself a hub
+    never gets here, and the handle is closed on the way out (Windows cannot rename a
+    directory that has an open file).
+    """
+    if _hub_handle is not None:
+        raise HubAlreadyRunning(root, str(os.getpid()))
+    if (root / HUB_LOCK_FILE).is_symlink():
+        raise RuntimeError(f"{HUB_LOCK_FILE} is a link")
+    handle = _claim(root)
+    try:
+        yield
+    finally:
+        with suppress(OSError):      # this process is no hub: leave no pid for one to be read from
+            handle.seek(0)
+            handle.truncate()
+        _unclaim(handle)
+
+
+def _claim(base: Path):
+    """The locked ``hub.lock`` of *base* with this process's pid in it, or HubAlreadyRunning."""
     handle = _open_hub_lock(base / HUB_LOCK_FILE)   # held until exit, same inode
     try:
-        _file_lock(handle, blocking=False)
+        for left in reversed(range(_CLAIM_TRIES)):
+            try:
+                _file_lock(handle, blocking=False)
+                break
+            except OSError:
+                if not left:
+                    raise
+                time.sleep(_CLAIM_PAUSE)
     except OSError:
         try:
             handle.seek(0)
@@ -330,8 +398,14 @@ def acquire_hub_lock(root: str | Path | None = None):
         handle.truncate()
         handle.write(pid)
     handle.flush()
-    _hub_handle = handle
     return handle
+
+
+def _unclaim(handle) -> None:
+    try:
+        _file_unlock(handle)
+    finally:
+        handle.close()
 
 
 def holds_hub_lock() -> bool:
@@ -387,19 +461,45 @@ def hub_lock_held_elsewhere(root: str | Path | None = None) -> bool:
     return _pid_alive(pid)
 
 
+def hub_lock_taken(root: Path) -> bool:
+    """Whether a process holds the kernel lock on *root*'s ``hub.lock`` right now.
+
+    Unlike :func:`hub_lock_held_elsewhere` this does not go by the pid in the file, which a
+    hub that ended leaves behind and which may since belong to any other program. It takes
+    the lock for a moment to find out; a hub that starts at that moment tries again
+    (:func:`_claim`). It writes nothing and creates nothing. Where the file system cannot
+    tell, the pid is all there is."""
+    path = root / HUB_LOCK_FILE
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False                                   # no hub ever locked this
+        handle = open(path, "rb")  # noqa: SIM115 (closed below)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return hub_lock_held_elsewhere(root)
+    with handle:
+        try:
+            _file_lock(handle, blocking=False)
+        except (BlockingIOError, PermissionError):         # held (POSIX, Windows)
+            return True
+        except OSError:
+            return hub_lock_held_elsewhere(root)
+        _file_unlock(handle)
+    return False
+
+
 def release_hub_lock() -> None:
     global _hub_handle
     handle, _hub_handle = _hub_handle, None
     if handle is not None:
-        try:
-            _file_unlock(handle)
-        finally:
-            handle.close()
+        _unclaim(handle)
 
 
 __all__ = [
     "HUB_LOCK_FILE", "HubAlreadyRunning", "ID_FILE", "LOCK_FILE", "InstallIdentityUnavailable",
-    "UNAVAILABLE_MESSAGE", "UNAVAILABLE_REASON", "acquire_hub_lock", "forget_cache",
-    "holds_hub_lock", "hub_lock_held_elsewhere", "install_id", "release_hub_lock",
+    "ProfileRetired", "UNAVAILABLE_MESSAGE", "UNAVAILABLE_REASON", "acquire_hub_lock",
+    "exclusive_root", "forget_cache",
+    "holds_hub_lock", "hub_lock_held_elsewhere", "hub_lock_taken", "install_id", "release_hub_lock",
     "require_install_id",
 ]

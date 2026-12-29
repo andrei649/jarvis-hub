@@ -39,6 +39,7 @@ import React, { useState } from 'react';
 // The panel has its own `note()` renderer, so the kit's note style is noteS here.
 import { useApi, arr, mono, note as noteS, asLive, Card, State, Row, Tag, actA, inpS, Json } from '../panel-kit';
 import { LABEL } from '../theme/type';
+import { showDateTime } from '../clock';
 
 const MANDATES_PATH = '/api/payments/mandates';
 const REQUEST_PATH = '/api/payments/request';
@@ -64,9 +65,7 @@ const DENIAL_GLOSS: Record<string, string> = {
 };
 
 const num = (v) => (Number.isFinite(Number(v)) ? String(Number(v)) : '—');
-const stamp = (sec) => (Number.isFinite(Number(sec))
-  ? new Date(Number(sec) * 1000).toISOString().slice(0, 19).replace('T', ' ') + 'Z'
-  : '—');
+const stamp = (sec) => (Number.isFinite(Number(sec)) && showDateTime(Number(sec) * 1000)) || '—';
 const positive = (s) => Number.isFinite(Number(s)) && String(s).trim() !== '' && Number(s) > 0;
 
 export function PaymentsPanel() {

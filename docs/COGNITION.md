@@ -195,7 +195,7 @@ DailyReflector.run  (night window 22:00-07:00, gated by system.reflection_enable
 | Bigger context window | Larger working memory | Working-memory manager is **elastic** — uses as much context as the model exposes (caps from settings, not hard-coded) | check `cognition.working_set_tokens` vs model limit |
 | Cheaper / faster storage | More cortex | Tiering thresholds are settings; cold tier can be any backend (local SSD → object store) | check tier backend config |
 | Faster / bigger local model | Faster cortex | Existing hybrid router auto-detects loaded model; deep-slot escalation already present | `/api/llm/...` model report |
-| New vector DB | Neurogenesis (capacity) | The same vector interface supports temporary memory, profile SQLite and Qdrant; `off` disables vector recall | `memory.vector_backend` setting; `VECTOR_BACKEND` when set to `environment` |
+| New vector DB | Neurogenesis (capacity) | The same vector interface supports a file in the profile (the default), temporary memory and Qdrant with that file beside it; `off` disables vector recall | `memory.vector_backend` setting; `VECTOR_BACKEND` when set to `environment` |
 
 **No hard caps.** Any limit (working-set tokens, tier sizes, consolidation batch) is a
 *setting with a generous default*, never a structural ceiling.

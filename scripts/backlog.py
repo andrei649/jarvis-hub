@@ -15,6 +15,7 @@ then open the one section ``sections`` points at.
 
     scripts/backlog.py counts              # done / open, and per-prefix
     scripts/backlog.py open                # the open rows, one line each
+    scripts/backlog.py open --for agent    # those that an agent can take; also owner, decision
     scripts/backlog.py show HA-4i SEC-B5   # those rows in full
     scripts/backlog.py sections            # headings, line numbers, row counts
     scripts/backlog.py find "taint"        # matching rows, one line each
@@ -25,12 +26,16 @@ then open the one section ``sections`` points at.
 The grammar it parses is the file's own: a row starts at column 0 with
 ``- [ ]`` or ``- [x]``, its body is the indented lines that follow, and an id —
 when the row has one — is the first ``PREFIX-123`` inside the leading bold span.
+An open row says itself who it waits for, in its newest dated note: "Waits for the owner:" and
+"Blocked by decision:", each with a link (in a table: "partial (owner)", "open (owner)" and
+"blocked by decision"). Any other open row is work that an agent can take.
 Rows without an id (owner credential lines, descriptive caveats written as
 checkboxes) are kept and addressed by line number.
 
 The separate ``tables`` commands count only structurally recognized work-item
-tables. Unclassified task-shaped tables and repeated IDs are reported explicitly
-so a checkbox-only count cannot be mistaken for whole-backlog completion.
+tables, and the product themes of the gap roadmap (``T-0.23``). Unclassified
+task-shaped tables and repeated IDs are reported explicitly so a checkbox-only
+count cannot be mistaken for whole-backlog completion.
 """
 
 from __future__ import annotations
@@ -81,7 +86,15 @@ _TABLE_ID_MENTION = re.compile(
     r"(?![A-Za-z0-9_.-])"
 )
 _TABLE_DIVIDER = re.compile(r"^:?-{3,}:?$")
+#: A product theme, ``| 0.23 Hardware Benchmark | 🟡 partial … |``; the file cites it as ``T-0.23``. Its text often runs
+#: over several lines, which ends a Markdown table, so theme rows are found one by one until the next heading.
+_THEME_ROW = re.compile(r"^\|\s*(?P<number>0\.\d+)\b(?P<name>[^|]*)\|(?P<status>[^|]*)\|?")
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+#: Who an open row waits for. A row keeps its older notes, so only what its newest dated one says counts.
+WAITS_FOR = ("agent", "owner", "decision")
+_NOTE = re.compile(r"\*\*20\d\d-\d\d-\d\d\b")
+_OWNER = re.compile(r"Waits for the owner:\s*\[|\b(?:partial|open) \(owner\)")
+_DECISION = re.compile(r"\bblocked by decision\b", re.IGNORECASE)
 _NON_WORK_SECTION = re.compile(
     r"^(?:(?:project|release|status)\s+)?(?:history|historical|metrics?|evidence|snapshots?|changelog)\b",
     re.IGNORECASE,
@@ -89,6 +102,14 @@ _NON_WORK_SECTION = re.compile(
 MAX_TABLE_LIMIT = 500
 DIAGNOSTIC_LIMIT = 20
 SHOW_CHARS = 500
+
+
+def waits_for(text: str) -> str:
+    """``agent``, ``owner`` or ``decision``: what the newest dated note of an open row says of it."""
+    text = " ".join(text.split())                       # a note may break the line anywhere
+    newest = [found.start() for found in _NOTE.finditer(text)]
+    text = text[newest[-1]:] if newest else text
+    return "owner" if _OWNER.search(text) else "decision" if _DECISION.search(text) else "agent"
 
 
 @dataclass(frozen=True)
@@ -99,10 +120,18 @@ class TableWorkItem:
     status: str
     summary: str
     text: str
+    #: Read from the whole row, as ``text`` is cut to what `show` prints. A table keeps what was said before behind
+    #: the word "Earlier:", so only what stands in front of it counts.
+    waits_for: str = ""
+
+    @classmethod
+    def of(cls, *, whole: str, status: str, **fields) -> TableWorkItem:
+        return cls(status=status, text=whole if len(whole) <= SHOW_CHARS else whole[:SHOW_CHARS - 1] + "…",
+                   waits_for=waits_for(whole.split("*Earlier:*", 1)[0]) if status in {"open", "blocked"} else "", **fields)
 
     def metadata(self) -> dict[str, str | int]:
         return {"id": self.ident, "section": self.section, "line": self.line,
-                "status": self.status, "summary": self.summary}
+                "status": self.status, "waits_for": self.waits_for, "summary": self.summary}
 
 
 @dataclass(frozen=True)
@@ -193,6 +222,21 @@ def _table_summary(cells: list[str], header: list[str], id_column: int, match: r
     return " ".join(clean.split())[:SUMMARY_CHARS]
 
 
+def _theme_item(lines: list[str], index: int, section: str, row: re.Match[str]) -> TableWorkItem:
+    parts = [" | ".join(cell.strip() for cell in lines[index].strip().strip("|").split("|"))]
+    for line in lines[index + 1:]:
+        if not line.strip() or _THEME_ROW.match(line) or _TABLE_HEADING.match(line):
+            break
+        parts.append(line.strip())
+    name = " ".join(re.sub(r"[*_`]", "", row.group("name")).split()).strip(" –—:-")
+    return TableWorkItem.of(
+        ident=f"T-{row.group('number')}", section=section, line=index + 1,
+        status=classify_row([row.group("number"), row.group("status")]),
+        summary=name[:SUMMARY_CHARS],
+        whole=" ".join(parts),
+    )
+
+
 def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableDiagnostic], list[ExcludedTable]]:
     lines = text.splitlines()
     items: list[TableWorkItem] = []
@@ -203,6 +247,7 @@ def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableD
     headings: list[tuple[int, str, str | None]] = []
     fence_char = ""
     fence_length = 0
+    in_themes = False
     index = 0
     while index < len(lines):
         raw = lines[index]
@@ -226,6 +271,12 @@ def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableD
                 headings.pop()
             excluded_by = (headings[-1][2] if headings else None) or (section if _non_work_heading(section) else None)
             headings.append((level, section, excluded_by))
+            in_themes = False
+            index += 1
+            continue
+        theme = _THEME_ROW.match(raw) if in_themes else None
+        if theme:
+            items.append(_theme_item(lines, index, section, theme))
             index += 1
             continue
         header = _table_cells(raw)
@@ -233,6 +284,10 @@ def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableD
         if not (header and divider and len(header) == len(divider)
                 and all(_TABLE_DIVIDER.fullmatch(cell) for cell in divider)):
             index += 1
+            continue
+        if header[0].casefold() == "theme" and not excluded_by:
+            in_themes = True
+            index += 2
             continue
         table_line = index + 1
         index += 2
@@ -291,14 +346,13 @@ def _parse_table_work_items(text: str) -> tuple[list[TableWorkItem], list[TableD
                             mentioned_ids.append(mention)
                 continue
             ident = found.group("id")
-            row_text = " | ".join(cells)
             marker_cell = cells[row_id_column][:found.start("id")] + cells[row_id_column][found.end("id"):]
             marker_cell = re.sub(r"\[\]\([^)]*\)", "", marker_cell)
-            items.append(TableWorkItem(
+            items.append(TableWorkItem.of(
                 ident=ident, section=section, line=number,
                 status=classify_row([f"WORKID {marker_cell}", *cells[row_id_column + 1:]]),
                 summary=_table_summary(cells, header, row_id_column, found),
-                text=row_text if len(row_text) <= SHOW_CHARS else row_text[:SHOW_CHARS - 1] + "…",
+                whole=" | ".join(cells),
             ))
         if unclassified:
             diagnostics.append(TableDiagnostic(section, table_line, " | ".join(header), unclassified, sample_key, sample_number, tuple(mentioned_ids), _status_hints(unclassified_cells)))
@@ -332,6 +386,10 @@ class Row:
     @property
     def label(self) -> str:
         return self.ident or f"L{self.line}"
+
+    @property
+    def waits_for(self) -> str:
+        return "" if self.done else waits_for("\n".join((self.text, *self.body)))
 
     def render(self) -> str:
         head = f"{'[x]' if self.done else '[ ]'} {self.label}  (BACKLOG.md:{self.line})"
@@ -371,10 +429,16 @@ def parse(path: Path = BACKLOG) -> list[Row]:
     return rows
 
 
+def _who(waiting: list[str]) -> str:
+    agent, owner, decision = (waiting.count(who) for who in WAITS_FOR)
+    return f"of the open ones: {agent} for an agent  {owner} wait for the owner (docs/OWNER_TASKS.md)  {decision} blocked by a decision"
+
+
 def cmd_counts(rows: list[Row], _ns: argparse.Namespace) -> int:
     done = [r for r in rows if r.done]
     todo = [r for r in rows if not r.done]
     print(f"rows: {len(rows)}  done: {len(done)}  open: {len(todo)}")
+    print(_who([row.waits_for for row in todo]))
     prefixes: dict[str, list[Row]] = {}
     for row in todo:
         prefixes.setdefault(row.ident.split("-")[0] if row.ident else "(no id)", []).append(row)
@@ -398,6 +462,8 @@ def cmd_open(rows: list[Row], ns: argparse.Namespace) -> int:
     if ns.section:
         needle = ns.section.lower()
         todo = [r for r in todo if needle in r.section.lower()]
+    if ns.waits_for:
+        todo = [r for r in todo if r.waits_for == ns.waits_for]
     return _print_rows(todo, ns.limit)
 
 
@@ -480,7 +546,9 @@ def cmd_tables(path: Path, ns: argparse.Namespace) -> int:
             by_id.setdefault(item.ident.casefold(), []).append(item)
         sections = [{"section": section, **_table_totals(group)} for section, group in grouped.items()]
         duplicates = [group for group in by_id.values() if len(group) > 1]
-        payload = {"totals": totals, "section_count": len(sections),
+        waiting = [item.waits_for for item in items if item.waits_for]
+        payload = {"totals": totals, "waits_for": {who: waiting.count(who) for who in WAITS_FOR},
+                   "section_count": len(sections),
                    "sections": sections[:DEFAULT_LIMIT],
                    "duplicate_ids": len(duplicates),
                    "duplicate_examples": [{"id": group[0].ident, "lines": [item.line for item in group[:5]]}
@@ -493,6 +561,7 @@ def cmd_tables(path: Path, ns: argparse.Namespace) -> int:
             print(json.dumps(payload, ensure_ascii=False))
         else:
             print("table work items: {total}  done: {done}  delivered: {delivered}  blocked: {blocked}  open: {open}  open or blocked: {open_or_blocked}".format(**totals))
+            print(_who(waiting))
             for section in sections[:DEFAULT_LIMIT]:
                 print("  {total:4d} total  {done:4d} done  {delivered:4d} delivered  {blocked:4d} blocked  {open:4d} open  {section}".format(**section))
             if len(sections) > DEFAULT_LIMIT:
@@ -520,6 +589,8 @@ def cmd_tables(path: Path, ns: argparse.Namespace) -> int:
             return 2
         if ns.open_only:
             items = [item for item in items if item.status in {"open", "blocked"}]
+        if ns.waits_for:
+            items = [item for item in items if item.waits_for == ns.waits_for]
         shown = items[:limit]
         if ns.json:
             print(json.dumps({"total": len(items), "rows": [item.metadata() for item in shown],
@@ -579,6 +650,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     opened = subs.add_parser("open", help="the open rows, one line each")
     opened.add_argument("--section", help="only rows under a heading matching this text")
+    opened.add_argument("--for", dest="waits_for", choices=WAITS_FOR, help="only rows that wait for this")
     opened.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
 
     show = subs.add_parser("show", help="print named rows in full")
@@ -598,6 +670,7 @@ def build_parser() -> argparse.ArgumentParser:
     table_counts.add_argument("--json", action="store_true")
     table_list = table_subs.add_parser("list", help="bounded work-item table rows")
     table_list.add_argument("--open-only", action="store_true")
+    table_list.add_argument("--for", dest="waits_for", choices=WAITS_FOR, help="only open rows that wait for this")
     table_list.add_argument("--section")
     table_list.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
     table_list.add_argument("--json", action="store_true")

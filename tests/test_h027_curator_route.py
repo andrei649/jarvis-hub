@@ -55,7 +55,7 @@ def owner_app(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("view", [
-    "status", "usage", "list-unmanaged", "list-archived", "ledger", "backups",
+    "status", "usage", "list-unmanaged", "list-archived", "ledger", "backups", "reports",
 ])
 def test_curator_reads_require_real_admin_and_return_full_private_payload_no_store(owner_app, view):
     client, operations = owner_app

@@ -33,6 +33,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from agents.core.channels.base import ChannelAdapter
+from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.manager import ChannelManager
 from agents.core.webhooks import WebhookStore
 from tests.test_h10_8_webhooks import _ADMIN, _hook, hub  # noqa: F401  (hub is a fixture)
@@ -54,11 +56,12 @@ def _at(hour: int) -> float:
     return datetime(2026, 9, 24, hour, tzinfo=app_schedule_timezone()).timestamp()
 
 
-class _Recorder:
+class _Recorder(ChannelAdapter):
     """A channel adapter that keeps what it was handed and answers *answer*."""
 
     def __init__(self, channel_id: str, answer: bool = True) -> None:
-        self.channel_id = channel_id
+        super().__init__(channel_id)
+        self.descriptor = SHIPPED[channel_id]
         self.answer = answer
         self.sent: list[dict] = []
 
@@ -143,7 +146,7 @@ def test_web_is_not_offered_because_nothing_in_the_hub_receives_it(hub):
     from agents.core import webhooks
 
     client, _events, _turns = hub
-    assert webhooks.DELIVER_CHOICES == ("log", "telegram", "voice")
+    assert webhooks.DELIVER_CHOICES == ("log", "telegram", "voice", "github_review")
     refused = client.post("/api/webhooks", json={"target": "jarvis", "deliver": "web"}, headers=_ADMIN)
     assert refused.status_code == 422 and "no receiver" in refused.text
     hook = _hook(client)
@@ -179,7 +182,7 @@ def test_the_schema_names_the_destinations():
 
     schemas = web.app.openapi()["components"]["schemas"]
     for name in ("WebhookCreateBody", "WebhookUpdateBody"):
-        assert schemas[name]["properties"]["deliver"]["enum"] == ["log", "telegram", "voice"]
+        assert schemas[name]["properties"]["deliver"]["enum"] == ["log", "telegram", "voice", "github_review"]
 
 
 # ── what the owner sees ──────────────────────────────────────────────────────────
@@ -219,13 +222,13 @@ async def test_the_telegram_adapter_sends_plain_text_as_it_is_and_speaks_none_of
     channel.client = _TelegramHttp()
     channel._voice_turns.add(7)               # the owner just sent a voice message
     text = "[x](https://a.example) <b>hi</b> **y**"
-    assert await channel.send(text, chat_id=7, plain=True, voice=False) is True
+    assert bool(await channel.send(text, chat_id=7, plain=True, voice=False)) is True
     assert channel.client.posts == [(f"{channel.api_base}/sendMessage",
                                      {"chat_id": 7, "text": text, "link_preview_options": {"is_disabled": True}})]
     assert 7 in channel._voice_turns          # the reply to that voice message is still spoken
     rendered = TelegramChannel("tok")
     rendered.client = _TelegramHttp()
-    assert await rendered.send("**y**", chat_id=7, voice=False) is True
+    assert bool(await rendered.send("**y**", chat_id=7, voice=False)) is True
     assert rendered.client.posts[0][1]["parse_mode"] == "HTML"      # the default is unchanged
 
 

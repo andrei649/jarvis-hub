@@ -57,7 +57,7 @@ def test_xlsx_preview_keeps_headers_and_real_sheet_names():
     body = response.json()
     assert body["total_segments"] == 2
     assert [item["label"] for item in body["segments"]] == ["Vânzări", "Termene"]
-    assert body["segments"][0]["text"].startswith("## Vânzări\n\n| Lună | Încasări |")
+    assert body["segments"][0]["text"].startswith("## Sheet: Vânzări\n| Lună | Încasări |")
     assert all(not item["truncated"] for item in body["segments"])
 
 

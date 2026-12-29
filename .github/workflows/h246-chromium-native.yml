@@ -1,0 +1,63 @@
+name: H246 attached browser (real Chromium)
+
+# A task of another hub is completed with a plan in the owner's own browser, which the owner takes over and hands
+# back. The backend suite plays that browser with a stand-in and skips these cases, because Playwright is not part of
+# Nerva's own environment (requirements-browser.txt is installed by who uses it). Here `nerva browser attach` starts the
+# Chrome of the runner. The hub's own browser (dialogs, scripts, frames, a picture for the image model) runs beside it, for
+# the same reason. A skipped case is not a pass, so this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "agents/cli/browser_attach.py"
+      - "agents/core/a2a_tasks.py"
+      - "agents/core/browser_*.py"
+      - "requirements-browser.*"
+      - "tests/support/attached_browser.py"
+      - "tests/support/image_model.py"
+      - "tests/test_h246_*.py"
+      - "tests/test_h616_*.py"
+      - "tests/test_h308_page_preview_chromium.py"
+      - ".github/workflows/h246-chromium-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h246-chromium-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  attached-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - run: pip install --require-hashes -r requirements-browser.lock
+      - name: The attached browser, the peer's task and the hub's own browser, with the runner's Chrome
+        run: >-
+          python -m pytest tests/test_h246_attached_browser_chromium.py
+          tests/test_h246_peer_task_in_the_owners_browser.py tests/test_h616_browser_chromium.py
+          tests/test_h308_page_preview_chromium.py
+          -v --timeout=180 --tb=short --junitxml=h246-chromium-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('h246-chromium-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('H246 Chromium JUnit:', counts)
+          assert counts['tests'] >= 17 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
+          PY

@@ -1,0 +1,79 @@
+name: H459 the computer's timer starts the hub (macOS, Linux and Windows native)
+
+# With the setting jobs.wake = computer, agents/core/autonomy/jobs_wake.py asks systemd, launchd or the Task
+# Scheduler to start the hub for its next job. Only that system can say whether it does. The test creates a job
+# through a real hub, kills the hub as a crash would, and waits: the job has to run on time, once, and the hub that
+# was started for it has to end by itself. A skipped case is not a pass, so this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "agents/core/autonomy/jobs_wake.py"
+      - "agents/core/hub_idle.py"
+      - "agents/cli/jobs_wake_cmd.py"
+      - "tests/test_h459_computer_timer_native.py"
+      - "tests/test_h459_off_process_firing.py"
+      - ".github/workflows/h459-timer-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h459-timer-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  timer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: Let the user's own units run without a login (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - name: A job, a killed hub, and this system's timer
+        run: >-
+          python -m pytest tests/test_h459_computer_timer_native.py tests/test_h459_wake_trigger.py -v --tb=short -s
+          --junitxml=h459-native-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+          NERVA_TIMER_NATIVE: "1"
+      - name: What the timer service says when it did not
+        if: failure()
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            systemctl --user list-timers --all; journalctl --user -n 80 --no-pager
+          elif [ "$RUNNER_OS" = Windows ]; then
+            schtasks //Query //V //FO LIST | grep -i -A 25 nerva-wake
+          else
+            launchctl print "gui/$(id -u)" | grep -i nerva
+          fi || true
+      - name: Require that every case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('h459-native-junit.xml').getroot()
+          suite = root if root.tag == 'testsuite' else root.find('testsuite')
+          counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
+          print('H459 native JUnit:', counts)
+          assert counts['tests'] >= 25 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
+          PY

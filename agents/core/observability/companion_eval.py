@@ -59,6 +59,8 @@ LIVE_URL_ENV = "JARVIS_EVAL_LIVE_URL"
 LIVE_MODEL_ENV = "JARVIS_EVAL_LIVE_MODEL"
 LIVE_MIN_SCORE_ENV = "JARVIS_EVAL_LIVE_MIN_SCORE"
 DEFAULT_LIVE_BASE_URL = "http://127.0.0.1:1234/v1"
+#: The bar a single case has to clear. One canned sentence for every prompt scores 0.46.
+DEFAULT_LIVE_MIN_SCORE = 0.5
 DIMENSIONS = (
     "assistance",
     "empathy",
@@ -244,6 +246,7 @@ async def run_suite(
     store: DatasetStore | None = None,
     dialogues: list[dict] | None = None,
     dataset_name: str = DATASET_NAME,
+    judge: Callable[[dict], dict] | None = None,
 ) -> dict:
     """Run the full-rubric suite through *runner* and record the run.
 
@@ -253,7 +256,8 @@ async def run_suite(
     given the run is recorded against the (auto-seeded) *dataset_name* version
     so ``DatasetStore.compare`` can diff it against a baseline. Live-model
     lanes pass their own :func:`live_dataset_name` so deterministic and live
-    histories never share a baseline.
+    histories never share a baseline. A gate's *judge* adds its verdict to the
+    record (:meth:`DatasetStore.record_run`).
     """
     dialogues = dialogues if dialogues is not None else load_dialogues()
     cases = [
@@ -276,7 +280,7 @@ async def run_suite(
     if store is not None:
         seeded = seed_dataset(store, dialogues, name=dataset_name)
         out["version"] = seeded["version"]
-        out["run_id"] = store.record_run(dataset_name, seeded["version"], result)
+        out["run_id"] = store.record_run(dataset_name, seeded["version"], result, judge)
     return out
 
 
@@ -435,10 +439,10 @@ def _arg_value(argv: list[str], name: str, default: str | None = None) -> str | 
 def _openai_chat_runner(base_url: str, model: str,
                         timeout: float = 60.0) -> Callable[[str], Awaitable[str]]:
     import urllib.parse
-    import urllib.request
 
-    # The urlopen blacklist concern is file:// / custom schemes reaching the
-    # opener; the lane only ever talks to an operator-configured HTTP endpoint
+    from agents.core.llm.egress import llm_sync_client
+
+    # The lane only ever talks to an operator-configured HTTP endpoint
     # (Ollama / LM Studio), so anything else is rejected before a request exists.
     scheme = urllib.parse.urlsplit(base_url).scheme
     if scheme not in ("http", "https"):
@@ -451,11 +455,8 @@ def _openai_chat_runner(base_url: str, model: str,
             "messages": [{"role": "user", "content": prompt}],
             "temperature": 0.2,
         }).encode()
-        req = urllib.request.Request(
-            url, data=body, headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected — scheme allow-listed to http(s) above; operator-configured local endpoint
-                req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", "replace"))
+        with llm_sync_client("openai-compatible", base_url=base_url, timeout=timeout) as client:
+            data = client.post(url, content=body, headers={"Content-Type": "application/json"}).raise_for_status().json()
         choices = data.get("choices") or []
         message = (choices[0].get("message") or {}) if choices else {}
         return str(message.get("content") or "")
@@ -509,8 +510,8 @@ def run_live_model(*, base_url: str, model: str, store_root: str | None = None,
 # generation through the owner's real local backend (LM Studio / Ollama),
 # deterministic rubric scoring, a per-model persistent baseline, and
 # fail-closed semantics — an explicitly requested lane that cannot run fails
-# with the reason instead of skipping. ``scripts/release_gate.py`` reads this
-# lane's recorded runs as owner evidence.
+# with the reason instead of skipping. ``scripts/release_gate.py`` reads the
+# verdict recorded with this lane's last run as owner evidence.
 
 def _live_summary_lines(result: dict) -> list[str]:
     lines = ["## Companion Eval — live fidelity gate (H23.4)"]
@@ -524,9 +525,9 @@ def _live_summary_lines(result: dict) -> list[str]:
         f"- Score: {result['score']:.4f} ({result['passed']}/{result['total']} passed) · floor {result['min_score']:.4f}",
         (
             f"- Baseline compare: delta {compare.get('score_delta', 0):+.4f}, "
-            f"regressions {len(compare.get('regressed', []))}"
+            f"regressions {len(compare.get('regressed', []))} against passed run `{compare['a']['run_id']}`"
             if compare
-            else "- Baseline compare: first run for this model lane"
+            else "- Baseline compare: this model lane had no passed run yet"
         ),
         f"- Verdict: {'PASS' if result.get('ok') else 'FAIL'}",
         "- Semantics: live generation on the owner box, deterministic rubric scoring.",
@@ -551,33 +552,56 @@ def run_live_gate(
     then the LM Studio default URL. The model id has no default on purpose — a
     fidelity lane pins the model identity; guessing one would make the
     recorded baseline meaningless. Gating: ``ok`` requires the mean rubric
-    score to meet the floor (default ``0.0`` — regression-gated until the
-    owner sets an absolute bar) AND no case regression against the same model
-    lane's previous run.
+    score to meet the floor (default :data:`DEFAULT_LIVE_MIN_SCORE`), at least
+    one passed case, AND no case regression against the same model lane's last
+    run that **passed**. A failed run is never the baseline, or repeating a
+    regression would turn it green. The verdict and the floor are recorded with
+    the run.
     """
     base_url = base_url or env_str(LIVE_URL_ENV, DEFAULT_LIVE_BASE_URL)
     model = model or env_str(LIVE_MODEL_ENV, "")
     if min_score is None:
-        min_score = env_float(LIVE_MIN_SCORE_ENV, 0.0, minimum=0.0)
+        min_score = env_float(LIVE_MIN_SCORE_ENV, DEFAULT_LIVE_MIN_SCORE, minimum=0.0)
+    refused = ""
     if not model:
-        out = {
-            "ok": False, "gate": "live-fidelity", "infra_failure": True,
-            "error": f"no model configured — set {LIVE_MODEL_ENV} or pass --model",
-        }
+        refused = (f"no model configured — pass --model, or set {LIVE_MODEL_ENV} in the shell that "
+                   "runs this (it does not read .env)")
+    elif not 0.0 <= min_score <= 1.0:
+        refused = f"the floor is {min_score} — set {LIVE_MIN_SCORE_ENV} or --min-score to a number from 0 to 1"
+    if refused:
+        out = {"ok": False, "gate": "live-fidelity", "infra_failure": True, "error": refused}
         if summary_path:
             _append_lines(summary_path, _live_summary_lines(out))
         return out
     store = store or DatasetStore()
     lane_name = live_dataset_name(model)
-    previous = store.runs(lane_name, 1)
+    comparison = None
     try:
+        baseline = store.last_passed_run(lane_name)
+
+        def judge(record: dict) -> dict:
+            nonlocal comparison
+            if baseline is not None:
+                comparison = store.compare_records(lane_name, baseline, record)
+            passed = (
+                record["score"] >= float(min_score)
+                and record["passed"] > 0
+                and not (comparison and comparison["regression"])
+            )
+            return {
+                "verdict": "PASS" if passed else "FAIL",
+                "min_score": float(min_score),
+                "baseline": baseline["run_id"] if baseline else None,
+            }
+
         runner = _openai_chat_runner(base_url, model, timeout=timeout)
         # Same preflight rationale as run_live_model: one real call separates
         # infra failure (fail with reason) from honest model performance.
         asyncio.run(runner("ping"))
         result = asyncio.run(
-            run_suite(runner, store=store, dialogues=dialogues, dataset_name=lane_name)
+            run_suite(runner, store=store, dialogues=dialogues, dataset_name=lane_name, judge=judge)
         )
+        recorded = store.get_run(lane_name, result["run_id"])
     except Exception as exc:  # noqa: BLE001 - report the reason, never a traceback
         out = {
             "ok": False, "gate": "live-fidelity", "model": model,
@@ -587,20 +611,15 @@ def run_live_gate(
         if summary_path:
             _append_lines(summary_path, _live_summary_lines(out))
         return out
-    comparison = None
-    if previous and result.get("run_id"):
-        comparison = store.compare(lane_name, previous[0]["run_id"], result["run_id"])
-    regression = bool(comparison and comparison.get("regression"))
-    score = float(result["score"])
     out = {
-        "ok": score >= float(min_score) and not regression,
+        "ok": recorded["verdict"] == "PASS",
         "gate": "live-fidelity",
         "dataset": lane_name,
         "model": model,
         "base_url": base_url,
         "version": result.get("version"),
         "run_id": result.get("run_id"),
-        "score": round(score, 4),
+        "score": recorded["score"],
         "passed": result["passed"],
         "total": result["total"],
         "min_score": float(min_score),
@@ -653,7 +672,10 @@ def _main(argv: list[str]) -> int:
             try:
                 min_score = float(min_raw)
             except ValueError:
-                print(json.dumps({"ok": False, "error": "invalid --min-score"}, ensure_ascii=False))
+                min_score = -1.0
+            if not 0.0 <= min_score <= 1.0:
+                print(json.dumps({"ok": False, "error": "invalid --min-score (a number from 0 to 1)"},
+                                 ensure_ascii=False))
                 return 2
         store_root = _arg_value(argv, "--store-root", os.getenv("JARVIS_EVAL_STORE"))
         store = DatasetStore(root=store_root) if store_root else None

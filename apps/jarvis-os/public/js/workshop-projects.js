@@ -165,6 +165,7 @@ export class WorkshopProjects {
     const request = this.request = {};
     this._setBusy(true);
     this._message("Saving version…");
+    let refusal = "";                                // the hub's own words when it refused to hold it (H424)
     try {
       const response = await this.post("/workshop/projects", { title, project });
       if (!response.ok) {
@@ -175,9 +176,15 @@ export class WorkshopProjects {
           this.pendingSavedTitle = title.toLocaleLowerCase();
           throw new Error("saved but could not be reopened");
         }
+        if (failure.reason && typeof failure.error === "string") refusal = `${failure.error} Your current scene is still here.`;
         throw new Error("save failed");
       }
       const data = await response.json();
+      if (data?.pending === true) {
+        if (!this.panel.classList.contains("hidden") && this.request === request) this._message(
+          "Not saved yet: it waits for your approval in the hub, under Memory → Long-Term Memory.");
+        return false;
+      }
       if (!data?.ok || typeof data.path !== "string") throw new Error("invalid save response");
       const message = revision === this.app.workshopViewRevision ?
         `Saved “${data.title || title}”. The project link is in the list below.` :
@@ -199,7 +206,7 @@ export class WorkshopProjects {
       if (!this.panel.classList.contains("hidden") && this.request === request) this._message(
         error.message === "saved but could not be reopened" ?
           `A version was written at ${this.pendingSavedPath || "the vault inbox"} but could not be reopened. Refresh or choose a different name.` :
-          "Could not save to the Obsidian inbox. Your current scene is still here.");
+          refusal || "Could not save to the Obsidian inbox. Your current scene is still here.");
       return false;
     } finally {
       if (this.request === request) { this.request = null; this._setBusy(false); }

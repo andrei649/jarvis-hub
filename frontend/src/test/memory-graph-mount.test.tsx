@@ -8,14 +8,14 @@ import * as listApi from '../api/memory-map';
 vi.mock('../api/memory-map', () => ({ memoryNodes: vi.fn(), memoryNeighborhood: vi.fn() }));
 vi.mock('../api/memory-graph', async importOriginal => ({
   ...(await importOriginal<typeof import('../api/memory-graph')>()),
-  loadMemoryMap: vi.fn(), loadFacts: vi.fn(), loadSkills: vi.fn(),
+  loadMemoryMap: vi.fn(), loadFacts: vi.fn(),
 }));
 
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(listApi.memoryNodes).mockResolvedValue([{ name: 'Alpha', type: 'project' }]);
-  vi.mocked(graph.loadMemoryMap).mockResolvedValue({ entities: [{ name: 'Alpha', type: 'project', firstSeen: 1 }], relations: [], clipped: false, relationsClipped: false, skipped: 0 });
-  vi.mocked(graph.loadSkills).mockResolvedValue([]);
+  vi.mocked(graph.loadMemoryMap).mockResolvedValue({ entities: [{ name: 'Alpha', type: 'project', firstSeen: 1 }], relations: [], notes: [], skills: [], missing: [], drift: '',
+    clipped: false, relationsClipped: false, notesClipped: false, skillsClipped: false, skipped: 0 });
   vi.mocked(graph.loadFacts).mockResolvedValue({ axis: 'known', facts: [], clipped: false, bounds: { count: 0, firstIngested: null, lastIngested: null, firstValid: null, lastChange: null }, skipped: 0 });
 });
 

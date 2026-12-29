@@ -22,13 +22,19 @@ before editing anything under `frontend/src/theme/`, `frontend/src/styles.css`,
 | `src/theme/tokens.css` | Canonical `--n-*` tokens: theme-independent scales + Ledger · Carbon fallbacks for every colour role | 2 |
 | `src/theme/themes/<id>.css` | One file per Nerva theme: its `--n-*` values for dark and light | 3 |
 | `src/theme/bridge.css` | Maps legacy ⇄ canonical tokens, base element styles, decoration switches | 4 |
-| `src/theme/overrides.css` | Owner axes: density, motion, font override | 5 |
+| `src/theme/overrides.css` | Owner axes: density, layout, motion, font override | 5 |
 | `src/theme/kit.css` | Canonical component classes (`.n-*`) used by the panel kit and new components | 6 |
 | `src/theme/index.css` | `@import`s 2–6 in order; imported once from `main.tsx` after `styles.css` | — |
 | `src/theme/registry.ts` | Theme ids, names (en/ro), taglines, schemes, `resolveScheme()` | — |
-| `src/theme/apply.ts` | Mirrors appearance onto `<html>` before first paint and on change | — |
+| `src/theme/apply.ts` | Mirrors appearance onto `<html>` before React renders and on change | — |
+| `src/theme/own-theme.ts` | The owner's own theme on the page, and the look the hub wrote into it (§7b) | — |
+| `index.html`, `nerva-first-look` | What only the browser knows, settled before the first paint (§7b) | in the page |
 | `src/theme/appearance-context.tsx` | `AppearanceProvider` / `useAppearanceContext()` (§7) | — |
 | `src/theme/type.ts` | Inline-style helpers: `fs()`, `stepFromPx()`, `LABEL`, `MONO`, `PROSE` (§4–5) | — |
+
+`GET /api/design-manifest` (Console → Observe → Design Manifest) reads these stylesheets and lists
+the tokens per look and scheme and the kit's classes. `tests/test_design_manifest.py` pins every
+token name of Ledger and `tokens.css`: change its lists in the commit that adds or drops one.
 
 Never define a `--n-*` colour role outside `tokens.css` and `themes/*.css` (and the Classic
 block in `bridge.css`). Components consume roles; they never set them.
@@ -41,7 +47,10 @@ The active theme is chosen by attributes on `<html>`:
 |---|---|---|
 | `data-look` | a `ThemeId` (`ledger`, `presence`, `briefing`, `workbench`, `threshold`, `console`, `atlas`, `obsidian`, `graphite`) | `apply.ts` |
 | `data-scheme` | the **resolved** scheme, `dark` or `light` (never `system`) | `apply.ts` |
-| `data-font`, `data-density`, `data-motion` | the existing appearance values | `apply.ts` |
+| `data-font`, `data-density`, `data-layout`, `data-motion` | the appearance values (motion resolved) | `apply.ts` |
+| `data-own-theme` | the id of the owner's own theme while it is in use; `data-look` is then the look it lies over | `apply.ts` |
+
+The hub writes the same attributes into the page it sends (§7b).
 
 `.hud-root` keeps carrying its existing `data-*` attributes (tests rely on them) plus
 `data-scheme`.
@@ -162,6 +171,11 @@ control heights. Spacing, motion and `--n-page-x` stay on `:root`.
 steps go about 25% tighter (compact) or 20% looser (comfy), and control heights are multiplied
 (compact × 0.875, never raising a look's height and never below 24px unless the look draws it
 smaller; comfy × 1.2).
+
+**Layout** (`data-layout`, 2026-12-28) is how wide a page is drawn from 1340px up: `standard` as designed,
+`wide` with narrow margins and gutters and longer lines, `centred` in a column of 1280px. It sets
+`--n-page-x`, `--n-col-gap` and `--n-measure` on `.n-frame__page` and, for `centred` on Home, the two
+registers of a 1340–1679px screen. It never changes the order of a page.
 
 ## 4. The type scale, and how legacy sizes map onto it
 
@@ -284,23 +298,53 @@ animation — a ticker that does not move is still readable). Panels (`.panel`, 
   `version: 2`. When a cached object has `version: 1`, its `look` is ignored if it equals
   `obsidian` (that was the old default, not a choice), so an unconfigured install moves to Ledger;
   any other cached value is kept. Pending edits in the journal are untouched.
-- `apply.ts` exports `applyAppearanceToDocument(preferences, prefersDark)` and
-  `applyInitialAppearance()` (reads the cache synchronously; called in `main.tsx` before React
-  renders, so the first paint is already themed — no inline script, the CSP forbids it). It sets the
+- `apply.ts` exports `applyAppearanceToDocument(preferences, prefersDark, ownTheme)` and
+  `applyInitialAppearance()` (reads the page's own start and the cache synchronously; called in
+  `main.tsx` before React renders, and comes to what §7b already put there). It sets the
   `<html>` attributes in §2, `color-scheme`, and `<meta name="theme-color">` from the resolved
   theme's `--n-bg`. `system` follows `prefers-color-scheme` live.
 - One owner instance: `App` creates `useAppearance()` once and provides it through
   `AppearanceProvider`; any component reads it with `useAppearanceContext()`, which returns
-  `{ preferences, setPreference(key, value), status, error, retry, motion }` (the same shape
+  `{ preferences, setPreference(key, value), status, error, retry, motion, theme, saveTheme, deleteTheme, themes, useTheme, installTheme, removeTheme }` (the same shape
   `useAppearance()` returns). Outside the provider it returns `null`.
+
+## 7b. The first frame, and the owner's own theme (H134, 2026-12-28)
+
+**The first frame is the last one.** `agents/core/appearance_bootstrap.py` writes the saved look into the
+page: the attributes of §2, `color-scheme`, the theme colour, the owner's theme as one `<style>`
+(`nerva-own-theme-sent`), and `<meta name="nerva-appearance">` with the choices, from which
+`appearance.ts` starts. The script `nerva-first-look` in `index.html` then answers `system` and prefers
+the browser's own copy when that is newer (`sequence` counts the hub's saves), not sent yet, or a
+gateway's. It runs before the stylesheet, so nothing is drawn before it. A new appearance axis is
+added in four places that `src/test/first-look.test.ts` compares: `paint()` in the bootstrap, `paintOf()`
+in `own-theme.ts`, the script, and `applyAppearanceToDocument()`. The page is served before sign-in: only
+display choices go into it, and never the theme's name.
+
+**The owner's theme is data, not CSS.** `agents/core/owner_theme.py` holds what one can set: colours as
+`#rrggbb` for nineteen roles in each scheme, typefaces by id from the self-hosted and system ones, and the
+corners. It starts from one of the seven Nerva looks. `accent*`, `stop`, the states and their washes are not
+offered, because they say what a signature and a danger are, and the pairs of §9 are checked on the result
+when it is saved and again each time it is read. Free CSS, assets and addresses are ruled out: a theme draws
+the surface that shows approvals. A stylesheet that changes a look's colours needs
+`python scripts/gen_appearance_bases.py` in the same commit.
+
+**A theme from elsewhere is the same data (H212, 2026-12-28).** `agents/core/theme_import.py` reads a colour
+theme made for VS Code, from a file or from its Marketplace, and makes an owner's theme over Ledger of it:
+thirteen of its surface, ink and line colours, never its error, warning, badge or button colours. A colour on
+which a word, a state or the stop could not be read is moved until it can, and the page says which. A neutral
+role also stays 0.05 (OKLab) from the signature, the stop and every state. Installed themes are kept beside the
+owner's own (`_installed` and `_chosen` in the appearance document, at most 32) and are judged on each read. They
+are not looks: they never enter `THEMES`, `OPTIONS['look']` or `themes/*.css`. Such a theme has one scheme, so
+the page is shown in it whatever `scheme` says, as for Classic; `lookInUse()` in `own-theme.ts` gives the look
+with the theme's own name and schemes.
 
 ## 8. Personalisation (Settings)
 
 A real settings page, not only the command palette: Console panel id `appearance`
 ("Personalisation" / "Personalizare"), later a second-level page of the Settings area.
 It offers, in this order: **Theme** (a card per theme with a live `.n-theme-scope` preview,
-the name and tagline, the schemes it supports), **Scheme** (Dark · Light · Same as system), then
-Density, Motion, Typeface (the existing five font ids), Language, and Accent (Classic only).
+the name and tagline, the schemes it supports; then the owner's own theme and the installed ones, the editor, and where themes are installed and removed), **Scheme**
+(Dark · Light · Same as system), then Density, Layout, Motion, Typeface (the existing five font ids), Language, and Accent (Classic only).
 Every change applies instantly and syncs like every other appearance edit. Copy exists in
 English and Romanian. While this page is open, the shell does not repeat its own
 appearance-sync notice: the page's own status line (localised, with Retry) is the only live

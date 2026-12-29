@@ -71,25 +71,27 @@ Governance (MOONSHOT §5):
   The *read* half is not in this module: each loader of the class scans the body
   before a model is given it (``Agent._read_soul`` and ``read_identity`` through
   ``_scan_soul_body``, ``project_context`` through ``_detect``, ``heartbeat``
-  through ``scan_heartbeat_config``), and ``tests/test_h506_every_instruction_loader.py``
+  through ``scan_heartbeat_config``; each asks ``security/instruction_scan.py`` for
+  hidden orders and secrets being read or sent), and ``tests/test_h506_every_instruction_loader.py``
   drives one hostile corpus through all of them.
 * Default-off: :func:`register_file_tools` is a no-op unless
   ``JARVIS_FILE_TOOLS`` is set. Roots come from ``JARVIS_FILE_ROOTS``
   (default ``data_path('workspace')``); the byte cap from
   ``JARVIS_FILE_MAX_BYTES`` (default 2 000 000).
-* H505 — beside the secret-looking names, the scope refuses by location: the
-  ``/etc/systemd`` tree and Nerva's own state in the data root it runs from
-  (:func:`_is_denied_system_or_hub_state` — the credential folders, the stores that
-  decide what the agent may do and who may command it, the listed state folders;
-  ``workspace/`` stays open).
+* H505 — beside the secret-looking names, the scope refuses by location
+  (:func:`_is_denied_system_or_hub_state`): the ``/etc/systemd`` tree, the credential
+  folders even when a root names one (:data:`_DENIED_DIRS`), and everything in
+  a data root of this installation — the running hub's, the unprofiled one, every other
+  profile's — except its content folders (:data:`_HUB_CONTENT_DIRS`: ``workspace/``,
+  ``outputs/``, …). The list names what is open, so a store nobody listed is refused.
   ``file_list`` and ``file_search`` meet entries without resolving each one, so they
   ask the same question (:func:`_state_denier`). ``JARVIS_FILE_WRITE_ROOTS`` confines
   ``file_write`` / ``file_patch`` / ``file_delete`` to narrower roots; a handler bound
   to a tree or a board card's workspace keeps it, and a setting that names only
   refused roots leaves nothing writable (:func:`_write_scope_from_env`). All of it is
   defence in depth for these six tools, not a sandbox: an approved terminal command is
-  not bound by it, and state in the data root that is not on the list stays reachable
-  under a root that covers the data root.
+  not bound by it, and a store its own setting (or a link) puts outside the data root is
+  an ordinary file there.
 * H661 — ``file_read`` pages (``offset`` / ``next_offset``), and the coordinator may
   hand it the tool-result spill directory as a read-only door (``spill_dirs``): an
   exact, absolute spill-file path is readable even when ``JARVIS_FILE_ROOTS`` points
@@ -106,7 +108,9 @@ Governance (MOONSHOT §5):
   budgeted (``extraction_incomplete``), and garbled pages and pages holding images
   are named beside the text (no OCR is performed). A .docx is walked in document
   order — tables, text boxes, headers/footers, notes — and its images, charts and
-  equations are named (:func:`_docx_annotations`).
+  equations are named (:func:`_docx_annotations`). Which files are documents, what is refused by name
+  (``unsupported_document``) and the sentences for a person are :mod:`agents.core.document_reading`,
+  which the chat page, ``@file:`` and Telegram share.
 * H303 — a line window can be *numbered* (``line_numbers: true`` prefixes each line
   with its 1-based number, ``cat -n`` style) and *capped* per line (``max_line_chars``:
   a longer line is cut to that many characters plus :data:`LINE_CUT_MARKER`, still
@@ -129,6 +133,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import fnmatch
 import hashlib
 import io
@@ -142,6 +147,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -149,7 +155,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agents.core import project_context
+from agents.core import document_reading, image_source, project_context, subagent_files
 from agents.core.automation_contracts import ContractTemplate, predicate
 from agents.core.env_config import env_flag, env_int, env_list
 from agents.core.environments import SECRET_ENV_SUBSTRINGS
@@ -163,16 +169,35 @@ from agents.core.local_docs import (
     page_ranges,
     pdf_coverage_warning,
 )
-from agents.core.paths import data_path
+from agents.core.patch_match import (
+    STRATEGIES,
+    Applied,
+    Edit,
+    PatchRefused,
+    apply_edits,
+    depth_note,
+    refuse_repeated,
+    split_lines,
+)
+from agents.core.paths import (
+    data_path,
+    install_root,
+    is_profile_name,
+    profiles_root,
+    user_skills_dir,
+)
+from agents.core.security.store_seal import open_file, seal_file, sealed_size
 from agents.core.tool_result_store import SPILL_DIRNAME as _SPILL_DIRNAME
 from agents.core.tool_result_store import is_reference as _is_spill_reference
 from agents.core.tool_rpc import (
     MAX_IMAGE_BYTES,
     ToolContent,
     ToolRPCValidationError,
+    checking_a_card,
+    current_tool_actor,
     current_tool_turn,
-    image_signature_ok,
 )
+from agents.core.wsl_paths import OtherDistribution, local_spelling
 
 logger = logging.getLogger("jarvis.file_tools")
 
@@ -228,12 +253,14 @@ _DOCUMENT_PARSERS: dict[str, str | None] = {
 }
 # H297 — an image inside the roots is read as the image itself: a ToolContent result
 # (a one-line summary plus the image part), which a model whose tool results carry
-# images sees as a picture and any other model reads as its descriptor. Bytes that do
-# not carry their suffix's signature are not an image and page like any other file;
-# ``raw=true`` (or an offset) always returns bytes.
+# images sees as a picture and any other model reads as its descriptor. The suffix only
+# says "try": the type comes from the bytes (H520), bytes of no image page like any other
+# file, and a type the providers do not take is handed on as PNG. ``raw=true`` (or an
+# offset) always returns bytes.
 IMAGE_SUFFIXES = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-    ".gif": "image/gif", ".webp": "image/webp",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    ".tif": "image/tiff", ".tiff": "image/tiff", ".avif": "image/avif",
 }
 DEFAULT_LIST_ENTRIES = 500
 # file_search bounds. Each is a ceiling the result reports hitting (``truncated``
@@ -288,10 +315,11 @@ MAX_GLOB_ALTERNATIVES = 32
 # filename or extension from the lists below, and any secret directory
 # component (``.ssh``, ``.aws``, ...). A doubtful case refuses — the safe side.
 SECRET_FILE_NAMES = frozenset({
-    ".env", ".envrc", ".netrc", ".npmrc", ".pypirc", ".htpasswd", ".pgpass",
+    ".env", ".envrc", ".netrc", "_netrc", ".npmrc", ".pypirc", ".htpasswd", ".pgpass",
     ".git-credentials", "credentials", "credentials.json", "secrets.yaml",
     "secrets.yml", "secrets.json", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-    "known_hosts", "authorized_keys", "shadow", "passwd", "sudoers", "master.key",
+    "known_hosts", "authorized_keys", "shadow", "shadow-", "gshadow", "gshadow-",
+    "passwd", "opasswd", "sudoers", "master.key",
 })
 SECRET_FILE_PREFIXES = (".env.", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa")
 SECRET_FILE_SUFFIXES = (
@@ -302,27 +330,37 @@ SECRET_PATH_PARTS = frozenset({
     ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".password-store",
     "Keychains", ".config/gcloud", ".config/gh", "sudoers.d", ".git",
 })
-_HUB_SELF_STATE_DIRS = frozenset({
-    "keys", "checkpoints", "file_snapshots", "sessions", "oauth",
-    "mcp_tokens", "mcp-tokens", "pairing", "secrets", "audit", "vector_memory",
-    # Where the hub keeps its credentials: the folders it never delivers a file from
-    # (``channels.media_delivery.protected_roots``) — ``security`` holds the secret store
-    # and its key, the token and sign-in databases and the audit log.
-    "security", "tokens", "vault", "config",
-    # These tools' own snapshots and checkpoint history (:class:`SnapshotStore`).
-    "file_tools",
+#: H505 — credential folders refused wherever they lie, a root the owner put on the folder
+#: itself included (:data:`SECRET_PATH_PARTS` only sees names *below* a root).
+_DENIED_DIRS = frozenset({
+    ".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker", ".password-store", "sudoers.d",
+    ".git",
 })
-_HUB_SELF_STATE_FILES = frozenset({
-    "settings.db", "memory.db", "autonomy.db", "audit.db", "sessions.db",
-    "state.db", "webhooks.json", "pairing.json", "auth_profiles.json",
-    # The stores that decide what the agent may do and who may command it.
-    "permissions.db", "action_approvals.json", "kill_switch.json", "sender_pairing.json",
-    # Who may command it from another machine: the A2A peers with the shared HMAC secrets
-    # they sign with, kept in clear (``a2a.DEFAULT_PATH``), the remote room members
-    # (``room_peers.DEFAULT_STATE_PATH``) and the OpenAI-compatible API's bearer keys
-    # (``openai_api.store.OpenAIApiStore``).
-    "a2a.json", "room_peers.json", "openai_api.db",
+#: The ones that take two names to recognise: the GitHub and Google Cloud sign-ins, the
+#: macOS keychains, and the folder that holds the hub's own backup and signing keys unless
+#: ``JARVIS_KEY_DIR`` moves it (``backup._key_dir``).
+_DENIED_DIR_PAIRS = frozenset({
+    (".config", "gh"), (".config", "gcloud"), (".config", "jarvis"), ("library", "keychains"),
 })
+
+#: H505 — the folders of a data root that hold content, not state. Everything else in a data
+#: root is refused, so a store that is added later is refused without being listed: to open a
+#: folder here, first check that no store, key or authority file lives in it
+#: (``research_reports`` holds its cipher key, ``media`` its device list). ``*`` is one name
+#: that starts with no dot (the board keeps ``.ownership`` beside the cards' folders).
+_HUB_CONTENT_DIRS: tuple[tuple[str, ...], ...] = (
+    ("workspace",),                                      # the tools' default root, and spills
+    ("outputs",), ("reports",), ("media", "generated"),  # what the hub delivers files from
+    ("plans",),                                          # the file /plan names to the model
+    ("drive_ai",),                                       # the owner's synced Drive documents
+    ("souls",),                                          # a profile's personas: a write names
+                                                         # the class on its card (H506)
+    # A board card's own folder and the files attached to it, on the default board and on
+    # a named one (``kanban_db.workspaces_root`` / ``attachments_root``, home ``kanban``).
+    ("kanban", "kanban", "workspaces", "*"), ("kanban", "kanban", "attachments", "*"),
+    ("kanban", "kanban", "boards", "*", "workspaces", "*"),
+    ("kanban", "kanban", "boards", "*", "attachments", "*"),
+)
 
 SECRET_NAME_TOKENS = frozenset(
     {word for base in SECRET_ENV_SUBSTRINGS for word in (base, f"{base}S")}
@@ -334,7 +372,7 @@ SECRET_NAME_TOKENS = frozenset(
 )
 
 _SCOPE_REASONS = frozenset({
-    "bad_path", "outside_scope", "symlink_escape", "secret_path",
+    "bad_path", "outside_scope", "symlink_escape", "secret_path", "other_wsl_distro",
 })
 
 
@@ -374,44 +412,110 @@ def looks_secret_name(name: str) -> bool:
     return any(token in SECRET_NAME_TOKENS for token in _name_tokens(lowered))
 
 
-def _hub_state_roots() -> tuple[Path, Path] | None:
-    """``(data root, its default workspace)``, resolved — ``None`` when they cannot be."""
+def _fold(text: str) -> str:
+    """*text* as a case-insensitive file system compares names (macOS, Windows)."""
+    return (text if text.isascii() else unicodedata.normalize("NFC", text)).casefold()
+
+
+def _parts_below(path: Path, base: Path) -> tuple[str, ...] | None:
+    """*path*'s components below *base* (``()`` for *base* itself), or ``None`` outside it.
+
+    On a case-insensitive file system ``~/NERVA`` opens ``~/nerva`` and resolving keeps the
+    caller's spelling, so a prefix that differs only in case is asked of the file system.
+    """
+    depth = len(base.parts)
+    if path == base or base in path.parents:
+        return path.parts[depth:]
+    if len(path.parts) < depth:
+        return None
+    head = Path(*path.parts[:depth])
+    if _fold(str(head)) != _fold(str(base)):
+        return None
     try:
-        return data_path().resolve(), data_path("workspace").resolve()
+        same = os.path.samefile(head, base)
+    except FileNotFoundError:
+        same = False
+    except OSError:
+        same = True                 # it cannot be told apart from the data root
+    return path.parts[depth:] if same else None
+
+
+@dataclass(frozen=True)
+class _HubPlaces:
+    """Where this installation keeps its state (real paths)."""
+
+    data_roots: tuple[Path, ...]    # the running hub's, then the unprofiled one
+    profiles: tuple[Path, ...]      # hold every named profile's data root
+    beside: tuple[Path, ...]        # what the hub keeps next to a data root, all refused
+
+
+def _hub_places() -> _HubPlaces | None:
+    """The places, resolved now — ``None`` when the data root cannot be determined."""
+    try:
+        data, install = data_path(), install_root()
+        real = data.resolve()
+        roots = (real,) if install == data else tuple(dict.fromkeys((real, install.resolve())))
+        named = list(roots)
+        # A data root reached through a link has its neighbours beside the link.
+        named += [base.parent.resolve() / base.name
+                  for base in dict.fromkeys((data, install))
+                  if base.is_symlink() or (hasattr(base, "is_junction") and base.is_junction())]
+        beside = [base.parent / name for base in named
+                  for name in (f"{base.name}-forget-archives", f".{base.name}-channel-claims",
+                               f".{base.name}-artifacts.lock")]
+        skills = user_skills_dir()  # a packaged install's: a skill is changed by its own tools
+        if skills is not None:
+            beside.append(skills.resolve())
     except (OSError, RuntimeError):
         return None
+    return _HubPlaces(roots, tuple(profiles_root(base) for base in named), tuple(beside))
 
 
-def _is_denied_system_or_hub_state(resolved: Path, roots: tuple[Path, Path] | None = None) -> bool:
-    """H505: deny system credential/service trees and Nerva's own runtime state under JARVIS_HOME.
+def _is_hub_content(path: Path, parts: Sequence[str]) -> bool:
+    """True when *parts*, below a data root, are in a content folder (:data:`_HUB_CONTENT_DIRS`)
+    or name an existing folder on the way to one, which a listing shows and a walk enters."""
+    names = tuple(_fold(part) for part in parts)
+    for shape in _HUB_CONTENT_DIRS:
+        if all(want == name or (want == "*" and not name.startswith("."))
+               for want, name in zip(shape, names, strict=False)) and (
+                len(names) >= len(shape) or path.is_dir()):
+            return True
+    return False
 
-    *roots* is :func:`_hub_state_roots` when the caller already holds it (a listing or a
-    walk asks about many paths); without it the data root is located here.
+
+def _is_denied_system_or_hub_state(resolved: Path, places: _HubPlaces | None = None) -> bool:
+    """H505: deny system service and credential trees, and Nerva's own runtime state.
+
+    In a data root only :data:`_HUB_CONTENT_DIRS` is open. *places* is :func:`_hub_places`
+    when the caller already holds it (a listing or a walk asks about many paths); without
+    it they are located here. When they cannot be located, nothing can be told apart from
+    the hub's state and everything is refused.
     """
     posix = resolved.as_posix()
     if posix == "/etc/systemd" or posix.startswith("/etc/systemd/"):
         return True
-    roots = roots or _hub_state_roots()
-    if roots is None:
-        return False
-    data_root, ws_root = roots
-    if resolved == ws_root or ws_root in resolved.parents:
-        return False
-    if data_root not in resolved.parents:
-        return False
-    rel_parts = resolved.relative_to(data_root).parts
-    if not rel_parts:
-        return False
-    first = rel_parts[0].lower()
-    if first in _HUB_SELF_STATE_DIRS:
+    names = tuple(_fold(part) for part in resolved.parts)
+    if not _DENIED_DIRS.isdisjoint(names) or any(
+            pair in _DENIED_DIR_PAIRS for pair in zip(names, names[1:], strict=False)):
         return True
-    if len(rel_parts) == 1:
-        if first in _HUB_SELF_STATE_FILES:
+    places = places or _hub_places()
+    if places is None:
+        return True
+    for root in places.data_roots:
+        parts = _parts_below(resolved, root)
+        if parts and not _is_hub_content(resolved, parts):
             return True
-        if any(first == f"{db}{ext}" for db in _HUB_SELF_STATE_FILES if db.endswith(".db")
-               for ext in ("-wal", "-shm", "-journal")):
+    for folder in places.profiles:
+        parts = _parts_below(resolved, folder)
+        if not parts:
+            continue
+        if not is_profile_name(_fold(parts[0])):
+            return True             # what a removal or an import keeps between profiles
+        if len(parts) == 1:
+            return not resolved.is_dir()
+        if not _is_hub_content(resolved, parts[1:]):
             return True
-    return False
+    return any(_parts_below(resolved, folder) is not None for folder in places.beside)
 
 
 def _state_denier() -> Callable[[Path], bool]:
@@ -420,25 +524,50 @@ def _state_denier() -> Callable[[Path], bool]:
     ``file_list`` and ``file_search`` meet entries without resolving each through
     :meth:`FileScope.resolve`, so under a broad root (a home folder that also holds the
     data root) they would show, and search inside, what ``file_read`` refuses. They ask
-    here instead. The data root is located once, and an entry that cannot be refused —
-    outside ``/etc/systemd`` and the data root, or inside the default workspace — is
-    answered from its spelling, so a large tree pays no path arithmetic per entry. Every
-    other entry gets the scope's own answer. Entries must be real paths (no symlink in
-    them), as a walk that follows no link produces below a resolved directory.
+    here instead. The places are located once, and an entry that cannot be refused —
+    outside all of them, or inside the default workspace — is answered from its spelling,
+    so a large tree pays no path arithmetic per entry. Every other entry gets the scope's
+    own answer. Entries must be real paths (no symlink in them), as a walk that follows no
+    link produces below a directory the scope resolved (so none lies in a folder of
+    :data:`_DENIED_DIRS`), and the caller hides those folders by name (:func:`_has_secret_part`).
     """
-    roots = _hub_state_roots()
-    data = work = ""
-    if roots is not None:
-        data, work = (os.path.normcase(str(root)).rstrip(os.sep) + os.sep for root in roots)
+    places = _hub_places()
+    if places is None:
+        return lambda entry: True
+    guarded = tuple(_fold(str(base)) for base in
+                    (*places.data_roots, *places.profiles, *places.beside))
+    work = _fold(str(places.data_roots[0] / "workspace")) + os.sep
 
     def denied(entry: Path) -> bool:
-        if not entry.as_posix().startswith("/etc/systemd"):
-            spelled = os.path.normcase(str(entry))
-            if not data or not spelled.startswith(data) or spelled.startswith(work):
-                return False
-        return _is_denied_system_or_hub_state(entry, roots)
+        spelled = _fold(str(entry))
+        if ".config" not in spelled and not entry.as_posix().startswith("/etc/systemd") and (
+                spelled.startswith(work) or not spelled.startswith(guarded)):
+            return False
+        return _is_denied_system_or_hub_state(entry, places)
 
     return denied
+
+
+#: ``(setting, root)`` pairs already warned about: one warning each per process.
+_warned_state_roots: set[tuple[str, str]] = set()
+
+
+def _warn_refused_roots(setting: str, scope: FileScope) -> FileScope:
+    """Say once that a root *setting* names is itself refused by location (H505).
+
+    The root is kept: every path in it answers ``secret_path``, and a setting whose roots
+    are all refused must not fall back to one the owner did not name.
+    """
+    for root in scope.roots:
+        key = (setting, str(root))
+        if key not in _warned_state_roots and _is_denied_system_or_hub_state(root):
+            _warned_state_roots.add(key)
+            logger.warning(
+                "%s lists %s, which is a system or credential folder or part of Nerva's own "
+                "state, so the file tools refuse everything in it. In the data root they open "
+                "only %s; for other files name a folder outside the data root", setting, root,
+                ", ".join("/".join(shape) for shape in _HUB_CONTENT_DIRS))
+    return scope
 
 
 def _has_secret_part(relative_parts: Sequence[str]) -> bool:
@@ -533,6 +662,14 @@ def instruction_labels(*names: object) -> dict[str, Any] | None:
     }
 
 
+def _here(path: str) -> str:
+    """*path* as this system writes it: a person under WSL pastes ``C:\\x``, and one on Windows ``/mnt/c/x`` (H217)."""
+    try:
+        return local_spelling(path)
+    except OtherDistribution:
+        raise FileScopeError("other_wsl_distro") from None
+
+
 def _requested_name(raw_path: object) -> str:
     """The basename as the caller spelled it, *before* symlink resolution.
 
@@ -546,7 +683,7 @@ def _requested_name(raw_path: object) -> str:
     if not isinstance(raw_path, str) or not raw_path:
         return ""
     try:
-        return Path(raw_path).name
+        return Path(_here(raw_path)).name
     except (OSError, ValueError):  # pragma: no cover - defensive
         return ""
 
@@ -575,7 +712,7 @@ class FileScope:
             text = str(raw or "").strip()
             if not text:
                 continue
-            root = Path(text).expanduser()
+            root = Path(local_spelling(text)).expanduser()
             if not root.is_absolute():
                 raise ValueError("file roots must be absolute paths")
             resolved.append(root.resolve())
@@ -592,7 +729,9 @@ class FileScope:
         default applies (:func:`_without_workspace_data`, BACKLOG NWS-17).
         """
         roots = _without_workspace_data(ROOTS_ENV, env_list(ROOTS_ENV))
-        return cls(roots or [str(data_path("workspace"))])
+        if not roots:
+            return cls([str(data_path("workspace"))])
+        return _warn_refused_roots(ROOTS_ENV, cls(roots))
 
     @property
     def roots(self) -> tuple[Path, ...]:
@@ -610,7 +749,8 @@ class FileScope:
         Refuses with :class:`FileScopeError`: ``bad_path`` (not a bounded string),
         ``outside_scope`` (lexically outside every root — ``..`` traversal
         included), ``symlink_escape`` (lexically inside, but a symlink points out)
-        and ``secret_path`` (a secret-looking name or directory component).
+        and ``secret_path`` (a secret-looking name or directory component, or a place
+        refused by location: :func:`_is_denied_system_or_hub_state`).
         """
         if not isinstance(path, str) or not path or len(path) > MAX_PATH_CHARS:
             raise FileScopeError("bad_path")
@@ -620,7 +760,7 @@ class FileScope:
             home_prefix = path.split("/", 1)[0].split("\\", 1)[0]
             if not Path(home_prefix).expanduser().is_dir():
                 raise FileScopeError("bad_path")
-        candidate = Path(path).expanduser()
+        candidate = Path(_here(path)).expanduser()
         if not candidate.is_absolute():
             candidate = self._roots[0] / candidate
         lexical = Path(os.path.normpath(str(candidate)))
@@ -672,7 +812,7 @@ def _write_scope_from_env() -> FileScope | None:
         return None
     kept = _without_workspace_data(WRITE_ROOTS_ENV, named)
     if kept:
-        return FileScope(kept)
+        return _warn_refused_roots(WRITE_ROOTS_ENV, FileScope(kept))
     if not _warned_no_write_root:
         _warned_no_write_root = True
         logger.warning(
@@ -830,6 +970,8 @@ class SnapshotStore:
 
     def _persist_captured(self, target: Path, *, existed: bool, data: bytes,
                           mode: int, now: float | None) -> Snapshot:
+        from .file_checkpoint_history import MAX_CAPTURE_BYTES
+
         sha = hashlib.sha256(data).hexdigest()
         snap = Snapshot(
             path=str(target), existed=existed, blob_sha=sha, size=len(data),
@@ -840,7 +982,8 @@ class SnapshotStore:
         blobs.mkdir(parents=True, exist_ok=True, mode=0o700)
         blob = self._blob_path(sha)
         if not blob.exists():
-            _atomic_write(blob, data, mode=0o600)
+            # H495: the copy of a file that holds a credential is encrypted.
+            _atomic_write(blob, seal_file(data, cap=MAX_CAPTURE_BYTES), mode=0o600)
         # Capture already knows the exact size. A corrupt existing blob must
         # not expand a bounded preimage into an unbounded verification read.
         from .checkpoint_windows_write import is_reparse_or_link
@@ -851,10 +994,11 @@ class SnapshotStore:
                      | getattr(os, "O_NONBLOCK", 0))
         try:
             info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size != len(data):
+            longest = max(len(data), min(sealed_size(len(data)), MAX_CAPTURE_BYTES))
+            if not stat.S_ISREG(info.st_mode) or info.st_size > longest:
                 raise OSError("snapshot verification failed")
             with os.fdopen(os.dup(fd), "rb") as handle:
-                if handle.read(len(data) + 1) != data:
+                if open_file(handle.read(longest + 1)) != data:
                     raise OSError("snapshot verification failed")
         finally:
             os.close(fd)
@@ -883,7 +1027,7 @@ class SnapshotStore:
 
     def blob(self, snap: Snapshot) -> bytes | None:
         try:
-            data = self._blob_path(snap.blob_sha).read_bytes()
+            data = open_file(self._blob_path(snap.blob_sha).read_bytes())
         except OSError:
             return None
         if hashlib.sha256(data).hexdigest() != snap.blob_sha:
@@ -954,11 +1098,14 @@ def _atomic_write(target: Path, data: bytes, *, mode: int | None = None) -> None
             os.chmod(tmp, mode)
         os.replace(tmp, target)
         if hasattr(os, "O_DIRECTORY"):
-            directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+            # The file is in place by now; a drive that cannot sync a folder (a Windows one seen
+            # from WSL) must not turn that into a failed write.
+            with contextlib.suppress(OSError):
+                directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -966,112 +1113,188 @@ def _atomic_write(target: Path, data: bytes, *, mode: int | None = None) -> None
 
 # ── the tools ────────────────────────────────────────────────────────────────
 
-def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
-    """H304: parse V4A ``*** Begin Patch`` / ``@@`` hunks into ``{old_text, new_text}`` pairs."""
-    lines = patch_text.splitlines()
-    hunks: list[dict[str, Any]] = []
-    cur_old: list[str] = []
-    cur_new: list[str] = []
+def patch_new_text(args: Mapping[str, Any]) -> str:
+    """Every line a ``file_patch`` call would put into the file, for a look before it runs."""
+    if isinstance(args.get("patch"), str) and args["patch"].strip():
+        hunks: list[Any] = _parse_v4a_hunks(args["patch"])
+    elif isinstance(args.get("patches"), list) and args["patches"]:
+        hunks = args["patches"]
+    else:
+        hunks = [args]
+    return "\n".join(str(hunk["new_text"]) for hunk in hunks)
+
+
+#: Parts of the V4A form that change more than the one file of the call. They were dropped in
+#: silence once, so the rest of such a patch ran and looked complete.
+_V4A_REFUSED = {
+    "*** Add File:": ("patch_adds_file", "file_patch changes a file that exists. Write a new file with file_write."),
+    "*** Delete File:": ("patch_deletes_file", "file_patch does not delete. Send the edits alone, and file_delete for that file."),
+    "*** Move to:": ("patch_moves_file", "file_patch does not rename. Send the edits alone; write the new file with file_write "
+                                         "and delete the old one with file_delete."),
+}
+
+
+def _patch_files(patch_text: str) -> list[str]:
+    """The files a patch text names: V4A ``*** Update File:`` lines, or the ``+++`` lines above
+    the hunks of each file of a unified diff."""
+    named: list[str] = []
     in_hunk = False
+    lines = patch_text.splitlines()
+    for i, raw in enumerate(lines):
+        raw = raw if in_hunk else raw.lstrip()      # an indented header is one; in a hunk it is a line of the file
+        in_hunk = in_hunk or raw.startswith(("@@", "*** Begin Patch"))
+        if raw.startswith("*** Update File:"):
+            named.append(raw.removeprefix("*** Update File:").strip())
+        elif raw.startswith("+++ ") and (not in_hunk or lines[i - 1].startswith("--- ") and "".join(lines[i + 1:i + 2]).startswith("@@")):
+            named.append(re.sub(r"^b/", "", raw[4:].split("\t", 1)[0].strip()))
+    return named
+
+
+def _check_patch_files(patch_text: str, path: str, *, resolved: bool) -> None:
+    """Refuse a patch that names another file than *path*. A name may be shorter than the path
+    (it is written from the project's folder). *path* may be the shorter one only before it is
+    *resolved*: which file it is, is known when the patch runs."""
+    def parts(name: str) -> list[str]:
+        return [p for p in os.path.normcase(os.path.normpath(name)).replace("\\", "/").split("/") if p not in ("", ".")]
+
+    mine = parts(path)
+    for name in _patch_files(patch_text):
+        its = parts(name)
+        short = its if resolved else min(its, mine, key=len)
+        if not its or mine[-len(short):] != short or its[-len(short):] != short:
+            shown = "".join(c for c in name if c.isprintable())[:120]
+            raise PatchRefused("patch_names_other_file", f"The patch names {shown!r}, which is not the file in path. "
+                                                         "file_patch changes one file: send one call for each file.")
+
+
+#: Bytes that the look before a card may read: it runs on the event loop.
+_MAX_INTAKE_LOOK = 2_000_000
+_V4A_LINE = "Each line of a hunk must begin with a space (unchanged), '-' (removed) or '+' (new)."
+#: ``@@ -12,7 +12,8 @@ name`` of a unified diff. A model's line numbers are often wrong and a file
+#: moves on, so they never choose a place.
+_UNIFIED_AT = re.compile(r"-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?(?:\s|@|$)")
+
+
+def _v4a_anchor(header: str) -> str:
+    """The line that an ``@@ text`` header names, or ``""``."""
+    said = header[2:].strip()
+    if _UNIFIED_AT.match(said):
+        return ""
+    said = said.removesuffix("@@").strip()
+    return said if any(c.isalnum() for c in said) else ""
+
+
+def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
+    """H304: a V4A text, or the hunks of a unified diff, as :class:`Edit` fields. Nothing in it is
+    passed over: a line that is not understood refuses the patch, so no part of it runs alone."""
+    hunks: list[dict[str, Any]] = []
+    cur: list[tuple[str, str]] = []             # ("-", "+" or " ", the line)
+    anchors: list[str] = []
+    in_hunk = begun = ended = at_end = False
+
+    def _refuse(detail: str) -> None:
+        raise PatchRefused("invalid_v4a_patch", detail)
 
     def _flush() -> None:
-        if cur_old or cur_new:
-            hunks.append({"old_text": "\n".join(cur_old), "new_text": "\n".join(cur_new)})
-            cur_old.clear()
-            cur_new.clear()
+        nonlocal at_end
+        while cur and cur[-1] == ("", ""):      # empty lines between two places or after the end
+            cur.pop()
+        if any(mark in ("-", "+") or line for mark, line in cur):
+            old = [line for mark, line in cur if mark != "+"]
+            if not any(line.strip() for line in old):
+                _refuse("A place has no text of the file in it, so nothing says where it is. Add an unchanged line "
+                        "beside the change.")
+            hunks.append({"old_text": "".join(line + "\n" for line in old),
+                          "new_text": "".join(line + "\n" for mark, line in cur if mark != "-"),
+                          "whole_lines": True, "anchors": tuple(anchors), "at_end": at_end})
+            anchors.clear()
+        cur.clear()
+        at_end = False
 
-    for raw in lines:
-        if raw.startswith(("*** Begin Patch", "*** End Patch", "*** Update File:", "*** Add File:")):
+    for number, raw in enumerate(split_lines(patch_text), 1):
+        raw = raw if in_hunk else raw.lstrip()
+        refused = next((said for mark, said in _V4A_REFUSED.items() if raw.startswith(mark)), None)
+        if refused is not None:
+            raise PatchRefused(*refused)
+        if raw.startswith("*** Begin Patch"):
+            if begun and not ended:
+                _refuse(f"Line {number} begins a second patch before the first one ends.")
+            _flush()
+            in_hunk = begun = True
+            ended = False
+        elif raw.startswith("*** End Patch"):
+            _flush()
+            ended = True
+        elif ended:
+            if raw.strip() and not raw.startswith("```"):
+                _refuse(f"Line {number} comes after *** End Patch.")
+        elif raw.startswith("*** Update File:"):
+            _flush()
+            anchors.clear()
+            in_hunk = True
+        elif raw.startswith("@@"):
             _flush()
             in_hunk = True
-            continue
-        if raw.startswith("@@"):
-            _flush()
-            in_hunk = True
-            continue
-        if not in_hunk:
-            continue
-        if raw.startswith("-"):
-            cur_old.append(raw[1:])
-        elif raw.startswith("+"):
-            cur_new.append(raw[1:])
-        elif raw.startswith(" "):
-            cur_old.append(raw[1:])
-            cur_new.append(raw[1:])
+            if anchor := _v4a_anchor(raw):
+                anchors.append(anchor)
+        elif not in_hunk:
+            if raw.startswith(("+", "-")) and not raw.startswith(("+++ ", "--- ")):
+                _refuse(f"Line {number} is a change above the first @@ line. Begin every place with @@.")
+        elif raw[:1] in ("-", "+", " "):
+            if at_end:
+                _refuse(f"Line {number} comes after *** End of File. Begin the next place with @@.")
+            cur.append((raw[0], raw[1:]))
         elif raw == "":
-            cur_old.append("")
-            cur_new.append("")
+            cur.append(("", ""))
+        elif raw.startswith("*** End of File"):
+            at_end = True
+        elif not raw.startswith("\\ No newline"):
+            _refuse(f"{_V4A_LINE} Line {number} does not.")
+    if begun and not ended:
+        _refuse("The patch has no *** End Patch line, so its end may be missing. Send all of it again.")
     _flush()
+    if anchors:
+        _refuse("The last @@ line has no change below it.")
     if not hunks:
-        raise ValueError("invalid_v4a_patch")
-    return hunks
+        _refuse("The patch has no change in it: begin each place with an @@ line.")
+    if all(hunk["old_text"] == hunk["new_text"] for hunk in hunks):
+        _refuse("The patch removes nothing and adds nothing: mark the changed lines with '-' and '+'.")
+    # A place that is shown and left alone changes nothing.
+    return [hunk for hunk in hunks if hunk["old_text"] != hunk["new_text"]]
 
 
-def _fuzzy_line_replace(text: str, old_text: str, new_text: str) -> tuple[str, int] | None:
-    """Line-trimmed fuzzy fallback when exact ``old_text`` differs only in trailing/leading indent."""
-    src_lines = text.splitlines(keepends=True)
-    needle_lines = [ln.strip() for ln in old_text.splitlines()]
-    if not needle_lines or not any(needle_lines):
-        return None
-    n = len(needle_lines)
-    matches: list[int] = []
-    for i in range(len(src_lines) - n + 1):
-        if [src_lines[i + j].strip() for j in range(n)] == needle_lines:
-            matches.append(i)
-    if len(matches) != 1:
-        return None
-    idx = matches[0]
-    ending = "\r\n" if src_lines[idx].endswith("\r\n") else ("\n" if src_lines[idx].endswith("\n") else "")
-    rep_lines = new_text.splitlines()
-    rebuilt = [ln + (ending or "\n") for ln in rep_lines]
-    if rebuilt and not src_lines[idx + n - 1].endswith(("\n", "\r\n")) and not new_text.endswith("\n"):
-        rebuilt[-1] = rep_lines[-1]
-    updated = "".join(src_lines[:idx] + rebuilt + src_lines[idx + n :])
-    return updated, 1
-
-
-def _apply_patch_args(original: str, args: Mapping[str, Any]) -> tuple[str, int, bool]:
-    """Apply ``old_text``/``new_text``, ``patches`` list, or V4A ``patch`` to *original*."""
-    v4a = args.get("patch")
-    raw_patches = args.get("patches")
+def _patch_edits(args: Mapping[str, Any]) -> list[Edit]:
+    """What ``old_text``/``new_text``, a ``patches`` list or a V4A ``patch`` asks for."""
+    v4a, patches = args.get("patch"), args.get("patches")
     if isinstance(v4a, str) and v4a.strip():
-        hunks = _parse_v4a_hunks(v4a)
-    elif isinstance(raw_patches, list) and raw_patches:
-        hunks = list(raw_patches)
-    elif isinstance(args.get("old_text"), str) and isinstance(args.get("new_text"), str):
-        hunks = [{
-            "old_text": args["old_text"],
-            "new_text": args["new_text"],
-            "replace_all": bool(args.get("replace_all")),
-        }]
-    else:
-        raise ValueError("bad_patch")
+        return [Edit.from_mapping(hunk) for hunk in _parse_v4a_hunks(v4a)]
+    if isinstance(patches, list) and patches:
+        if not all(isinstance(hunk, Mapping) for hunk in patches):
+            raise ValueError("bad_patch")
+        return [Edit(e.old, e.new, e.replace_all) for e in map(Edit.from_mapping, patches)]
+    plain = Edit.from_mapping(args)
+    return [Edit(plain.old, plain.new, plain.replace_all)]
 
-    current = original
-    total_replacements = 0
-    used_fuzzy = False
-    for hunk in hunks:
-        if not isinstance(hunk, Mapping):
-            raise ValueError("bad_patch")
-        old_t = hunk.get("old_text")
-        new_t = hunk.get("new_text")
-        rep_all = hunk.get("replace_all") is True
-        if not isinstance(old_t, str) or not old_t or not isinstance(new_t, str):
-            raise ValueError("bad_patch")
-        count = current.count(old_t)
-        if count == 1 or (count > 1 and rep_all):
-            current = current.replace(old_t, new_t) if rep_all else current.replace(old_t, new_t, 1)
-            total_replacements += count if rep_all else 1
-            continue
-        if count > 1 and not rep_all:
-            raise ValueError("ambiguous_patch")
-        fuzzy = _fuzzy_line_replace(current, old_t, new_t)
-        if fuzzy is None:
-            raise ValueError("patch_not_found")
-        current, added = fuzzy
-        total_replacements += added
-        used_fuzzy = True
-    return current, total_replacements, used_fuzzy
+
+def _applied_note(applied: Applied) -> str | None:
+    """What an edit's own text does not show about where and how it went in, or None."""
+    loose = [STRATEGIES[name] for name in dict.fromkeys(applied.strategies) if name != "exact"]
+    if not loose:
+        return depth_note(applied) or None
+    spans = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in applied.lines[:8]) + (" and more" if len(applied.lines) > 8 else "")
+    return (f"Not an exact match: the text was found {'; '.join(loose)} (lines {spans}). "
+            "New lines take the indentation of the file, and what the edit leaves alone stays as the file has it.")
+
+
+def edited_text(before: str, args: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """H543 — ``(after, note)`` of a waiting ``file_patch`` request on *before*, as the edit itself
+    makes it, for a surface that draws the difference; ``(None, why)`` when it would be refused."""
+    try:
+        applied = apply_edits(before, _patch_edits(args))
+    except ValueError as exc:
+        return None, (f"As the file is now, this edit would be refused ({str(exc) or 'bad_patch'}). "
+                      f"{getattr(exc, 'detail', '')}").strip()
+    return applied.text, _applied_note(applied)
 
 
 def _unified_diff_preview(label: str, before: str, after: str, *, max_chars: int = 4000) -> str:
@@ -1093,8 +1316,10 @@ def _unified_diff_preview(label: str, before: str, after: str, *, max_chars: int
 
 
 def _post_edit_syntax_check(target: Path, content: str) -> dict[str, Any]:
-    """H304: lightweight deterministic syntax check on Python and JSON edits."""
+    """H304: lightweight deterministic syntax check on Python and JSON edits. The file is written
+    by now, so whatever the parser says is an answer, never an error."""
     suffix = target.suffix.lower()
+    content = content.removeprefix("\ufeff")
     if suffix == ".py":
         import ast
 
@@ -1107,6 +1332,8 @@ def _post_edit_syntax_check(target: Path, content: str) -> dict[str, Any]:
                 "syntax_ok": False,
                 "syntax_error": f"line {exc.lineno}: {exc.msg}",
             }
+        except (ValueError, RecursionError, MemoryError) as exc:
+            return {"syntax_checked": False, "syntax_ok": True, "syntax_error": f"not checked: {type(exc).__name__}"}
     if suffix == ".json":
         try:
             json.loads(content)
@@ -1117,6 +1344,8 @@ def _post_edit_syntax_check(target: Path, content: str) -> dict[str, Any]:
                 "syntax_ok": False,
                 "syntax_error": str(exc)[:200],
             }
+        except (RecursionError, MemoryError) as exc:
+            return {"syntax_checked": False, "syntax_ok": True, "syntax_error": f"not checked: {type(exc).__name__}"}
     return {"syntax_checked": False, "syntax_ok": True}
 
 
@@ -1317,6 +1546,34 @@ class FileTools:
         except (FileScopeError, OSError, ValueError):
             return False
 
+    def place(self, name: str, args: Mapping[str, Any], answer: Any = None) -> dict[str, Any] | None:
+        """H544 — ``{path, line, end_line}`` of what a call of these tools is about, for the owner's own
+        client to show beside the running call; None when that is not to be shown. *answer* is what
+        the call answered: a read then names the lines it got, not those it asked for.
+
+        Nothing else of the arguments leaves here: no text, no pattern. A path the scope refuses is
+        not named, and neither is one whose own words hold a credential or a character that a
+        screen does not show."""
+        raw = args.get("path")
+        try:
+            target = self.scope.roots[0] if raw is None and name in ("file_list", "file_search") else self.scope.resolve(raw)
+        except (FileScopeError, IndexError):
+            return None
+        from .security.store_scrub import scrub_stored_text
+
+        shown = str(target)
+        if any(unicodedata.category(char)[0] == "C" or char in "\u2028\u2029" for char in shown) \
+                or scrub_stored_text(shown) != shown:
+            return None
+        span = None
+        if name == "file_read":
+            span = _lines_read(target, args, answer)
+        elif name == "file_patch" and answer is None:
+            planned = self._plan_patch(target, args)
+            if isinstance(planned, tuple):
+                span = _changed_lines(planned[1], planned[2].text)
+        return {"path": shown, **({"line": span[0], "end_line": span[1]} if span else {})}
+
     # ── ungated ──────────────────────────────────────────────────────────────
 
     async def read_file(self, args: Mapping[str, Any]) -> dict:
@@ -1349,6 +1606,11 @@ class FileTools:
             return {"ok": False, "reason": exc.reason}
         limit = _bounded_int(args.get("max_bytes"), self.max_bytes, minimum=1, maximum=self.max_bytes)
         raw = args.get("raw") is True
+        pages = None
+        if args.get("pages") is not None:
+            pages = document_reading.page_range(args["pages"])
+            if pages is None or raw:
+                return {"ok": False, "reason": "bad_pages", "detail": _BAD_PAGES}
 
         def _read() -> dict:
             if not target.exists():
@@ -1356,18 +1618,34 @@ class FileTools:
             if not target.is_file():
                 return {"ok": False, "reason": "not_a_file"}
             size = target.stat().st_size
-            if not raw and target.suffix.lower() in DOCUMENT_SUFFIXES:
-                return _read_document(target, size, limit, offset, cache=self._documents,
-                                      window=window, line_format=line_format)
+            suffix = target.suffix.lower()
+            if not raw:
+                kind, head = suffix, b"\x00"
+                if suffix not in DOCUMENT_SUFFIXES and size and not self._is_spill(target):
+                    with target.open("rb") as handle:
+                        head = handle.read(document_reading.HEAD_BYTES)
+                    try:
+                        kind = document_reading.detect(target.name, head)
+                    except document_reading.Unsupported as why:
+                        return _unsupported(why)
+                if kind in DOCUMENT_SUFFIXES:
+                    page = _read_document(target, size, limit, offset, cache=self._documents,
+                                          window=window, line_format=line_format, kind=kind, pages=pages)
+                    if b"\x00" in head or page.get("reason") != "extraction_failed":
+                        return page         # else a text that only begins like a document
+            if pages is not None:
+                return _no_pages("this file")
             if window is not None:
                 with target.open("rb") as handle:
                     page = {"ok": True, "path": str(target),
                             **_line_page(handle, *window, budget=limit, **line_format),
                             "size": size}
+                if not raw and _no_text(target, page["content"]):
+                    page["not_text"] = _NOT_TEXT
                 if self._is_spill(target):
                     page["tainted"] = True
                 return page
-            if not raw and offset == 0 and target.suffix.lower() in IMAGE_SUFFIXES:
+            if not raw and offset == 0 and suffix in IMAGE_SUFFIXES:
                 image = _read_image(target, size)
                 if image is not None:
                     return image
@@ -1378,6 +1656,8 @@ class FileTools:
                     data = handle.read(limit)
             page = {"ok": True, "path": str(target), **_page(data, offset=offset, total=size),
                     "size": size}
+            if not raw and _no_text(target, page["content"]):
+                page["not_text"] = _NOT_TEXT
             if self._is_spill(target):
                 page["tainted"] = True
             return page
@@ -1386,6 +1666,8 @@ class FileTools:
             result = await asyncio.to_thread(_read)
         except (OSError, ValueError, OverflowError) as exc:
             return {"ok": False, "reason": "io_error", "detail": exc.__class__.__name__}
+        if isinstance(result, ToolContent) or result.get("ok") is True:
+            subagent_files.note(target, "read")             # H197
         if isinstance(result, ToolContent):
             self._record("file.read", str(target), ok=True)
             result.structured = await _with_project_context(result.structured, target)
@@ -1704,15 +1986,20 @@ class FileTools:
             "file.search", f"{target}: {what}", ok=result.get("ok") is True,
             matches=len(result.get("matches") or result.get("files") or ()),
         )
+        for path in dict.fromkeys(row.get("path") for row in result.get("matches") or ()):
+            subagent_files.note(path, "search")             # H197: lines of it were given out
         return await _with_project_context(result, target)   # H594
 
     # ── gated (reversible by construction) ───────────────────────────────────
 
-    async def write_file(self, args: Mapping[str, Any], *, approved: bool = False) -> dict:
+    async def write_file(self, args: Mapping[str, Any], *, approved: bool = False,
+                         replaces: bytes | None = None) -> dict:
         """Snapshot the previous bytes, then replace the file atomically.
 
         ``approved`` is set only by the ToolRPC execute path (durable approval
         already verified); a direct caller stays subject to a kernel QUEUE.
+        ``replaces``: the bytes the new content was made from; a file that holds
+        others by now is left as it is.
         """
         content = args.get("content")
         if not isinstance(content, str):
@@ -1722,7 +2009,7 @@ class FileTools:
             return {"ok": False, "reason": "too_large"}
         lsp = self._lsp_target(args.get("path"))
         if lsp is None:
-            result = await self._mutate(args.get("path"), "write", data, approved=approved)
+            result = await self._mutate(args.get("path"), "write", data, approved=approved, replaces=replaces)
         else:
             # H564/H597: baseline the running language server, write, re-query, and hand
             # the model only the diagnostics its own edit introduced. The baseline (and
@@ -1743,7 +2030,7 @@ class FileTools:
                     logger.warning("language-server baseline failed", exc_info=True)
 
             result = await self._mutate(args.get("path"), "write", data, approved=approved,
-                                        before_effect=baseline)
+                                        before_effect=baseline, replaces=replaces)
             ticket = tickets[0] if tickets else None
             if ticket is not None and result.get("ok") is True:
                 try:
@@ -1753,7 +2040,7 @@ class FileTools:
                     report = {"server": ticket.server, "status": "unavailable", "reason": "internal_error",
                               "notice": lsp_manager.NOTICE}
                 result["lsp_diagnostics"] = report
-                if report.get("new"):
+                if report.get("new") or report.get("other_files"):
                     # Third-party text: the loop fences a declared-tainted result as data.
                     result["tainted"] = True
         if result.get("ok") is True:
@@ -1772,12 +2059,35 @@ class FileTools:
             target = self.scope.resolve(args.get("path"))
         except FileScopeError as exc:
             return {"ok": False, "reason": exc.reason}
+        planned = await asyncio.to_thread(self._plan_patch, target, args)
+        if isinstance(planned, dict):
+            return planned
+        raw_bytes, original, applied = planned
+        result = await self.write_file({"path": str(target), "content": applied.text}, approved=approved,
+                                       replaces=raw_bytes)
+        if result.get("ok") is True:
+            loose = [name for name in dict.fromkeys(applied.strategies) if name != "exact"]
+            result["op"] = "patch"
+            result["replacements"] = applied.replacements
+            result["fuzzy_matched"] = bool(loose)
+            result["matched_lines"] = [list(span) for span in applied.lines[:20]]
+            if loose:
+                result["matched_by"] = loose
+                result["match_note"] = "The text was found " + "; ".join(STRATEGIES[name] for name in loose) + "."
+            elif note := depth_note(applied):
+                result["match_note"] = note
+            result["diff"] = await asyncio.to_thread(_unified_diff_preview, target.name, original, applied.text)
+            result.update(await asyncio.to_thread(_post_edit_syntax_check, target, applied.text))
+        return result
+
+    def _plan_patch(self, target: Path, args: Mapping[str, Any]) -> tuple[bytes, str, Applied] | dict:
+        """The file as it is and as the edit would leave it, or the refusal. Writes nothing."""
         if not target.exists():
             return {"ok": False, "reason": "not_found"}
         if not target.is_file():
             return {"ok": False, "reason": "not_a_file"}
         try:
-            raw_bytes = await asyncio.to_thread(target.read_bytes)
+            raw_bytes = target.read_bytes()
         except OSError as exc:
             return {"ok": False, "reason": "io_error", "detail": exc.__class__.__name__}
         if len(raw_bytes) > self.max_bytes:
@@ -1787,17 +2097,25 @@ class FileTools:
         except UnicodeDecodeError:
             return {"ok": False, "reason": "not_utf8"}
         try:
-            updated, replacements, used_fuzzy = _apply_patch_args(original, args)
+            if isinstance(args.get("patch"), str):
+                _check_patch_files(args["patch"], str(target), resolved=True)
+            return raw_bytes, original, apply_edits(original, _patch_edits(args))
         except ValueError as exc:
-            return {"ok": False, "reason": str(exc) or "bad_patch"}
-        result = await self.write_file({"path": str(target), "content": updated}, approved=approved)
-        if result.get("ok") is True:
-            result["op"] = "patch"
-            result["replacements"] = replacements
-            result["fuzzy_matched"] = used_fuzzy
-            result["diff"] = _unified_diff_preview(target.name, original, updated)
-            result.update(_post_edit_syntax_check(target, updated))
-        return result
+            detail = getattr(exc, "detail", "")
+            return {"ok": False, "reason": str(exc) or "bad_patch", **({"detail": detail} if detail else {})}
+
+    def patch_outlook(self, args: Mapping[str, Any]) -> str | None:
+        """What the owner cannot see in a waiting ``file_patch`` request: that its text is not
+        exactly the file's, that new lines are moved to its depth, or that the edit would be
+        refused as the file is now. No text of the file is in it."""
+        try:
+            target = self.scope.resolve(args.get("path"))
+        except FileScopeError:
+            return None                 # another worker's folder: not this hub's to say
+        planned = self._plan_patch(target, args)
+        if isinstance(planned, dict):
+            return f"As the file is now, this edit would be refused ({planned['reason']}). {planned.get('detail', '')}".strip()
+        return _applied_note(planned[2])
 
     def _lsp_target(self, raw_path: object) -> tuple[Path, Path] | None:
         """``(target, scope root)`` when a language server could check this write; None (no
@@ -1823,7 +2141,8 @@ class FileTools:
         return await self._mutate(args.get("path"), "delete", b"", approved=approved)
 
     async def _mutate(self, raw_path: object, op: str, data: bytes, *, approved: bool,
-                      before_effect: Callable[[], Awaitable[None]] | None = None) -> dict:
+                      before_effect: Callable[[], Awaitable[None]] | None = None,
+                      replaces: bytes | None = None) -> dict:
         try:
             target = self.scope.resolve(raw_path)
         except FileScopeError as exc:
@@ -1888,6 +2207,14 @@ class FileTools:
             captured, CapturedPreimage
         ) else None
         snap = captured.snapshot if isinstance(captured, CapturedPreimage) else captured
+        if replaces is not None and (not snap.existed or snap.blob_sha != hashlib.sha256(replaces).hexdigest()):
+            # A patch keeps the rest of the file as it was read; written over a newer text it
+            # would take that text back without a word.
+            return _result({
+                "ok": False, "reason": "changed_since_read", "snapshot_ref": snap.ref,
+                "detail": "The file changed while the patch was applied, so nothing was written. "
+                          "Read it again and send the patch once more.",
+            }, target, op, "refused")
 
         payload = {
             "kind": KIND,
@@ -1952,18 +2279,26 @@ class FileTools:
         # Kernel and approval fences passed; the history worker rechecks scope
         # again at its no-follow effect boundary.
         attempt_id = uuid.uuid4().hex
+        from .skills.mutation_ledger import SkillLedgerError, file_changes
+
+        def recorded(effect: Callable[..., Any], *effect_args: Any, **effect_kwargs: Any) -> None:
+            # H346: a file of an installed skill changes inside an entry of the skill ledger,
+            # whose undo returns it. Any other path is not its business.
+            with file_changes([target], f"file_{op}", actor=current_tool_actor() or self.agent):
+                effect(*effect_args, **effect_kwargs)
+
         try:
             if HISTORY_SUPPORTED:
-                from .turn_outcome import record_file_mutation_result
+                from .turn_outcome import file_execution_turn, record_file_mutation_result
 
                 verification: list[bool] = []
                 def observed(outcome):
                     reported.append(True)
                     record_file_mutation_result(target_key, op, outcome, attempt_id)
 
-                await asyncio.to_thread(self.history.apply_mutation, target, root, snap, op, data,
+                await asyncio.to_thread(recorded, self.history.apply_mutation, target, root, snap, op, data,
                                         expected_root=identity,
-                                        tool_turn=current_tool_turn(),
+                                        tool_turn=file_execution_turn() or current_tool_turn(),
                                         verification=verification,
                                         observed=observed)
             else:
@@ -1973,7 +2308,14 @@ class FileTools:
                     else:
                         _atomic_write(target, data, mode=snap.mode if snap.existed else 0o644)
 
-                await asyncio.to_thread(_legacy_apply)
+                await asyncio.to_thread(recorded, _legacy_apply)
+        except SkillLedgerError as exc:
+            # Raised before the effect only: what the ledger cannot keep is not changed.
+            self._record(f"file.{op}", f"{target}: ledger_unavailable", ok=False)
+            return _result(
+                {"ok": False, "reason": "ledger_unavailable", "detail": exc.reason, "snapshot_ref": snap.ref},
+                target, op, "refused",
+            )
         except FileScopeError as exc:
             # Scope resolution in apply_mutation precedes its byte effect.
             return _result(
@@ -1986,10 +2328,16 @@ class FileTools:
                 # refusals include effect_state_incomplete after possible I/O.
                 pre_effect = {"root_changed", "path_changed", "snapshot_changed",
                               "changed_since_snapshot"}
-                return _result(
-                    {"ok": False, "reason": exc.reason, "snapshot_ref": snap.ref},
-                    target, op, "refused" if exc.reason in pre_effect else "unknown",
-                )
+                failed = {"ok": False, "reason": exc.reason, "snapshot_ref": snap.ref}
+                cause = exc.__cause__
+                if exc.reason not in pre_effect and cause is not None:
+                    while cause.__cause__ is not None:      # the parent folder's guard wraps what failed once more
+                        cause = cause.__cause__
+                    # "Unknown" alone cannot be acted on: keep which step failed and how.
+                    logger.warning("a file change has an unknown outcome: %s", target, exc_info=cause)
+                    code = errno.errorcode.get(getattr(cause, "errno", None))
+                    failed["detail"] = " ".join(filter(None, (cause.__class__.__name__, code)))
+                return _result(failed, target, op, "refused" if exc.reason in pre_effect else "unknown")
             if not isinstance(exc, OSError):
                 logger.warning("file checkpoint capture failed closed: %s", target,
                                exc_info=True)
@@ -2003,6 +2351,10 @@ class FileTools:
                 "snapshot_ref": snap.ref,
             }, target, op, "unknown")
         self._record(f"file.{op}", str(target), ok=True, snapshot_ref=snap.ref)
+        if op == "delete":
+            from .codeintel.lsp.manager import disk_changed
+
+            disk_changed([target])
         return _result({
             "ok": True,
             "op": op,
@@ -2065,6 +2417,24 @@ class FileTools:
             return False
         if str(target) != snap.path:
             return False
+        from .skills.mutation_ledger import SkillLedgerError, file_changes
+
+        try:
+            with file_changes([target], "rollback", actor="owner"):
+                restored = self._put_back(snap, target)
+            if restored:
+                from .codeintel.lsp.manager import disk_changed
+
+                disk_changed([target])                  # H597: it still holds the rolled-back text
+            return restored
+        except SkillLedgerError as exc:
+            logger.warning("file snapshot restore refused: the skill it belongs to could not be recorded (%s)",
+                           exc.reason)
+            self._record("file.restore", f"{target}: ledger_unavailable", ok=False)
+            return False
+
+    def _put_back(self, snap: Snapshot, target: Path) -> bool:
+        ref = snap.ref
         try:
             if not snap.existed:
                 if target.exists():
@@ -2196,7 +2566,7 @@ class FileTools:
         # Stored as the absolute *spelling* (lexical, not symlink-followed): the name the
         # caller wrote still classes the card (H506), and the scope re-resolves it at
         # execution exactly as here.
-        spelled = Path(clean["path"]).expanduser()
+        spelled = Path(_here(clean["path"])).expanduser()
         if not spelled.is_absolute():
             spelled = scope.roots[0] / spelled
         clean["path"] = os.path.normpath(str(spelled))
@@ -2204,7 +2574,23 @@ class FileTools:
             clean["tree"] = str(tree)
         if name == "file_write" and len(clean["content"].encode("utf-8")) > self.max_bytes:
             raise ToolRPCValidationError("too_large")
+        if name == "file_patch" and not checking_a_card():
+            self._refuse_repeated_text(target, clean)
         return clean
+
+    def _refuse_repeated_text(self, target: Path, args: Mapping[str, Any]) -> None:
+        """H304: an edit whose text stands in several places is sent back in the turn that asks for
+        it, not put before the owner first. A card runs later, so it is checked again then."""
+        try:
+            if not target.is_file() or target.stat().st_size > min(self.max_bytes, _MAX_INTAKE_LOOK):
+                return
+            text = target.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return
+        try:
+            refuse_repeated(text, _patch_edits(args))
+        except PatchRefused as exc:
+            raise ToolRPCValidationError(str(exc), detail=exc.detail) from None
 
     def _record(self, action: str, why: str, **meta) -> None:
         if self._audit is None:
@@ -2216,6 +2602,29 @@ class FileTools:
                 self._audit.log({"event": action, "why": why, **meta})
         except Exception:
             logger.debug("file tools audit sink failed", exc_info=True)
+
+
+#: Said beside a page of a file that is no text and no document Nerva knows.
+_NOT_TEXT = ("this file is not UTF-8 text: the content is its bytes read as letters, so letters in it are wrong or "
+             "missing. A text file in another encoding has to be saved as UTF-8 first")
+
+
+def _no_text(target: Path, content: str) -> bool:
+    return "\x00" in content or "\ufffd" in content and document_reading.not_utf8(target)
+
+
+def _unsupported(why: document_reading.Unsupported) -> dict:
+    """A document that no reader here takes, named instead of handed over as letters (H444, H576)."""
+    return {"ok": False, "reason": "unsupported_document", "format": why.format,
+            "detail": f"{why}. raw=true returns its bytes"}
+
+
+_BAD_PAGES = "pages is one number or a range, such as 3, 3-7 or 3- (to the end), and not for raw=true"
+
+
+def _no_pages(what: str) -> dict:
+    return {"ok": False, "reason": "no_pages",
+            "detail": f"{what} has no numbered pages, slides, sheets, cells or chapters: read it by lines with line_offset"}
 
 
 def _parser_available(suffix: str) -> bool:
@@ -2285,6 +2694,28 @@ def _line_window_args(args: Mapping[str, Any]) -> tuple[int, int] | str | None:
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_LINE_LIMIT:
         return "bad_line_limit"
     return start, count
+
+
+def _lines_read(target: Path, args: Mapping[str, Any], answer: Any) -> tuple[int, int] | None:
+    """The lines of the file a read is about. The text taken out of a document has lines of its own."""
+    if answer is None:
+        window = _line_window_args(args)
+        if not isinstance(window, tuple) or args.get("pages") is not None or target.suffix.lower() in DOCUMENT_SUFFIXES:
+            return None
+        return window[0], window[0] + window[1] - 1
+    if not isinstance(answer, Mapping) or answer.get("extracted") is True:
+        return None
+    first, count = answer.get("line_offset"), answer.get("lines")
+    return (first, first + count - 1) if type(first) is int and type(count) is int and count > 0 else None
+
+
+def _changed_lines(before: str, after: str) -> tuple[int, int]:
+    """The first and the last line of *before* that *after* does not have in that place."""
+    old, new = before.split("\n"), after.split("\n")
+    room = min(len(old), len(new))
+    top = next((i for i in range(room) if old[i] != new[i]), room)
+    tail = next((i for i in range(room - top) if old[-1 - i] != new[-1 - i]), room - top)
+    return min(top + 1, len(old)), max(min(top + 1, len(old)), len(old) - tail)
 
 
 def _line_format_args(args: Mapping[str, Any]) -> dict[str, Any] | str:
@@ -2478,7 +2909,9 @@ MAX_IMAGE_SIDE = 8000
 #: The most pixels file_read decodes to check an image (about 160 MB as RGBA). A file
 #: past it is refused by name; ``raw=true`` still pages its bytes.
 MAX_IMAGE_DECODE_PIXELS = 40_000_000
-_PIL_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WEBP"}
+#: What file_read takes and hands on (H520): the shared reader does the rest.
+_READ_IMAGE = image_source.Limits(MAX_IMAGE_BYTES, MAX_IMAGE_DECODE_PIXELS, fit=MAX_IMAGE_SIDE,
+                                  animated=True)
 
 
 def _image_refusal(reason: str, detail: str, **fields: Any) -> dict:
@@ -2486,67 +2919,16 @@ def _image_refusal(reason: str, detail: str, **fields: Any) -> dict:
             "detail": f"{detail}; raw=true returns a bounded byte page"}
 
 
-def _fit_image(data: bytes, media_type: str) -> tuple[bytes, dict] | dict:
-    """Decode *data* and bring it within the provider's pixel limit (H297).
-
-    A provider rejects the whole request, not just the image, for an image it
-    cannot decode or one over :data:`MAX_IMAGE_SIDE` on a side, so a signature
-    check is not enough: the image is decoded here, off the event loop. Returns the
-    bytes to send (re-encoded only when scaled down) with their dimensions, or a
-    named refusal.
-    """
-    try:
-        from PIL import Image
-    except ImportError:  # pragma: no cover - pillow is a hard requirement
-        return _image_refusal("image_unreadable", "the image decoder is not installed")
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            width, height = image.size
-            if image.format != _PIL_FORMATS.get(media_type):
-                return _image_refusal("image_unreadable", "the bytes do not decode as " + media_type)
-            if width < 1 or height < 1 or width * height > MAX_IMAGE_DECODE_PIXELS:
-                return _image_refusal(
-                    "image_dimensions_too_large", "the image has too many pixels to send",
-                    width=width, height=height, max_pixels=MAX_IMAGE_DECODE_PIXELS)
-            image.load()
-            if max(width, height) <= MAX_IMAGE_SIDE:
-                return data, {"width": width, "height": height}
-            if media_type == "image/gif":
-                return _image_refusal(
-                    "image_dimensions_too_large", "a GIF over the side limit is not rescaled",
-                    width=width, height=height, max_side=MAX_IMAGE_SIDE)
-            scaled = image.copy()
-    except Image.DecompressionBombError:
-        return _image_refusal("image_dimensions_too_large", "the image has too many pixels to send",
-                              max_pixels=MAX_IMAGE_DECODE_PIXELS)
-    except Exception:  # noqa: BLE001 - any decoder failure means the provider would refuse it too
-        return _image_refusal("image_unreadable", "the image is corrupt or truncated")
-    scaled.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
-    if media_type == "image/jpeg" and scaled.mode not in ("RGB", "L", "CMYK"):
-        scaled = scaled.convert("RGB")
-    out = io.BytesIO()
-    try:
-        scaled.save(out, format=_PIL_FORMATS[media_type])
-    except Exception:  # noqa: BLE001 - an encoder failure is a refusal, not a crash
-        return _image_refusal("image_unreadable", "the scaled image could not be encoded")
-    encoded = out.getvalue()
-    if len(encoded) > MAX_IMAGE_BYTES:
-        return _image_refusal("image_too_large", "the scaled image is over max_image_bytes",
-                              max_image_bytes=MAX_IMAGE_BYTES)
-    return encoded, {"width": scaled.width, "height": scaled.height,
-                     "original_width": width, "original_height": height}
-
-
 def _read_image(target: Path, size: int) -> ToolContent | dict | None:
     """An image file as a multimodal result (H297), a bounded refusal, or ``None``.
 
-    ``None`` means the bytes are not the image the suffix names, so the caller pages
-    them as an ordinary file. Over :data:`~agents.core.tool_rpc.MAX_IMAGE_BYTES` the
+    ``None`` means the bytes are no image, so the caller pages them as an ordinary
+    file. Over :data:`~agents.core.tool_rpc.MAX_IMAGE_BYTES` the
     read is refused by name rather than cut: half an image is a corrupt image. An
     image that does not decode is refused as ``image_unreadable``; one over
-    :data:`MAX_IMAGE_SIDE` on a side is scaled down to fit (see :func:`_fit_image`).
+    :data:`MAX_IMAGE_SIDE` on a side is scaled down to fit. A provider rejects the whole
+    request for an image it cannot take, so each one is decoded here, off the event loop.
     """
-    media_type = IMAGE_SUFFIXES[target.suffix.lower()]
     too_large = {
         "ok": False, "reason": "image_too_large", "size": size,
         "max_image_bytes": MAX_IMAGE_BYTES,
@@ -2558,16 +2940,22 @@ def _read_image(target: Path, size: int) -> ToolContent | dict | None:
         data = handle.read(MAX_IMAGE_BYTES + 1)
     if len(data) > MAX_IMAGE_BYTES:
         return too_large
-    if not data or not image_signature_ok(data, media_type):
+    if image_source.sniff(data) in ("", "SVG"):         # an SVG reads better as the text it is
         return None
-    fitted = _fit_image(data, media_type)
-    if isinstance(fitted, dict):
-        return {**fitted, "path": str(target), "size": size}
-    sent, dims = fitted
+    try:
+        image = image_source.admit_now(data, _READ_IMAGE)
+    except image_source.ImageRefused as refused:
+        return {**_image_refusal(refused.code, str(refused), **refused.facts), "path": str(target), "size": size}
+    sent, media_type = image.data, image.media_type
+    dims = {"width": image.width, "height": image.height}
+    if (image.width, image.height) != (image.original_width, image.original_height):
+        dims |= {"original_width": image.original_width, "original_height": image.original_height}
     digest = hashlib.sha256(data).hexdigest()
-    summary = f"{target.name}: {media_type} image, {dims['width']}x{dims['height']} px, {len(sent)} bytes."
-    if "original_width" in dims:
-        summary += (f" Scaled down from {dims['original_width']}x{dims['original_height']} px"
+    summary = f"{target.name}: {media_type} image, {image.width}x{image.height} px, {len(sent)} bytes."
+    if image.original_type != media_type:
+        summary += f" The file itself is {image.original_type}."
+    if max(image.original_width, image.original_height) > MAX_IMAGE_SIDE:
+        summary += (f" Scaled down from {image.original_width}x{image.original_height} px"
                     f" to fit the {MAX_IMAGE_SIDE} px provider limit.")
     return ToolContent(
         [ToolContent.text(summary), ToolContent.image(sent, media_type)],
@@ -2583,6 +2971,7 @@ class _ParsedDocument:
     text: bytes
     total_lines: int
     annotations: dict[str, Any]
+    units: document_reading.Units | None = None     # its pages, slides, sheets, cells or chapters
 
 
 class DocumentCache:
@@ -2613,6 +3002,10 @@ class DocumentCache:
             if value is not None:
                 self._entries.move_to_end(key)
             return value
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
 
     def put(self, key: tuple[str, str], value: _ParsedDocument) -> None:
         if len(value.text) > self.max_text_bytes:
@@ -2686,17 +3079,56 @@ def _docx_annotations(counts: Mapping[str, int]) -> dict[str, Any]:
     return annotations
 
 
-def _parse_document(suffix: str, data: bytes, target: Path) -> _ParsedDocument | None:
+def _visual_ranges(result: DocumentExtraction, unit: str) -> dict[str, Any]:
+    """The numbered parts that hold pictures, and those that are little else (H536)."""
+    fields: dict[str, Any] = {}
+    if result.image_pages:
+        ranges = page_ranges(result.image_pages, unit=unit)
+        fields = {f"{unit}s_with_images": len(result.image_pages), "ranges": ranges["ranges"],
+                  "omitted_range_count": ranges["omitted_range_count"]}
+    if result.mostly_image_pages:
+        ranges = page_ranges(result.mostly_image_pages, unit=unit)
+        fields |= {f"{unit}s_mostly_image": len(result.mostly_image_pages), "mostly_image_ranges": ranges["ranges"],
+                   "omitted_mostly_image_range_count": ranges["omitted_range_count"]}
+    return fields
+
+
+def _structured_annotations(suffix: str, result: DocumentExtraction) -> dict[str, Any]:
+    """The same for a spreadsheet, a deck, a notebook, a book or a rich text."""
+    annotations: dict[str, Any] = {}
+    counts, kind = result.content_counts, suffix.lstrip(".")
+    if parts := {k: int(v) for k, v in counts.items() if k not in DOCX_VISUAL_KINDS and v}:
+        annotations["document_parts"] = parts
+    visual = {k: int(counts[k]) for k in DOCX_VISUAL_KINDS if counts.get(k)}
+    ranges = _visual_ranges(result, result.unit)
+    if visual or ranges:
+        annotations["visual_content"] = {
+            "reason": f"{kind}_images",
+            "detail": ("This document holds pictures, charts or objects. file_read returns only its text and "
+                       "performs no OCR: what they show is not in the content."),
+            "unit": result.unit, **visual, **ranges,
+        }
+    if left := {k: int(v) for k, v in result.left_out.items() if v}:
+        annotations["coverage_warning"] = {
+            "reason": f"{kind}_content_not_extracted",
+            "detail": f"Not in the content: {document_reading.left_out_words(left)}.", **left,
+        }
+    return annotations
+
+
+def _parse_document(suffix: str, data: bytes, target: Path, *,
+                    seconds: float | None = None) -> _ParsedDocument | None:
+    limits = {} if seconds is None else {"max_seconds": seconds}
     stream = io.BytesIO(data)
     stream.name = str(target)  # type: ignore[attr-defined]  # what a parser error names
     if suffix == ".pdf":
-        result = extract_pdf_document(stream)
+        result = extract_pdf_document(stream, **limits)
     elif suffix == ".docx":
-        result = extract_docx_document(stream)
+        result = extract_docx_document(stream, **limits)
     else:
         from .document_formats import extract_structured_document
 
-        result = extract_structured_document(suffix, stream)
+        result = extract_structured_document(suffix, stream, **limits)
     if not isinstance(result, DocumentExtraction):
         return None
     annotations: dict[str, Any] = {}
@@ -2704,34 +3136,23 @@ def _parse_document(suffix: str, data: bytes, target: Path) -> _ParsedDocument |
         coverage = pdf_coverage_warning(result.pages)
         if coverage is not None:
             annotations["coverage_warning"] = coverage
-        if result.image_pages:
-            ranges = page_ranges(result.image_pages)
+        if ranges := _visual_ranges(result, "page"):
             annotations["visual_content"] = {
                 "reason": "pdf_pages_with_images",
                 "detail": (
                     "These pages hold embedded images. file_read returns only the text "
                     "layer and performs no OCR: charts, scans and pictures on them are "
                     "not in the content."
+                    + (" The pages in mostly_image_ranges are a picture or a drawing with little or no text: "
+                       "do not say what the document does not mention before someone looked at them."
+                       if result.mostly_image_pages else "")
                 ),
-                "pages_with_images": len(result.image_pages),
-                "ranges": ranges["ranges"],
-                "omitted_range_count": ranges["omitted_range_count"],
+                **ranges,
             }
     elif suffix == ".docx":
         annotations.update(_docx_annotations(result.content_counts))
-    elif result.content_counts:
-        parts = {k: int(v) for k, v in result.content_counts.items() if k != "images" and v}
-        if parts:
-            annotations["document_parts"] = parts
-        if result.content_counts.get("images"):
-            annotations["visual_content"] = {
-                "reason": f"{suffix.lstrip('.')}_images",
-                "detail": (
-                    "This document contains embedded image outputs. file_read returns "
-                    "only the text and code cells without binary image payloads."
-                ),
-                "images": int(result.content_counts["images"]),
-            }
+    else:
+        annotations.update(_structured_annotations(suffix, result))
     if result.stopped is not None:
         limit = ("the extracted-text ceiling" if result.stopped == "text_limit"
                  else "the extraction time budget")
@@ -2750,19 +3171,27 @@ def _parse_document(suffix: str, data: bytes, target: Path) -> _ParsedDocument |
             ),
         }
     text = result.text.encode("utf-8")
-    return _ParsedDocument(text=text, total_lines=_count_lines(text), annotations=annotations)
+    units = document_reading.Units.of(
+        result.unit, result.pages, total=result.units_total, read=result.units_read, numbers=result.unit_numbers,
+        separator=result.separator) if suffix in document_reading.UNITS else None
+    return _ParsedDocument(text=text, total_lines=_count_lines(text), annotations=annotations, units=units)
 
 
 def _read_document(target: Path, size: int, limit: int, offset: int = 0, *,
                    cache: DocumentCache | None = None,
                    window: tuple[int, int] | None = None,
-                   line_format: Mapping[str, Any] | None = None) -> dict:
-    """Extract a bounded text page from an admitted .pdf / .docx input.
+                   line_format: Mapping[str, Any] | None = None, kind: str | None = None,
+                   pages: tuple[int, int | None] | None = None) -> dict:
+    """Extract a bounded text page from an admitted document (one of :data:`DOCUMENT_SUFFIXES`;
+    *kind* names the reader when the name of the file does not).
 
     ``offset`` counts bytes of the *extracted text* (UTF-8), not of the file: that is
     the text the reader was shown, so it is the only thing a page number can mean.
     ``window`` (``line_offset``, ``line_limit``) pages the same text by lines instead,
-    rendered as ``line_format`` says (:func:`_line_format_args`, H303).
+    rendered as ``line_format`` says (:func:`_line_format_args`, H303). ``pages`` (H576) first narrows
+    the text to those pages, slides, sheets, cells or chapters; every offset, line and size then counts
+    in that part. The answer's own ``pages`` says which parts its content covers, of how many, and which
+    of them gave no text.
     ``size`` is the observed on-disk input size; refuse above 50,000,000 bytes
     before probing a parser. ``text_size`` names the extracted text's byte size.
 
@@ -2774,7 +3203,7 @@ def _read_document(target: Path, size: int, limit: int, offset: int = 0, *,
     """
     if size > MAX_DOCUMENT_BYTES:
         return _too_large(size)
-    suffix = target.suffix.lower()
+    suffix = kind or target.suffix.lower()
     if not _parser_available(suffix):
         return {
             "ok": False,
@@ -2784,25 +3213,58 @@ def _read_document(target: Path, size: int, limit: int, offset: int = 0, *,
     data = _admitted_bytes(target)
     if isinstance(data, int):
         return _too_large(data)
+    try:
+        # The bytes can say that a .doc was renamed to .docx, that a password locks the file, or that a
+        # .docx is a PDF.
+        found = document_reading.detect(f"document{suffix}", data)
+        suffix = found if found and _parser_available(found) else suffix
+    except document_reading.Unsupported as why:
+        return _unsupported(why)
     key = (suffix, hashlib.sha256(data).hexdigest())
     parsed = cache.get(key) if cache is not None else None
     cached = parsed is not None
     if parsed is None:
         parsed = _parse_document(suffix, data, target)
         if parsed is None:
-            return {"ok": False, "reason": "extraction_failed", "detail": "the file could not be parsed"}
+            return {"ok": False, "reason": "extraction_failed", "detail": document_reading.why_unreadable(suffix, data) or "the file could not be parsed"}
         stop = parsed.annotations.get("extraction_incomplete", {}).get("reason")
         if cache is not None and stop != "time_limit":
             # A time-budget stop depends on machine load: caching it would serve the
             # truncated prefix to every later read. A text-budget stop is
             # deterministic and stays cached.
             cache.put(key, parsed)
-    text = parsed.text
+    text, total_lines, units, base, covered = parsed.text, parsed.total_lines, parsed.units, 0, None
+    if pages is not None:
+        if units is None:
+            return _no_pages(f"a {suffix} file")
+        try:
+            covered = units.clip(*pages)
+        except ValueError as why:
+            return {"ok": False, "reason": "pages_out_of_range", "detail": str(why),
+                    "pages": {"unit": units.unit, "total": units.total}}
+        base, end = units.bytes_of(*covered)
+        text = text[base:end]
+        total_lines = _count_lines(text)
     if window is not None:
-        page = _line_page(io.BytesIO(text), *window, budget=limit, total_lines=parsed.total_lines,
+        page = _line_page(io.BytesIO(text), *window, budget=limit, total_lines=total_lines,
                           **(line_format or {}))
     else:
         page = _page(text[offset:offset + limit], offset=offset, total=len(text))
+        if units is not None and units.read:
+            # What this page of the text covers: parts without text belong to it when they stand before
+            # its start or after its end and nothing else does.
+            first, last = covered or (1, units.read)
+            touched = units.at(base + offset, base + offset + page["bytes"])
+            if touched:
+                covered = first if not offset else touched[0], last if not page["truncated"] else touched[1]
+            else:
+                covered = (first, last) if not offset else None
+    if units is not None:
+        page["pages"] = {"unit": units.unit, "total": units.total}
+        if covered is not None:
+            page["pages"] |= {"from": covered[0], "to": covered[1]}
+            if missing := units.without_text(*covered):
+                page["pages"]["without_text"] = missing
     return {
         "ok": True,
         "path": str(target),
@@ -3337,6 +3799,10 @@ def _preflight_read(args: dict) -> Mapping:
         if not _valid_offset(value):
             raise ToolRPCValidationError("bad_offset")
         clean["offset"] = value
+    if "pages" in args:
+        if document_reading.page_range(args["pages"]) is None or clean.get("raw"):
+            raise ToolRPCValidationError("bad_pages", detail=_BAD_PAGES)
+        clean["pages"] = args["pages"]
     for name in ("line_offset", "line_limit", "line_numbers", "max_line_chars"):
         if name in args:
             clean[name] = args[name]
@@ -3430,8 +3896,9 @@ def _preflight_patch(args: dict) -> Mapping:
     if isinstance(v4a, str) and v4a.strip():
         try:
             _parse_v4a_hunks(v4a)
+            _check_patch_files(v4a, path, resolved=False)
         except ValueError as exc:
-            raise ToolRPCValidationError(str(exc) or "bad_patch") from None
+            raise ToolRPCValidationError(str(exc) or "bad_patch", detail=getattr(exc, "detail", "")) from None
         clean["patch"] = v4a
         return clean
     if isinstance(patches, list) and patches:
@@ -3472,8 +3939,9 @@ _PATH_SCHEMA = {"type": "string", "maxLength": MAX_PATH_CHARS}
 FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
     "file_read": {
         "description": (
-            "Read one UTF-8 file inside the owner's file roots (bounded bytes); a .pdf or "
-            ".docx is returned as its extracted text (raw=true for the bytes). offset "
+            "Read one UTF-8 file inside the owner's file roots (bounded bytes), or the extracted text of "
+            f"a document: {document_reading.READS}. Other document types (.doc, .xls, .ppt, Apple, macros) "
+            "and archives are refused by name; raw=true returns any file's bytes. offset "
             "starts the read at that byte; a read that stops early returns next_offset — "
             "pass it back as offset to page through a large file or a spilled tool result. "
             "Or read by lines: line_offset (1-based first line) and line_limit (default "
@@ -3483,13 +3951,13 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "for reading code — and max_line_chars (8..100000; default 2000 when numbered, "
             "no cap otherwise) cuts a longer line with a ' …[+N chars]' marker while it "
             "still counts as one line, so a minified line cannot fill a page by itself. "
-            "PDF/DOCX extraction accepts at most 50 MB (50,000,000 bytes); raw=true pages bytes. "
-            "A .docx is read in document order: tables as | rows, text boxes, "
-            "headers/footers and notes included; its images, charts and objects (no OCR) "
-            "and equations are reported beside the content. "
-            "PDF page gaps without extracted text, pages of garbled text and pages "
-            "holding images (no OCR is done) are reported separately from content; an "
-            "unchanged document is parsed once and later pages come from cache. "
+            "pages='3-7' (or '3', '3-') reads only those pages of a PDF, slides, sheets, notebook cells or "
+            "EPUB chapters; the result's pages says what its content covers. "
+            "Documents may have at most 50 MB (50,000,000 bytes). Tables come as | rows; text boxes, "
+            "headers, notes and comments of a .docx are included. What the text does not hold is reported "
+            "beside it, and no OCR is done: coverage_warning (PDF pages without text or with garbled text, "
+            "parts left out) and visual_content (pictures and charts; mostly_image_ranges are pages that "
+            "are a picture with little text). Say so instead of concluding that a document is silent. "
             "A .png/.jpg/.gif/.webp image (up to 3,750,000 bytes) is returned as the image "
             "itself; raw=true returns its bytes."
         ),
@@ -3507,6 +3975,7 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "line_numbers": {"type": "boolean"},
                 "max_line_chars": {"type": "integer", "minimum": MIN_LINE_CHARS,
                                    "maximum": MAX_LINE_CHARS},
+                "pages": {"type": "string", "maxLength": 17},
                 "raw": {"type": "boolean"},
             },
             "required": ["path"],
@@ -3601,9 +4070,10 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
         "description": (
             "Propose a targeted edit to one UTF-8 file inside the owner's file roots "
             "(old_text/new_text, a patches list of hunks, or V4A '*** Begin Patch' text); "
-            "runs only after approval with preimage snapshot restore, fuzzy line-trimmed "
-            "matching when exact whitespace drifted, unified diff output, and post-edit "
-            "Python/JSON syntax checks. Instruction files (SOUL.md, AGENTS.md, ...) are "
+            "runs only after approval with preimage snapshot restore, unified diff output, and "
+            "post-edit Python/JSON syntax checks. The old text is found when only its spaces, "
+            "indentation or typographic characters differ from the file; text that stands in "
+            "more than one place, or is only similar, is refused. Instruction files (SOUL.md, AGENTS.md, ...) are "
             "classed like file_write."
         ),
         "gated": True,
@@ -3616,7 +4086,10 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "old_text": {"type": "string", "minLength": 1},
                 "new_text": {"type": "string"},
                 "replace_all": {"type": "boolean"},
-                "patch": {"type": "string", "minLength": 1},
+                "patch": {"type": "string", "minLength": 1,
+                          "description": "V4A text for the file in path alone, from *** Begin Patch to *** End Patch; "
+                                         "another file, an added, deleted or moved one is refused. "
+                                         "'@@ def name' looks below that line."},
                 "patches": {
                     "type": "array",
                     "minItems": 1,
@@ -3666,12 +4139,53 @@ def file_tools_enabled() -> bool:
     return env_flag(FLAG)
 
 
+#: H296 — the models trained on OpenAI's ``apply_patch`` text (V4A) are told of it; to any other
+#: it is one more form to get wrong. Every form is accepted from every model.
+_V4A_MODEL = re.compile(r"(?:^|[/:_-])(?:chatgpt|gpt|codex|o[1-9])(?=[-_.:\d]|$)", re.IGNORECASE)
+
+
+def speaks_v4a(model: str | None) -> bool:
+    return not model or _V4A_MODEL.search(model) is not None
+
+
+def _live_schema(name: str, tools: Callable[[], FileTools]) -> Callable[[], dict | None] | None:
+    """H296 — what *name* takes here now: the size limit the owner set, the documents this
+    hub has a parser for, and the patch form the model asking was trained on."""
+    declared = FILE_TOOL_SPECS[name]["description"]
+
+    def read() -> dict:
+        cap = tools().max_bytes
+        out: dict[str, Any] = {"properties": {"max_bytes": {
+            "maximum": cap, "description": f"The most bytes one read returns; at most {cap:,} here, also the default."}}}
+        missing = [suffix for suffix in (".pdf", ".docx") if not _parser_available(suffix)]
+        if missing:
+            out["description"] = (f"This hub has no parser for {' or '.join(missing)}: read such a file with raw=true "
+                                  f"for its bytes, or tell the owner. {declared}")
+        return out
+
+    def write() -> dict:
+        cap = tools().max_bytes
+        return {"properties": {"content": {"maxLength": cap, "description": f"At most {cap:,} bytes here."}}}
+
+    def patch() -> dict | None:
+        from .tool_rpc import offered_model
+
+        if speaks_v4a(offered_model()):
+            return None
+        told = declared.replace("(old_text/new_text, a patches list of hunks, or V4A '*** Begin Patch' text)",
+                                "(old_text/new_text, or a patches list of hunks)")
+        return {"description": told, "omit": ["patch"]}
+
+    return {"file_read": read, "file_write": write, "file_patch": patch}.get(name)
+
+
 def register_file_tools(
     server: Any,
     tools: FileTools | None = None,
     *,
     enabled: bool | None = None,
     mutation_intake: Callable[[str, str, dict, Mapping[str, Any] | None], int] | None = None,
+    mutation_review: Callable[[str, int], Awaitable[dict | None]] | None = None,
 ) -> list[str]:
     """Register the five file tools on a ToolRPC server. Default-off: returns
     ``[]`` without touching the server unless ``JARVIS_FILE_TOOLS`` is on (or
@@ -3699,16 +4213,30 @@ def register_file_tools(
 
     from .tool_recovery import reviewed_read
 
+    def _noted(tools, args: Mapping[str, Any]) -> None:
+        """H066 — say which file this turn reads, links followed now, before it is read. One
+        that does not resolve in the scope (a spilled result, no root) is one nobody knows."""
+        from .llm.auxiliary_routes import note_file
+
+        try:
+            path = args.get("path")
+            note_file(str(tools.scope.resolve(path) if path is not None else tools.scope.roots[0]))
+        except (FileScopeError, IndexError, TypeError):
+            note_file("")
+
     @reviewed_read
     async def _read(args: dict) -> dict:
+        _noted(_current_instance(), args)
         return await _current_instance().read_file(args)
 
     @reviewed_read
     async def _list(args: dict) -> dict:
+        _noted(_current_instance(), args)
         return await _current_instance().list_dir(args)
 
     @reviewed_read
     async def _search(args: dict) -> dict:
+        _noted(_current_instance(), args)
         return await _current_instance().search_files(args)
 
     async def _in_recorded_tree(args: dict, run):
@@ -3729,10 +4257,18 @@ def register_file_tools(
         # Reached only through ToolRPCServer.execute after durable approval
         # (gated tools never run inline from handle()), and only after that
         # execute matched the call's H506 class against the approved card.
-        return await _in_recorded_tree(args, lambda tools, call: tools.write_file(call, approved=True))
+        async def run(tools, call):
+            _noted(tools, call)
+            return await tools.write_file(call, approved=True)
+
+        return await _in_recorded_tree(args, run)
 
     async def _patch(args: dict) -> dict:
-        return await _in_recorded_tree(args, lambda tools, call: tools.patch_file(call, approved=True))
+        async def run(tools, call):
+            _noted(tools, call)
+            return await tools.patch_file(call, approved=True)
+
+        return await _in_recorded_tree(args, run)
 
     async def _delete(args: dict) -> dict:
         return await _in_recorded_tree(args, lambda tools, call: tools.delete_file(call, approved=True))
@@ -3758,6 +4294,18 @@ def register_file_tools(
 
         return intake
 
+    def _gated_review(name: str):
+        async def review(actor: str, args: dict, task_id: int) -> dict | None:
+            # H066: an edit the owner's timed permission covers has its result in this turn.
+            return await mutation_review(name, task_id)
+
+        return review
+
+    reviewed = ("file_write", "file_patch") if mutation_intake and mutation_review else ()
+
+    def _place(name):
+        return lambda args, answer: _current_instance().place(name, args, answer)
+
     handlers = {
         "file_read": _read, "file_list": _list, "file_search": _search,
         "file_write": _write, "file_patch": _patch, "file_delete": _delete,
@@ -3778,12 +4326,15 @@ def register_file_tools(
             trusted_execution=spec["trusted_execution"],
             classifier=classifiers.get(name),
             gated_intake=_gated_intake(name) if mutation_intake is not None and spec["gated"] else None,
+            gated_review=_gated_review(name) if name in reviewed else None,
+            schema_overrides=_live_schema(name, _current_instance),
             # H399 — a mutation runs alone: a read of the same path in the same step
             # must see it either wholly before or wholly after, never mid-write.
             parallel_safe=False if spec["gated"] else None,
             # H325 — the ungated three only read; the gated two keep the gated contract
             # (they snapshot first, and the kernel's `file.write` rollback is `restore`).
             risk=None if spec["gated"] else "read_only",
+            place=_place(name),
         )
         registered.append(name)
     return registered

@@ -36,11 +36,14 @@ def group_key(queue, task, source):
             'namespace': queue._group_namespace,
             'producer': source['producer'], 'policy': source['policy'],
             'descriptor': source['descriptor'],
-            'task': {name: getattr(task, name) for name in (
+            'task': {**{name: getattr(task, name) for name in (
                 'agent', 'kind', 'title', 'payload', 'risk_tier',
                 'autonomy_level', 'attention_mode', 'origin',
-                'approval_deadline_at',
             )},
+                # Under enforce each request ends a day after it was made, so no two are equal
+                # in it. Every member is still checked against its own deadline.
+                'approval_deadline_at': (None if queue.mediation_mode == 'enforce'
+                                         else task.approval_deadline_at)},
         })
         return hashlib.sha256(encoded).hexdigest()
     except Exception:

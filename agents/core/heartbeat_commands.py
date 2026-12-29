@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from typing import Any
 
+from agents.core import owner_clock
 from agents.vendor.hermes.hermes_cli.loops import parse_interval_token
 
 _USAGE = "Usage: /heartbeat every <interval> <prompt> [--times N] | status | pause | resume | clear"
@@ -15,7 +15,7 @@ _CONTROL = {"status", "pause", "resume", "clear"}
 def _when(value: Any) -> str:
     if value is None:
         return "none"
-    return datetime.fromtimestamp(float(value)).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+    return owner_clock.shown(value, "%Y-%m-%d %H:%M:%S %Z")
 
 
 def _parse(args: str) -> tuple[str, dict[str, Any]] | None:

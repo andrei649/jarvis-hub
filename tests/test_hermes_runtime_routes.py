@@ -135,7 +135,8 @@ def test_websocket_forwards_events_rpc_and_pending_server_reply(hub):
     service.events_queue.put_nowait({"jsonrpc": "2.0", "id": "upstream-7",
                                      "method": "approval.request", "params": {"tool": "safe"},
                                      "generation": "abc123"})
-    protocols = [routes.PROTOCOL, "nerva-admin.secret"]
+    ticket = client.post("/api/hermes/ws/ticket", headers={"x-admin-token": "secret"}).json()["ticket"]
+    protocols = [routes.PROTOCOL, "nerva-ticket." + ticket]
     with client.websocket_connect("/api/hermes/ws", subprotocols=protocols,
                                   headers={"Host": "127.0.0.1", "Origin": "http://127.0.0.1"}) as ws:
         assert ws.accepted_subprotocol == routes.PROTOCOL

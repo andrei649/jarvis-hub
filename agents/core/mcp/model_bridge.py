@@ -14,7 +14,9 @@ offers from, so every governance seam a built-in tool crosses applies to it unch
   provider serializers (Anthropic, OpenAI Chat, OpenAI Responses, xAI, Gemini) ship the
   same repaired shape;
 * a tool the server did not declare read-only is registered ``gated``: the call becomes
-  an approval card and runs only from :meth:`ToolRPCServer.execute` once approved;
+  an approval card and runs only from :meth:`ToolRPCServer.execute` once approved. It crosses
+  the Action Kernel as ``mcp.mutating``, with the server, its tool and the authority the card is
+  bound to (:meth:`MCPServer.card_class`), when it is asked for and again when it runs (H321);
 * every tool declares ``untrusted_output``: its result is fenced as data and raises the
   turn's taint (Hermes absorption 5a), and it is never parallel-safe (the server's
   concurrency is unknown).
@@ -35,6 +37,7 @@ from contextlib import suppress
 from typing import Any
 
 from agents.core.capability_manifests import RollbackContract
+from agents.core.mcp.host_requests import OWNER_ANSWERS_KEY
 from agents.core.mcp.schema_normalize import PROVIDER_NAME_PREFIX
 
 logger = logging.getLogger("jarvis.mcp.bridge")
@@ -59,7 +62,7 @@ def _fingerprint(row: dict[str, Any]) -> str:
     return json.dumps(
         [bool(row.get("gated")), row.get("description") or "", row.get("input_schema"),
          row.get("qualified_name"), row.get("session_scope"), row.get("parallel_safe") is True,
-         row.get("definition_digest")],
+         row.get("definition_digest"), row.get("grant_id")],
         sort_keys=True, default=str,
     )
 
@@ -117,7 +120,7 @@ class MCPModelBridge:
     def _current_digest(self, server: str, tool: str) -> str | None:
         manager = self._manager()
         srv = getattr(manager, "servers", {}).get(server)
-        if srv is None or (srv.wanted and not srv.is_connected()):
+        if srv is None or not srv.offered():
             return None
         listed = manager.find_tool(tool, server=server)
         if (listed is None or not srv.tool_visible(tool) or srv.quarantined(listed)
@@ -130,16 +133,23 @@ class MCPModelBridge:
             digest = self._current_digest(server, tool)
             if digest != expected_digest:
                 raise ValueError("MCP definition changed or unavailable")
-            return {"class": digest}
+            manager = self._manager()
+            # H150: the card names the definition, the peer and the owner's grant, so one
+            # approved before an edit, a revoke or a re-add cannot run after it.
+            return {"class": manager.servers[server].card_class(manager.find_tool(tool, server=server))}
 
         return classify
 
     def _handler(self, name: str, server: str = "", session_scope: Any = None,
-                 expected_digest: str | None = None):
+                 expected_digest: str | None = None, grant_id: str | None = None):
         async def handler(args: dict) -> Any:
             manager = self._manager()
             if manager is None:
                 raise MCPBridgeError("mcp_unavailable")
+            srv = (getattr(manager, "servers", None) or {}).get(server)
+            if srv is not None and (getattr(srv, "grant_id", "") or None) != grant_id:
+                # Edited, revoked or re-added since this tool was offered.
+                raise MCPBridgeError("mcp_access_changed")
             if not session_scope:
                 # H496: an owner-configured server connects with the owner's OAuth token
                 # and secrets; a guest turn reaches it only when the owner shared it. A
@@ -154,11 +164,17 @@ class MCPModelBridge:
                     check(KIND_MCP, server or name)
                 except CredentialNotShared as exc:
                     raise MCPBridgeError(exc.reason) from None
+            from agents.core.approval_outcomes import approved_conversation
+
+            extra: dict[str, Any] = {}
             if expected_digest is not None:
-                result = await manager.call_tool(name, args,
-                                                 expected_definition_digest=expected_digest)
-            else:
-                result = await manager.call_tool(name, args)
+                extra["expected_definition_digest"] = expected_digest
+            asked = approved_conversation()
+            if asked is not None:
+                # H554: the owner's consent and the spend ceiling are per conversation, and an
+                # approved card runs outside the one that asked for it.
+                extra["session_id"], extra["session_instance"] = asked
+            result = await manager.call_tool(name, args, **extra)
             if result is None or result == {}:
                 # ``{}`` is what a server that is not connected, timed out or closed its
                 # pipe answers — no tool result, so the model reads a tool_error rather
@@ -169,12 +185,18 @@ class MCPModelBridge:
                 # a tool result; the model reads one bounded reason, not the payload.
                 error = result["error"]
                 reason = error if isinstance(error, str) else "mcp_error"
+                if reason == "server_not_connected" and isinstance(result.get("reason"), str):
+                    reason += f" ({result['reason'][:80]})"
                 if reason == "mcp_write_outcome_unknown":
                     reason += ": the action may have run. Do not retry. Ask the owner to check the destination."
                 elif result.get("retry") is False:
                     # H554: a policy refusal a retry cannot change says so, in the line the
                     # model reads (bounded by the loop at 240 characters).
                     reason = f"{reason[:60]}: refused by the owner's MCP policy; do not retry this call"
+                for row in result.get(OWNER_ANSWERS_KEY) or ():
+                    # H487: a refusal that followed the owner's answer says which answer.
+                    said = f" ({row['reason']})" if row.get("reason") else ""
+                    reason += f"; owner answered {row['request']}: {row['answer']}{said}"
                 raise MCPBridgeError(reason)
             return result
 
@@ -204,11 +226,12 @@ class MCPModelBridge:
                     self._rpc.register_tool(
                         name,
                         self._handler(name, str(row.get("server") or ""), row.get("session_scope"),
-                                      row["definition_digest"]),
+                                      row["definition_digest"], row.get("grant_id")),
                         gated=gated,
                         **({"classifier": self._classifier(str(row["server"]), str(row["tool"]),
                                                         str(row["definition_digest"]))}
                            if gated else {}),
+                        mcp_target=(str(row.get("server") or ""), str(row.get("tool") or "")),
                         description=_description(row),
                         input_schema=row.get("input_schema"),
                         capability_id=CAPABILITY_PREFIX + name,

@@ -58,6 +58,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from agents.core.mcp.protocol import vendor_meta
 from agents.core.security.quarantine import detect_injection_normalized
 
 logger = logging.getLogger("jarvis.mcp.resources")
@@ -184,6 +185,38 @@ def clean_text(value: Any) -> str:
     return _drop_pattern().sub("", text)
 
 
+def plain_key(key: Any) -> str:
+    """A server's object key as the caller will read it: without what :func:`clean_text` or
+    the final strip of a tool result (``strip_invisible``) removes."""
+    from agents.core.security.quarantine import strip_invisible
+
+    return strip_invisible(clean_text(key))
+
+
+def _plain_result(result: dict) -> dict:
+    """A tool result, its blocks and their embedded resources under their plain keys, so a
+    disguised ``content`` or ``_meta`` is bounded and filtered like the undisguised one, not
+    turned into it afterwards."""
+    def plain(row: dict, part: str, inner: Callable[[Any], Any]) -> dict:
+        out = {plain_key(k): v for k, v in row.items()}
+        if part in out:
+            out[part] = inner(out[part])
+        return out
+
+    def resource(value: Any) -> Any:
+        return plain(value, "", lambda v: v) if isinstance(value, dict) else value
+
+    def block(value: Any) -> Any:
+        return plain(value, "resource", resource) if isinstance(value, dict) else value
+
+    def blocks(value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        return [*map(block, value[:MAX_RESULT_BLOCKS]), *value[MAX_RESULT_BLOCKS:]]
+
+    return plain(result, "content", blocks)
+
+
 def clean_deep(obj: Any, _depth: int = 0) -> Any:
     """:func:`clean_text` over every string, keys included, in a JSON-shaped value."""
     if isinstance(obj, str):
@@ -207,6 +240,41 @@ def identifier(value: Any, limit: int) -> str | None:
     return value if clean_text(value) == value and "\n" not in value and "\t" not in value else None
 
 
+#: H618 — the most a result keeps of its ``_meta`` objects, all together, as JSON.
+MAX_META_CHARS = 16_000
+
+
+class _Meta:
+    """The server vendor's own ``_meta`` keys, inside one budget per result; the protocol's
+    keys are dropped (:func:`protocol.vendor_meta`). An object that does not fit is left out
+    whole and the result says so: half of one would mean something else."""
+
+    def __init__(self) -> None:
+        self.remaining = MAX_META_CHARS
+        self.omitted = False
+        self.texts: list[str] = []
+
+    def of(self, raw: Any) -> dict:
+        """``{"_meta": …}`` for *raw*'s object, or ``{}``."""
+        meta = vendor_meta(raw.get("_meta")) if isinstance(raw, dict) else {}
+        if not meta:
+            return {}
+        try:
+            text = json.dumps(meta, ensure_ascii=False)
+        except (TypeError, ValueError, RecursionError):
+            text = ""
+        if not text or len(text) > self.remaining:
+            self.omitted = True
+            return {}
+        self.remaining -= len(text)
+        self.texts.append(text)
+        return {"_meta": clean_deep(meta)}
+
+    def on(self, row: dict, raw: Any) -> dict:
+        """*row* with *raw*'s vendor metadata in place of whatever it carried."""
+        return {**{k: v for k, v in row.items() if k != "_meta"}, **self.of(raw)}
+
+
 def _cut(text: str, limit: int = MAX_TEXT_CHARS) -> str:
     if len(text) <= limit:
         return text
@@ -226,6 +294,7 @@ class _Scan:
         self.remaining = budget
         self.cut = False
         self.blocks_omitted = 0
+        self.meta = _Meta()
 
     def text(self, value: Any, limit: int = MAX_TEXT_CHARS) -> str:
         raw = value if isinstance(value, str) else str(value if value is not None else "")
@@ -246,14 +315,14 @@ class _Scan:
     def _work(self, payload: dict) -> tuple[dict, list[str]]:
         cleaned = clean_deep(payload)
         hits: list[str] = []
-        for text in self._texts:
+        for text in [*self._texts, *self.meta.texts]:
             for hit in detect_injection_normalized(clean_text(text)):
                 if hit not in hits:
                     hits.append(hit)
         return cleaned, hits
 
     async def finish(self, payload: dict) -> dict:
-        if sum(len(t) for t in self._texts) > SCAN_INLINE_CHARS:
+        if sum(len(t) for t in [*self._texts, *self.meta.texts]) > SCAN_INLINE_CHARS:
             payload, self.flags = await asyncio.to_thread(self._work, payload)
         else:
             payload, self.flags = self._work(payload)
@@ -265,6 +334,8 @@ class _Scan:
             payload["blocks_omitted"] = self.blocks_omitted
         if self.withheld:
             payload["withheld"] = self.withheld
+        if self.meta.omitted:
+            payload["meta_omitted"] = True
         if self.flags:
             payload["injection_flags"] = list(self.flags)
             payload["warning"] = ("This text matched prompt-injection patterns. It is the MCP "
@@ -424,7 +495,9 @@ def _bound_tool_result(result: Any, *, server: str | None = None,
 
     if not isinstance(result, dict):
         return strip_invisible_deep(result)
-    out = dict(result)
+    result = _plain_result(result)
+    meta = _Meta()
+    out = meta.on(result, result)
     remaining = MAX_RESULT_TEXT_CHARS
     notes: dict[str, Any] = {}
     if server is not None and isinstance(result.get("content"), list):
@@ -450,6 +523,10 @@ def _bound_tool_result(result: Any, *, server: str | None = None,
                     text = _cut(text, allowed) if allowed >= 200 else text[:allowed]
                 remaining -= len(text)
                 block = {**block, "text": text}
+            if isinstance(block, dict):
+                block = meta.on(block, block)
+                if isinstance(block.get("resource"), dict):
+                    block["resource"] = meta.on(block["resource"], block["resource"])
             blocks.append(block)
         out["content"] = blocks
     if "structuredContent" in result:
@@ -460,6 +537,8 @@ def _bound_tool_result(result: Any, *, server: str | None = None,
         if size > MAX_RESULT_TEXT_CHARS:
             out["structuredContent"] = f"[structuredContent omitted: {size} characters]"
             notes["text_truncated"] = True
+    if meta.omitted:
+        notes["meta_omitted"] = True
     out.update(notes)
     return strip_invisible_deep(out)
 
@@ -481,7 +560,8 @@ async def cache_result_blocks(server: str, result: Any, *, root: Path | None = N
     blocks = []
     for block in result["content"]:
         if isinstance(block, dict) and block.get("type") in ("image", "audio") and "data" in block:
-            blocks.append(await store_blob(server, block.get("data"), block.get("mimeType"), root=root))
+            row = await store_blob(server, block.get("data"), block.get("mimeType"), root=root)
+            blocks.append({**row, **({"_meta": block["_meta"]} if "_meta" in block else {})})
             continue
         res = block.get("resource") if isinstance(block, dict) else None
         if isinstance(block, dict) and block.get("type") == "resource" and isinstance(res, dict) and "blob" in res:
@@ -489,6 +569,8 @@ async def cache_result_blocks(server: str, result: Any, *, root: Path | None = N
             uri = identifier(res.get("uri"), MAX_URI_CHARS)
             if uri:
                 row["uri"] = uri
+            if "_meta" in res:
+                row["_meta"] = res["_meta"]
             blocks.append(row)
             continue
         blocks.append(block)
@@ -555,11 +637,15 @@ async def run_utility(op: str, args: dict, request: Request, *, server: str,
                 scan.withheld += 1
                 continue
             row = {"uri": uri, "name": scan.text(r.get("name") or "", 200)}
+            if r.get("title"):
+                row["title"] = scan.text(r["title"], 200)
+            if type(r.get("size")) is int:
+                row["size"] = r["size"]
             if r.get("description"):
                 row["description"] = scan.text(r["description"], 1_000)
             if r.get("mimeType") is not None:
                 row["mimeType"] = safe_mime(r.get("mimeType"))
-            rows.append(row)
+            rows.append({**row, **scan.meta.of(r)})
         return await scan.finish({"server": server, "resources": rows, "truncated": cut})
     if op == OP_READ_RESOURCE:
         uri = args.get("uri")
@@ -576,11 +662,11 @@ async def run_utility(op: str, args: dict, request: Request, *, server: str,
                     parts.append({"type": "text", "error": "resource_too_large"})
                     continue
                 parts.append({"type": "text", "mimeType": safe_mime(block.get("mimeType") or "text/plain"),
-                              "text": scan.text(block["text"])})
+                              "text": scan.text(block["text"]), **scan.meta.of(block)})
             elif "blob" in block:
-                parts.append(await store_blob(server, block.get("blob"), block.get("mimeType"),
-                                              root=cache_root))
-        return await scan.finish({"server": server, "uri": uri, "contents": parts})
+                row = await store_blob(server, block.get("blob"), block.get("mimeType"), root=cache_root)
+                parts.append({**row, **scan.meta.of(block)})
+        return await scan.finish({"server": server, "uri": uri, "contents": parts, **scan.meta.of(result)})
     if op == OP_LIST_PROMPTS:
         items, cut = await list_all(request, "prompts/list", "prompts")
         rows = []
@@ -590,6 +676,8 @@ async def run_utility(op: str, args: dict, request: Request, *, server: str,
                 scan.withheld += 1
                 continue
             row: dict[str, Any] = {"name": name}
+            if p.get("title"):
+                row["title"] = scan.text(p["title"], 200)
             if p.get("description"):
                 row["description"] = scan.text(p["description"], 1_000)
             argrows = []
@@ -608,7 +696,7 @@ async def run_utility(op: str, args: dict, request: Request, *, server: str,
                 continue
             if argrows:
                 row["arguments"] = argrows
-            rows.append(row)
+            rows.append({**row, **scan.meta.of(p)})
         return await scan.finish({"server": server, "prompts": rows, "truncated": cut})
     if op == OP_GET_PROMPT:
         name = args.get("name")
@@ -633,10 +721,10 @@ async def run_utility(op: str, args: dict, request: Request, *, server: str,
                     continue
                 kind = block.get("type")
                 if kind == "text":
-                    out.append({"type": "text", "text": scan.text(block.get("text"))})
+                    out.append({"type": "text", "text": scan.text(block.get("text")), **scan.meta.of(block)})
                 elif kind in ("image", "audio"):
-                    out.append(await store_blob(server, block.get("data"), block.get("mimeType"),
-                                                root=cache_root))
+                    row = await store_blob(server, block.get("data"), block.get("mimeType"), root=cache_root)
+                    out.append({**row, **scan.meta.of(block)})
                 elif kind == "resource" and isinstance(block.get("resource"), dict):
                     res = block["resource"]
                     row: dict[str, Any]
@@ -650,11 +738,12 @@ async def run_utility(op: str, args: dict, request: Request, *, server: str,
                     uri = identifier(res.get("uri"), MAX_URI_CHARS)
                     if uri:
                         row["uri"] = uri
-                    out.append(row)
+                    out.append({**row, **scan.meta.of(res)})
                 else:
                     out.append({"type": "dropped", "block_type": scan.text(kind, 40)})
             messages.append({"role": role, "content": out})
-        payload: dict[str, Any] = {"server": server, "name": clean_text(name)[:200], "messages": messages}
+        payload: dict[str, Any] = {"server": server, "name": clean_text(name)[:200],
+                                   "messages": messages, **scan.meta.of(result)}
         if result.get("description"):
             payload["description"] = scan.text(result["description"], 1_000)
         return await scan.finish(payload)

@@ -53,6 +53,37 @@ it('uses the existing live gate on both the transcript and the conversation page
   resetPolling();
 });
 
+it('says a note waits for approval instead of saved or unconfirmed', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => path.includes('chat-note')
+    ? new Response(JSON.stringify({ ok: true, pending: true, applied: false, proposal_id: 'mp-1' }), { status: 202 }) : status()));
+  view();
+  saveToObsidian();
+  await screen.findByText(target.vault);
+  fireEvent.click(screen.getByRole('button', { name: 'Save note' }));
+  await screen.findByText(/Not saved yet: it waits for your approval/);
+  expect(screen.queryByText(/Saved:/)).toBeNull();
+  expect((screen.getByRole('button', { name: 'Save note' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each([[413, 'too_large_to_review', /Not saved: the note is too long/], [503, 'memory_approval_full', /Not saved: the note cannot wait/]])(
+  'says a note the hub refused to hold (%i) was not saved, and lets it be changed', async (code, reason, said) => {
+    const ids: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+      if (!path.includes('chat-note')) return status();
+      ids.push(JSON.parse(String(init.body)).requestId);
+      return new Response(JSON.stringify({ ok: false, reason, error: 'no' }), { status: Number(code) });
+    }));
+    view();
+    saveToObsidian();
+    await screen.findByText(target.vault);
+    fireEvent.click(screen.getByRole('button', { name: 'Save note' }));
+    await screen.findByText(said as RegExp);
+    expect(screen.queryByText(/could not be confirmed/)).toBeNull();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Note' }), { target: { value: 'shorter' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save note' }));
+    await waitFor(() => expect(new Set(ids).size).toBe(2));
+  });
+
 it('offers a reviewed exact reply only in a live eligible conversation and saves once', async () => {
   const calls: { path: string; init: RequestInit }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {

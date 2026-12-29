@@ -39,8 +39,8 @@ def _docline(node: ast.AST) -> str:
     return ""
 
 
-def _symbols_in_source(source: str, rel_path: str) -> list[dict]:
-    """Extract every function/class in one file, at any nesting depth.
+def walk_symbols(tree: ast.Module) -> list[tuple[ast.AST, str, str]]:
+    """Every function/class of a parsed file, at any nesting depth, as (node, qualname, kind).
 
     This used to walk `tree.body` plus one pass over each module-level class body, which
     silently dropped anything deeper: nested functions and closures, defs inside a
@@ -57,8 +57,7 @@ def _symbols_in_source(source: str, rel_path: str) -> list[dict]:
     distinguishable. Non-scoping blocks (``if``/``try``/``with``/loops) do not contribute
     a segment — the qualname names the SCOPE chain, which is what a reader can look up.
     """
-    tree = ast.parse(source)
-    out: list[dict] = []
+    out: list[tuple[ast.AST, str, str]] = []
 
     def walk(body: list, scope: str, in_class: bool) -> None:
         for node in body:
@@ -71,27 +70,32 @@ def _symbols_in_source(source: str, rel_path: str) -> list[dict]:
                 else:
                     kind = "async_function" if isinstance(node, ast.AsyncFunctionDef) else "function"
                 qual = f"{scope}.{node.name}" if scope else node.name
-                out.append({"name": node.name, "qualname": qual, "kind": kind,
-                            "file": rel_path, "lineno": node.lineno, "doc": _docline(node)})
+                out.append((node, qual, kind))
                 walk(node.body, qual, False)
             elif isinstance(node, ast.ClassDef):
                 qual = f"{scope}.{node.name}" if scope else node.name
-                out.append({"name": node.name, "qualname": qual, "kind": "class",
-                            "file": rel_path, "lineno": node.lineno, "doc": _docline(node)})
+                out.append((node, qual, "class"))
                 walk(node.body, qual, True)
             else:
-                # if / try / with / for / while: not a scope, so recurse WITHOUT extending
-                # the qualname and WITHOUT changing class-ness. A def here is as real as
-                # any other, and used to be invisible.
+                # if / try / with / for / while / match: not a scope, so recurse WITHOUT
+                # extending the qualname and WITHOUT changing class-ness. A def here is as
+                # real as any other, and used to be invisible.
                 for attr in ("body", "orelse", "finalbody"):
                     inner = getattr(node, attr, None)
                     if isinstance(inner, list):
                         walk(inner, scope, in_class)
-                for handler in getattr(node, "handlers", []) or []:
-                    walk(getattr(handler, "body", []) or [], scope, in_class)
+                for branch in (*getattr(node, "handlers", ()), *getattr(node, "cases", ())):
+                    walk(branch.body, scope, in_class)
 
     walk(tree.body, "", False)
     return out
+
+
+def _symbols_in_source(source: str, rel_path: str) -> list[dict]:
+    """The rows of one file in the index."""
+    return [{"name": node.name, "qualname": qualname, "kind": kind,
+             "file": rel_path, "lineno": node.lineno, "doc": _docline(node)}
+            for node, qualname, kind in walk_symbols(ast.parse(source))]
 
 
 def _in_virtualenv(path: Path, root: Path, cache: list[Path]) -> bool:

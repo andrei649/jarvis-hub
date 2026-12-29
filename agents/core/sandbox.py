@@ -8,6 +8,7 @@ Supports:
 """
 
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -23,6 +24,13 @@ import weakref
 from pathlib import Path, PurePath, PurePosixPath
 
 logger = logging.getLogger("jarvis.sandbox")
+
+#: Where a context's ``tree`` and ``private`` files are in the container (H342).
+TREE_TARGET = "/skill"
+PRIVATE_TARGET = "/credentials"
+MAX_TREE_BYTES = 64 * 1024 * 1024
+MAX_TREE_FILES = 5000
+MAX_PRIVATE_BYTES = 256 * 1024
 
 
 class SandboxError(Exception):
@@ -199,6 +207,12 @@ class Sandbox:
             return "subprocess-host"
         return "disabled"
 
+    def carries_context(self) -> bool:
+        """Whether the active backend can take an execution context (H595)."""
+        active = self.active_backend()
+        return active == "docker" or (
+            active == "subprocess-host" and bool(getattr(self, "_allow_host_context_for_tests", False)))
+
     def is_isolated(self) -> bool:
         """True only if the active backend isolates code from the host."""
         return self.active_backend() in ("docker", "wasm")
@@ -351,7 +365,17 @@ class Sandbox:
         from .code_context import CHILD_CONTEXT_SOURCE
 
         return CHILD_CONTEXT_SOURCE + """
+import base64
 import json
+
+def _h595_private(private):
+    os.makedirs(private["root"], mode=0o700, exist_ok=True)
+    for relative, data in private["files"].items():
+        target = os.path.join(private["root"], *relative.split("/"))
+        os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with open(handle, "wb") as output:
+            output.write(base64.b64decode(data))
 
 def _h595_main():
     raw = sys.stdin.buffer.read()
@@ -369,6 +393,8 @@ def _h595_main():
     os.environ.clear()
     os.environ.update(payload["env"])
     sys.path.insert(0, selected["cwd"])
+    if payload.get("private"):
+        _h595_private(payload["private"])
     metadata_path = payload.get("metadata_path")
     if metadata_path:
         metadata_tmp = metadata_path + ".tmp"
@@ -386,7 +412,15 @@ if __name__ == "__main__":
     async def _execute_context_python(self, code: str, filename: str,
                                       *, writable_paths=None, sinks=None,
                                       execution_context: dict) -> SandboxResult:
-        """Prepare a bounded project mirror, then start a context-aware worker."""
+        """Prepare a bounded project mirror, then start a context-aware worker.
+
+        H342, both optional: ``tree`` (``{"files": {path: bytes}, "env": (names…)}``) is laid out
+        in the run's own folder and mounted read-only at ``/skill``, where a strict run then
+        starts; ``private`` (the same shape) is content no other place may keep: it goes over
+        stdin with the environment and is written by the worker to a memory filesystem at
+        ``/credentials`` that ends with the container; such a run gets no writable folder of the
+        host, so it reports no ``execution_context``. Each name in ``env`` tells the program
+        where its folder is."""
         from .code_context import ProjectSnapshotError, normalize_mode, prepare_project
 
         context = execution_context
@@ -407,14 +441,14 @@ if __name__ == "__main__":
             exposed_env = dict(env)
             exposed_env.setdefault("PYTHONIOENCODING", "utf-8")
             exposed_env.setdefault("PYTHONUTF8", "1")
-        except (AttributeError, ValueError) as exc:
-            return SandboxResult(stderr="Invalid execution context", refusal_reason=str(exc))
+            tree = self._context_files(context.get("tree"), MAX_TREE_BYTES)
+            private = self._context_files(context.get("private"), MAX_PRIVATE_BYTES)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            return SandboxResult(stderr="Invalid execution context",
+                                 refusal_reason=str(exc) if isinstance(exc, ValueError) else "invalid_context")
 
         backend = self.active_backend()
-        if backend == "wasm" or backend == "disabled" or (
-            backend == "subprocess-host" and
-            not getattr(self, "_allow_host_context_for_tests", False)
-        ):
+        if not self.carries_context():
             return SandboxResult(stderr="Execution context requires an isolated Docker backend",
                                  refusal_reason="context_backend_unsupported")
 
@@ -435,7 +469,17 @@ if __name__ == "__main__":
                                          refusal_reason="project_contains_sandbox_cache")
                 snapshot = context_dir / "project"
                 prepare_project(context["project_root"], snapshot, redact=context.get("redact"))
-            stage = "/workspace" if backend == "docker" else str(self.work_dir)
+            docker = backend == "docker"
+            if tree is not None:
+                await asyncio.to_thread(self._write_tree, context_dir / "tree", tree[0])
+                exposed_env.update(dict.fromkeys(
+                    tree[1], TREE_TARGET if docker else str(context_dir / "tree")))
+            if private is not None:
+                private_root = PRIVATE_TARGET if docker else str(context_dir / "private")
+                exposed_env.update(dict.fromkeys(private[1], private_root))
+            stage = "/workspace" if docker else str(self.work_dir)
+            if tree is not None:
+                stage = TREE_TARGET if docker else str(context_dir / "tree")
             project_cwd = ("/project" if backend == "docker" else str(snapshot)) if snapshot else stage
             payload = {
                 "code": code,
@@ -444,6 +488,10 @@ if __name__ == "__main__":
                             "env": interpreter_env},
                 "metadata_path": "/context/result.json" if backend == "docker" else str(metadata_file),
             }
+            if private is not None:
+                payload["metadata_path"] = None
+                payload["private"] = {"root": private_root, "files": {
+                    name: base64.b64encode(data).decode("ascii") for name, data in private[0].items()}}
             startup = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             if len(startup) > 1_000_000:
                 return SandboxResult(stderr="Execution context is too large",
@@ -451,12 +499,15 @@ if __name__ == "__main__":
             bootstrap = self._context_bootstrap_source()
             if backend == "docker":
                 mounts = [(str(snapshot), "/project")] if snapshot else []
+                if tree is not None:
+                    mounts.append((str(context_dir / "tree"), TREE_TARGET))
                 result = await self._run_docker(
                     ["python", f"/workspace/{filename}"], {filename: bootstrap},
                     writable_paths=writable_paths, readonly_mounts=mounts,
-                    context_writable_mount=(str(metadata_dir), "/context"),
+                    context_writable_mount=(str(metadata_dir), "/context") if private is None else None,
                     startup_data=startup, check_current=check_current,
                     context_run=True, sinks=sinks,
+                    **({"private_memory": True} if private is not None else {}),
                 )
             else:
                 result = await self._execute_context_test_subprocess(
@@ -474,6 +525,31 @@ if __name__ == "__main__":
         finally:
             if not keep_context:
                 shutil.rmtree(context_dir, ignore_errors=True)
+
+    @staticmethod
+    def _context_files(given, limit: int) -> tuple[dict[str, bytes], tuple[str, ...]] | None:
+        """The checked ``(files, variable names)`` of a context's ``tree`` or ``private``."""
+        if given is None:
+            return None
+        files, names = given["files"], tuple(given["env"])
+        total = 0
+        for name, data in files.items():
+            if (not isinstance(name, str) or not isinstance(data, bytes) or "\\" in name or "\x00" in name
+                    or any(part in ("", ".", "..") for part in name.split("/"))):
+                raise ValueError("invalid_context_files")
+            total += len(data)
+        if total > limit or len(files) > MAX_TREE_FILES:
+            raise ValueError("context_files_too_large")
+        return files, names
+
+    @staticmethod
+    def _write_tree(root: Path, files: dict[str, bytes]) -> None:
+        root.mkdir(mode=0o700)
+        for name, data in files.items():
+            target = root.joinpath(*name.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "xb") as output:
+                output.write(data)
 
     @staticmethod
     def _read_context_metadata(path: Path) -> dict | None:
@@ -582,7 +658,13 @@ if __name__ == "__main__":
         except Exception as e:
             return SandboxResult(stderr=str(e), exit_code=-1, duration=time.monotonic() - start)
 
-    async def execute_shell(self, command: str) -> SandboxResult:
+    async def execute_shell(self, command: str, *, limits=None, seconds: int | None = None) -> SandboxResult:
+        """Run *command*. *limits* (H280, ``target_limits.TargetLimits``) and *seconds* are those of an execution
+        target; they hold for this command alone, and only a container can hold them."""
+        if limits is not None or seconds is not None:
+            if not self._has_docker:
+                return SandboxResult(stderr="Docker does not answer, so nothing ran.", exit_code=-1)
+            return await self._run_docker(["sh", "-c", command], limits=limits, seconds=seconds)
         if self._has_docker:
             return await self._execute_docker_shell(command)
         from .environments.consent_dispatch import consent_dispatch_scope_present
@@ -619,6 +701,18 @@ if __name__ == "__main__":
             "sh", "-c", command,
         ])
 
+    def dispatch_refused(self, cmd: list[str], seconds: int) -> str:
+        """The last look at the approval of a terminal command, at the moment it starts; why it may not, or ""."""
+        from .environments.consent_dispatch import physical_gate as consent_physical_gate
+        from .environments.legacy_terminal_dispatch import physical_gate as legacy_terminal_gate
+        from .environments.owner_once_dispatch import physical_gate
+
+        for gate, refused in ((consent_physical_gate, "Consent dispatch unavailable"), (physical_gate, "Owner-once dispatch unavailable"),
+                              (legacy_terminal_gate, "Legacy terminal dispatch unavailable")):
+            if gate(self, backend="docker", argv=tuple(cmd), cwd="/workspace", timeout=seconds) is False:
+                return refused
+        return ""
+
     async def _run_docker(
         self,
         cmd: list[str],
@@ -630,8 +724,13 @@ if __name__ == "__main__":
         startup_data: bytes | None = None,
         check_current=None,
         context_run: bool = False,
+        private_memory: bool = False,
+        limits=None,
+        seconds: int | None = None,
     ) -> SandboxResult:
         start = time.monotonic()
+        seconds = self.timeout if seconds is None else seconds
+        memory = getattr(limits, "memory_mb", None) or self.max_memory_mb
 
         # Random suffix, not just a whole-second timestamp: two runs started in
         # the same second would otherwise collide on --name and the second
@@ -649,10 +748,10 @@ if __name__ == "__main__":
             "docker", "run", *(["-i"] if startup_data is not None else []), "--rm",
             "--name", container_name,
             "--network", "none",
-            "--memory", f"{self.max_memory_mb}m",
-            "--memory-swap", f"{self.max_memory_mb}m",
-            "--cpus", "1",
-            "--pids-limit", "50",
+            "--memory", f"{memory}m",
+            "--memory-swap", f"{memory}m",
+            "--cpus", str(getattr(limits, "cpus", None) or 1),
+            "--pids-limit", str(getattr(limits, "processes", None) or 50),
             "--read-only",
             *_bind_mount(workdir_path, "/workspace", readonly=True),
             *(item for source, target in (readonly_mounts or [])
@@ -660,28 +759,15 @@ if __name__ == "__main__":
             *self._docker_writable_mount_args(writable_paths),
             *(_bind_mount(*context_writable_mount, readonly=False)
               if context_writable_mount is not None else []),
+            # H342: only this container sees it, so any user the image runs as may write in it.
+            *(["--tmpfs", f"{PRIVATE_TARGET}:rw,noexec,nosuid,nodev,size=4m,mode=1777"]
+              if private_memory else []),
             "-w", "/workspace",
             self.docker_image,
         ] + cmd
 
-        from .environments.consent_dispatch import physical_gate as consent_physical_gate
-
-        if consent_physical_gate(self, backend="docker", argv=tuple(cmd), cwd="/workspace",
-                                 timeout=self.timeout) is False:
-            return SandboxResult(stderr="Consent dispatch unavailable", exit_code=-1,
-                                 duration=time.monotonic() - start)
-        from .environments.owner_once_dispatch import physical_gate
-
-        if physical_gate(self, backend="docker", argv=tuple(cmd), cwd="/workspace",
-                         timeout=self.timeout) is False:
-            return SandboxResult(stderr="Owner-once dispatch unavailable", exit_code=-1,
-                                 duration=time.monotonic() - start)
-        from .environments.legacy_terminal_dispatch import physical_gate as legacy_terminal_gate
-
-        if legacy_terminal_gate(self, backend="docker", argv=tuple(cmd), cwd="/workspace",
-                                timeout=self.timeout) is False:
-            return SandboxResult(stderr="Legacy terminal dispatch unavailable", exit_code=-1,
-                                 duration=time.monotonic() - start)
+        if (refused := self.dispatch_refused(cmd, seconds)):
+            return SandboxResult(stderr=refused, exit_code=-1, duration=time.monotonic() - start)
 
         proc = None
         try:
@@ -706,7 +792,7 @@ if __name__ == "__main__":
                             await proc.stdin.wait_closed()
 
                         await asyncio.wait_for(send_startup(), timeout=max(
-                            0.001, self.timeout - (time.monotonic() - start)))
+                            0.001, seconds - (time.monotonic() - start)))
                     except asyncio.TimeoutError:
                         raise
                     except asyncio.CancelledError:
@@ -720,8 +806,8 @@ if __name__ == "__main__":
                     raise asyncio.CancelledError
                 out_text, err_text = await asyncio.wait_for(
                     self._read_output_capped(proc, sinks),
-                    timeout=(max(0.001, self.timeout - (time.monotonic() - start))
-                             if startup_data is not None else self.timeout),
+                    timeout=(max(0.001, seconds - (time.monotonic() - start))
+                             if startup_data is not None else seconds),
                 )
                 duration = time.monotonic() - start
                 return SandboxResult(
@@ -733,7 +819,7 @@ if __name__ == "__main__":
             except asyncio.TimeoutError:
                 if context_run:
                     await self._stop_docker_context(proc, container_name)
-                    return SandboxResult(stderr=f"Execution timed out after {self.timeout}s",
+                    return SandboxResult(stderr=f"Execution timed out after {seconds}s",
                                          exit_code=-1, duration=time.monotonic() - start,
                                          timed_out=True)
                 proc.kill()
@@ -750,9 +836,9 @@ if __name__ == "__main__":
                     )
                     await killer.wait()
                 duration = time.monotonic() - start
-                logger.warning(f"Docker sandbox timed out after {self.timeout}s")
+                logger.warning(f"Docker sandbox timed out after {seconds}s")
                 return SandboxResult(
-                    stderr=f"Execution timed out after {self.timeout}s",
+                    stderr=f"Execution timed out after {seconds}s",
                     exit_code=-1,
                     duration=duration, timed_out=True,
                 )
@@ -797,6 +883,8 @@ if __name__ == "__main__":
             if consent_dispatch_scope_present():
                 return SandboxResult(stderr="Consented Docker backend unavailable",
                                      exit_code=-1, duration=time.monotonic() - start)
+            if limits is not None:                  # nothing else here holds a command to them
+                return SandboxResult(stderr="Docker does not answer, so nothing ran.", exit_code=-1, duration=time.monotonic() - start)
             if not self.allow_subprocess:
                 return SandboxResult(
                     stderr="Code execution disabled: Docker not available and the host "
@@ -1065,9 +1153,10 @@ if __name__ == "__main__":
 
         try:
             from agents.core.environments import prepare_python_child_env
-            proc = await asyncio.create_subprocess_exec(
-                sys.executable if platform.system() == "Windows" else "python3",
-                str(fpath),
+            from agents.core.security import child_network
+            proc, _network = await child_network.start(
+                "code",
+                [sys.executable if platform.system() == "Windows" else "python3", str(fpath)],
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self.work_dir),
@@ -1111,8 +1200,9 @@ if __name__ == "__main__":
 
         try:
             from agents.core.environments import prepare_python_child_env
-            proc = await asyncio.create_subprocess_exec(
-                *shell_cmd,
+            from agents.core.security import child_network
+            proc, _network = await child_network.start(
+                "code", shell_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self.work_dir),

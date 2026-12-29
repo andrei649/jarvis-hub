@@ -75,6 +75,19 @@ async def local_page():
                         b'<form id="owner" action="/first" method="get" target="_self">'
                         b'<button id="submit" type="submit">Pay</button></form>')
                 status = '200 OK'
+            elif path == '/fields':
+                body = (b'<!doctype html><title>Fields</title>'
+                        b'<form action="/first" method="get">'
+                        b'<input id="name" aria-label="Name" value="Old name">'
+                        b'<input id="town" aria-label="Town">'
+                        b'<textarea id="note" aria-label="Note">Old note</textarea>'
+                        b'<input id="pin" type="password" aria-label="Pin" value="typed-pin">'
+                        b'<input id="masked" style="-webkit-text-security:disc" value="masked-pin">'
+                        b'<input id="unseen" style="display:none" value="unseen-value">'
+                        b'<div style="opacity:0"><input id="faded" value="faded-value"></div>'
+                        b'<input id="agree" type="checkbox" value="agreed">'
+                        b'<button id="send" type="submit">Send</button></form>')
+                status = '200 OK'
             elif path == '/frame':
                 body = (f'<!doctype html><title>Frames</title><h1>Main frame</h1>'
                         f'<iframe id="child" src="http://frame.other.test:{port}/inside"></iframe>').encode()
@@ -261,6 +274,35 @@ async def test_signed_owner_approval_runs_chromium_once_and_cleans_profile(brows
     assert rig.runtime.journal.entries() == []
     assert not browser_identity_alive(rig.runtime.last_browser_identity)
     assert browser_processes_for_profile(rig.runtime.last_profile) == []
+
+
+async def test_an_approved_recorded_run_leaves_one_playable_file_and_no_recorder(browser_rig, tmp_path):
+    from agents.core import browser_recording
+
+    recorder = browser_recording.recorder_path()
+    if not recorder.is_file():
+        pytest.skip(f"Playwright's own ffmpeg required ({browser_recording.INSTALL_COMMAND})")
+    rig = browser_rig
+    steps = [{'action': 'navigate', 'url': rig.page.origin + '/'},
+             {'action': 'click', 'selector': '#click'},
+             {'action': 'wait', 'selector': '#done', 'timeout_ms': 3000}]
+    results = []
+    for extra in ({}, {'record': True}):
+        asked = await rig.orch.tool_rpc.handle({'tool': 'browser_run', 'args': {'steps': steps, **extra}})
+        assert asked['reason'] == 'approval_required', asked
+        await rig.worker.apply_decision(asked['task_id'], 'accept', decided_by='andrei')
+        await rig.worker.tick()
+        results.append(rig.queue.get(asked['task_id']).result['result'])
+        assert results[-1]['ok'] is True, results[-1]
+        assert rig.runtime.journal.entries() == [] and not rig.runtime.last_profile.exists()
+    assert 'recording' not in results[0]
+    recording = results[1]['recording']
+    assert [item['file'] for item in browser_recording.recordings()] == [Path(recording['file']).name]
+    video = tmp_path / recording['file']
+    assert 0 < video.stat().st_size == recording['bytes'] < browser_recording.MAX_RECORDING_BYTES
+    assert video.read_bytes()[:4] == b'\x1a\x45\xdf\xa3'      # a WebM (Matroska) file
+    assert [process for process in psutil.Process().children(recursive=True)
+            if 'ffmpeg' in process.name()] == []
 
 
 async def test_session_snapshot_ref_survives_separate_owner_approved_call(browser_rig, monkeypatch):
@@ -615,6 +657,49 @@ async def _approved_session_call(rig, args, *, owner='andrei'):
     await rig.worker.apply_decision(proposed['task_id'], 'accept', decided_by=owner)
     await rig.worker.tick()
     return rig.queue.get(proposed['task_id']).result['result']
+
+
+async def test_typed_text_replaces_what_a_field_shows_and_is_read_back_without_submitting(browser_rig):
+    rig = browser_rig
+    fields = ('#name', '#town', '#note')
+    read = [{'action': 'extract', 'selector': selector} for selector in fields]
+    result = await _approved_session_call(rig, {'steps': [
+        {'action': 'navigate', 'url': rig.page.origin + '/fields'},
+        *read,
+        {'action': 'type', 'selector': '#name', 'text': 'New name'},
+        {'action': 'type', 'selector': '#town', 'text': 'River town'},
+        {'action': 'type', 'selector': '#note', 'text': 'First line\nSecond line'},
+        *read,
+        *({'action': 'extract', 'selector': selector}
+          for selector in ('#pin', '#masked', '#unseen', '#faded', '#agree')),
+    ]})
+    assert result['ok'] is True, result
+    shown = [step['result']['text'] for step in result['trace'] if step['action'] == 'extract']
+    assert shown == ['Old name', '', 'Old note',
+                     'New name', 'River town', 'First line\nSecond line',
+                     '', '', '', '', '']                      # what the page itself does not show stays unread
+    assert rig.page.state['form_submits'] == 0 and rig.page.state['paths'].count('/fields') == 1
+
+
+async def test_a_session_types_by_ref_into_the_fields_a_person_sees_on_the_page(browser_rig):
+    rig = browser_rig
+    started = await _approved_session_call(rig, {'mode': 'start', 'steps': [
+        {'action': 'navigate', 'url': rig.page.origin + '/fields'}, {'action': 'snapshot'},
+    ]})
+    sid = started['session_id']
+    page = rig.runtime.sessions[sid].driver._page
+    refs = {item['name']: item['ref'] for item in started['trace'][1]['result']['refs']}
+    assert [await page.input_value(field) for field in ('#name', '#town')] == ['Old name', '']
+    typed = await _approved_session_call(rig, {'mode': 'act', 'session_id': sid, 'steps': [
+        {'action': 'type', 'ref': refs['Name'], 'text': 'New name'},
+        {'action': 'type', 'ref': refs['Town'], 'text': 'River town'},
+        {'action': 'extract', 'selector': '#name'}, {'action': 'extract', 'selector': '#town'},
+    ]})
+    assert typed['ok'] is True, typed
+    assert [step['result']['text'] for step in typed['trace'][2:]] == ['New name', 'River town']
+    assert [await page.input_value(field) for field in ('#name', '#town')] == ['New name', 'River town']
+    assert rig.page.state['form_submits'] == 0
+    assert await rig.runtime.close_owner_session(sid)
 
 
 async def test_session_ref_same_node_semantic_change_and_focus_refuse(browser_rig):

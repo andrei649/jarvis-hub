@@ -36,6 +36,10 @@ class ReviewQueue(JsonStore):
 
     def flag(self, trace: dict, reason: str = "manual", score: Optional[float] = None) -> dict:
         """Add a trace to the queue (idempotent per trace_id)."""
+        from agents.core.security.log_redaction import (
+            scrub_credentials,  # late: security imports the model layer
+        )
+
         trace = trace if isinstance(trace, dict) else {}
         trace_id = str(trace.get("id") or trace.get("trace_id") or uuid.uuid4().hex[:12])
         with self._lock:
@@ -46,7 +50,8 @@ class ReviewQueue(JsonStore):
             item = {
                 "id": item_id,
                 "trace_id": trace_id,
-                "text_preview": (trace.get("text_preview") or trace.get("output_preview") or "")[:200],
+                "text_preview": scrub_credentials(
+                    str(trace.get("text_preview") or trace.get("output_preview") or ""))[:200],
                 "score": score if score is not None else (trace.get("quality") or {}).get("score"),
                 "reason": reason,
                 "status": "pending",

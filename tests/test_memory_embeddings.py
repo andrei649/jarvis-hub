@@ -90,10 +90,10 @@ def test_from_env_defaults_to_lmstudio(monkeypatch):
 
 def test_qdrant_vector_dimension_uses_shared_env_int(monkeypatch):
     """Malformed VECTOR_DIMENSION falls back instead of crashing MemoryManager."""
-    src = (repo_root / "agents/core/memory/manager.py").read_text(encoding="utf-8")
-    assert 'int(os.getenv("VECTOR_DIMENSION"' not in src
-    assert 'env_int("VECTOR_DIMENSION", 768, minimum=1)' in src
-
+    for module in ("memory/manager.py", "ingestion/embedder.py"):
+        src = (repo_root / "agents/core" / module).read_text(encoding="utf-8")
+        assert 'int(os.getenv("VECTOR_DIMENSION"' not in src
+    monkeypatch.delenv("EMBED_MODEL", raising=False)
     monkeypatch.setenv("VECTOR_DIMENSION", "bad")
     bad = MemoryManager(graph_backend="memory", vector_backend="qdrant")
     assert bad.vectors.dimension == 768
@@ -101,6 +101,47 @@ def test_qdrant_vector_dimension_uses_shared_env_int(monkeypatch):
     monkeypatch.setenv("VECTOR_DIMENSION", "1536")
     custom = MemoryManager(graph_backend="memory", vector_backend="qdrant")
     assert custom.vectors.dimension == 1536
+
+
+def _model(monkeypatch, name, size=None):
+    monkeypatch.delenv("VECTOR_DIMENSION", raising=False)
+    monkeypatch.setenv("EMBED_MODEL", name)
+    if size:
+        monkeypatch.setenv("VECTOR_DIMENSION", size)
+
+
+@pytest.mark.parametrize("model, set_to, size", [
+    ("mxbai-embed-large", None, 1024),                                   # the one .env.example recommends
+    ("text-embedding-mxbai-embed-large-v1", None, 1024),                 # as LM Studio lists it
+    ("text-embedding-nomic-embed-text-v1.5", None, 768), ("a-model-nobody-listed", None, 768),
+    ("mxbai-embed-large", "512", 512)])                                  # the owner's own word wins
+@pytest.mark.parametrize("backend", ["memory", "sqlite", "qdrant"])
+def test_a_store_takes_the_size_the_embedding_model_gives(tmp_path, monkeypatch, model, set_to, size, backend):
+    from agents.core import paths
+
+    monkeypatch.setattr(paths, "data_path", lambda *parts: tmp_path.joinpath(*parts))
+    _model(monkeypatch, model, set_to)
+    manager = MemoryManager(graph_backend="memory", vector_backend=backend)
+    assert manager.vector_backend == backend and manager.vectors.dimension == size
+    assert len(Embedder.from_env()._embed_hash("without a model the text still fits the store")) == size
+
+
+@pytest.mark.asyncio
+async def test_a_model_of_another_size_is_said_once_with_what_to_set(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from agents.core.routers.memory_kg import _memory_status_body
+
+    _model(monkeypatch, "a-model-nobody-listed")
+    manager = MemoryManager(graph_backend="memory", vector_backend="memory")
+    manager._embedder = SimpleNamespace(embed=lambda text: [0.1] * 1024)
+    assert await manager.remember("the car is in row 7") is None and await manager.remember("and the bike") is None
+    assert await manager.recall("where is the car") == []                 # no error, only nothing found
+    said = [r.getMessage() for r in caplog.records if "VECTOR_DIMENSION=1024" in r.getMessage()]
+    assert len(said) == 1 and "1024 numbers" in said[0] and "set to 768" in said[0]
+    assert (await _memory_status_body(SimpleNamespace(memory=manager)))["vector_problem"] == said[0]
+    manager._embedder = SimpleNamespace(embed=lambda text: [0.1] * 768)
+    assert await manager.remember("the car is in row 7") and manager.vector_problem() is None
 
 
 # ── MemoryManager: remember / recall round trip ───────────────────────────────

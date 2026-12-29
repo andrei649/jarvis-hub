@@ -187,6 +187,16 @@ function App() {
     }
   };
 
+  // This page draws no files: a line names those that came with the reply, and one says why another did not.
+  var replyFileLines = function (evt) {
+    var names = (Array.isArray(evt.attachments) ? evt.attachments : [])
+      .map(function (file) { return file && file.name; }).filter(Boolean).join(', ');
+    var refused = (Array.isArray(evt.notices) ? evt.notices : [])
+      .filter(function (notice) { return notice && notice.code === 'attachment_refused' && notice.text; })
+      .map(function (notice) { return String(notice.text); });
+    return (names ? [_t('app.reply_files').split('{names}').join(names)] : []).concat(refused);
+  };
+
   var submit = async function (textOverride, isVoice) {
     if (sending) return;
     var text = (typeof textOverride === 'string' ? textOverride : draft).trim();
@@ -206,7 +216,7 @@ function App() {
     try {
       var resp = await fetch('/chat/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Nerva-Pending': 'none' },
         body: JSON.stringify({ message: text, agent: activeAgent }),
       });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -221,7 +231,7 @@ function App() {
         finished = true;
         var finalText = evt.text || responseText;
         var finalAgent = evt.agent || responderId;
-        setMessages(function (m) { return [].concat(m, [{ role: 'agent', agent: finalAgent, ts: nowTs(), text: finalText }]); });
+        setMessages(function (m) { return [].concat(m, [{ role: 'agent', agent: finalAgent, ts: nowTs(), text: finalText, lines: replyFileLines(evt) }]); });
         setThinking(null);
         setRoutedAgents([]);
         setTimeout(function () { setVoiceState('idle'); }, 1400);

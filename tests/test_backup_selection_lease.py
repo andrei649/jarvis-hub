@@ -45,7 +45,7 @@ def test_selection_leases_are_never_archived(root):
     nested = root / "providers" / ".selection.db.selection.lock"
     nested.parent.mkdir(parents=True, exist_ok=True)
     nested.write_bytes(b"")
-    made = bk.create_backup(source_root=str(root))
+    made = bk.create_backup(source_root=str(root), encrypt=False)
     with tarfile.open(made["archive"], "r:gz") as tar:
         names = tar.getnames()
     assert "settings.db" in names
@@ -71,6 +71,6 @@ def test_a_restore_drops_a_lease_an_older_archive_carries(root, tmp_path):
 
 def test_an_ordinary_dotfile_ending_in_lock_is_still_archived(root):
     (root / ".notes.lock").write_text("owner data", encoding="utf-8")
-    made = bk.create_backup(source_root=str(root))
+    made = bk.create_backup(source_root=str(root), encrypt=False)
     with tarfile.open(made["archive"], "r:gz") as tar:
         assert ".notes.lock" in tar.getnames()

@@ -28,19 +28,26 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
+import secrets
 import shutil
+import signal
 import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from agents.core.checkpoint_windows_write import stat_file_ids
 from agents.core.env_config import env_int, env_list
+from agents.core.host_programs import ProgramRefused
+from agents.core.wsl_paths import OtherDistribution, local_spelling
 
 from .output_limits import read_capped_stream, render_capped
+from .target_limits import LOOK_SECONDS, TargetLimits, Watch, end_program, program_problem
 from .terminal_contract import (
     DEFAULT_TIMEOUT_S,
     MAX_ARG_CHARS,
@@ -49,6 +56,8 @@ from .terminal_contract import (
     argv_fingerprint,
     hardline_match,
 )
+
+logger = logging.getLogger("jarvis.terminal")
 
 DEFAULT_MAX_OUTPUT_BYTES = 16_000
 _MAX_OUTPUT_CEILING = 1_000_000
@@ -115,11 +124,12 @@ def default_roots() -> list[str]:
     """Roots from the env, else the workspace under the runtime-data root.
 
     A configured root that would reach the Nerva Workspace's company data is dropped (with
-    one warning); when none is left, the default applies.
+    one warning); when none is left, the default applies. Each is written the way of this
+    system (H217), because jobs, goals and the consent check read them from here too.
     """
     configured = _configured_roots()
     if configured:
-        return configured
+        return [local_spelling(root) for root in configured]
     from agents.core.paths import data_path
 
     return [str(data_path("workspace"))]
@@ -127,6 +137,28 @@ def default_roots() -> list[str]:
 
 def default_timeout() -> int:
     return min(env_int("JARVIS_TERMINAL_TIMEOUT_S", DEFAULT_TIMEOUT_S, minimum=1), MAX_TIMEOUT_S)
+
+
+async def _at_once(work: Callable[[], None]) -> None:
+    """Run *work*, which ends a command, in a thread of its own. The threads that the hub shares may all be taken,
+    and work that waits for one is dropped when the turn is stopped a second time."""
+    loop, done = asyncio.get_running_loop(), asyncio.Event()
+
+    def run() -> None:
+        try:
+            work()
+        except Exception:
+            logger.warning("what a command started could not be ended with it", exc_info=True)
+        finally:
+            with contextlib.suppress(RuntimeError):          # the hub has stopped meanwhile
+                loop.call_soon_threadsafe(done.set)
+
+    try:
+        threading.Thread(target=run, name="nerva-end-command", daemon=True).start()
+    except RuntimeError:                                     # no thread is to be had: the program itself is ended next
+        logger.warning("what a command started could not be ended with it", exc_info=True)
+        return
+    await done.wait()
 
 
 class LocalHostTransport:
@@ -143,6 +175,8 @@ class LocalHostTransport:
         max_output: int = DEFAULT_MAX_OUTPUT_BYTES,
         spawn: Spawn | None = None,
         env_source: Callable[[], dict[str, str]] | None = None,
+        network_label: str = "terminal:local-host",
+        shut_in: Callable[[Sequence[str], Path, dict[str, str]], list[str]] | None = None,
     ) -> None:
         if isinstance(roots, (str, bytes, Path)) or not roots:
             raise ValueError("roots must be a non-empty sequence of directories")
@@ -151,7 +185,7 @@ class LocalHostTransport:
             text = str(root or "").strip()
             if not text:
                 raise ValueError("roots must not contain blank entries")
-            resolved.append(Path(text).expanduser().resolve())
+            resolved.append(Path(local_spelling(text)).expanduser().resolve())
         for label, value in (("default_timeout", default_timeout), ("max_timeout", max_timeout)):
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{label} must be a positive integer")
@@ -168,7 +202,11 @@ class LocalHostTransport:
         self.max_timeout = max_timeout
         self.max_output = max_output
         self._spawn = spawn or asyncio.create_subprocess_exec
+        #: How the owner's network lists know what runs here (H645, security/child_network.py).
+        self.network_label = network_label
         self._env_source = env_source or (lambda: dict(os.environ))
+        #: H402: the command that runs this one with less of the computer in reach (``child_terminal.shut_in``).
+        self._shut_in = shut_in
 
     @classmethod
     def from_env(cls, **kwargs: Any) -> LocalHostTransport:
@@ -188,10 +226,10 @@ class LocalHostTransport:
 
     def resolve_cwd(self, cwd: str | Path | None) -> Path | None:
         """Return the resolved cwd when it sits inside a root, else ``None``."""
-        candidate = Path(str(cwd)).expanduser() if cwd else self._roots[0]
         try:
+            candidate = Path(local_spelling(str(cwd))).expanduser() if cwd else self._roots[0]
             resolved = candidate.resolve()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, OtherDistribution):
             return None
         for root in self._roots:
             if resolved == root or root in resolved.parents:
@@ -231,16 +269,32 @@ class LocalHostTransport:
         checkpoint_intent: TerminalCheckpointIntent | None = None,
         stdin_data: bytes | None = None,
         process_group: bool = False,
+        background: Callable[..., Awaitable[dict]] | None = None,
+        limits: TargetLimits | None = None,
+        asking: tuple[list[str], dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Execute ``argv`` verbatim; every refusal is a named reason, never an exception.
 
         ``stdin_data`` (G17 owner hooks) is written to the child's stdin, which is then
         closed; without it stdin is ``/dev/null`` as before. It is data, never argv: no byte
-        of it reaches the command line. ``process_group`` (G17 owner hooks; off for every other
-        caller) starts the child in its own session, and a timeout or a cancellation kills
-        that whole process group, so nothing the child started outlives it."""
+        of it reaches the command line. A timeout or a cancellation kills the child and all it
+        started, also what sits in a process group of its own. ``process_group`` (G17 owner hooks;
+        off for every other caller) starts the child in its own session. ``background``
+        (H302) takes the started program over, in a group of its own and with one pipe for all
+        its output, and what it answers is the result; no time limit of a command applies to it. It
+        is told the ``mark`` in the program's environment, by which what it started is known later.
+        ``limits`` (H280) are those of the target: the command, in a group of its own, is ended with all it
+        started once it passes one, and what it left running is ended with it. ``asking`` (H226) is how the
+        same command is started when the owner typed a `sudo` password for it
+        (``sudo_password.answering``): every check here reads ``argv``."""
         if stdin_data is not None and (not isinstance(stdin_data, bytes) or checkpoint_intent is not None):
             return {"ok": False, "reason": "invalid_stdin"}
+        if background is not None and (checkpoint_intent is not None or stdin_data is not None):
+            return {"ok": False, "reason": "background_unsupported"}
+        if background is not None and self._shut_in is not None:
+            return {"ok": False, "reason": "background_unsupported"}
+        limited = limits is not None and limits.watched
+        process_group = process_group or background is not None or limited
         invalid = self.validate_argv(argv)
         if invalid is not None:
             return {"ok": False, "reason": invalid}
@@ -264,6 +318,30 @@ class LocalHostTransport:
 
         env = prepare_python_child_env(self._env_source())
         fingerprint = argv_fingerprint(argv_list)
+        started = argv_list
+        if asking is not None and self._shut_in is None and background is None:
+            started, env = asking[0], {**env, **asking[1]}
+        if self._shut_in is not None:
+            from agents.core.codeintel.lsp.confine import ConfinementRefused
+
+            try:
+                started = await asyncio.to_thread(self._shut_in, argv_list, workdir, env)
+            except ProgramRefused as refusal:
+                return {"ok": False, "reason": refusal.reason, "detail": refusal.detail, "argv_sha256": fingerprint}
+            except FileNotFoundError:
+                return {"ok": False, "reason": "executable_not_found", "argv_sha256": fingerprint}
+            except (ConfinementRefused, OSError, ValueError):
+                from agents.core.child_terminal import UNAVAILABLE, UNAVAILABLE_DETAIL
+
+                return {"ok": False, "reason": UNAVAILABLE, "detail": UNAVAILABLE_DETAIL, "argv_sha256": fingerprint}
+        watch = None
+        if limited:
+            if (gone := await asyncio.to_thread(program_problem, started, workdir, env)):
+                return {"ok": False, "reason": gone, "argv_sha256": fingerprint}
+            watch = await asyncio.to_thread(Watch, limits, workdir)
+            if watch.blind:
+                return {"ok": False, "reason": "storage_unmeasured", "detail": watch.said("storage_unmeasured"), "argv_sha256": fingerprint}
+            started = watch.launch(list(started))
         start = time.monotonic()
         from .consent_dispatch import physical_gate as consent_physical_gate
         from .owner_once_dispatch import physical_gate
@@ -318,8 +396,11 @@ class LocalHostTransport:
                 observer.add_done_callback(_consume_background)
                 await asyncio.wait({observer}, timeout=_CHECKPOINT_CANCEL_OBSERVE_S)
                 raise
-            except Exception:
-                return {"ok": False, "reason": "terminal_checkpoint_unavailable",
+            except Exception as exc:
+                full = getattr(exc, "reason", None) == "checkpoint_store_full"
+                return {"ok": False, "reason": "checkpoint_store_full" if full else "terminal_checkpoint_unavailable",
+                        **({"detail": "Nothing ran: there is no room to keep the files as they were. The owner "
+                                      "clears old checkpoints with `nerva checkpoints clear --execute`."} if full else {}),
                         "argv_sha256": fingerprint}
             if checkpoint["status"] not in {"ready", "running"}:
                 return {"ok": False, "reason": "terminal_checkpoint_unavailable",
@@ -401,16 +482,28 @@ class LocalHostTransport:
                 await asyncio.wait({job}, timeout=_CHECKPOINT_CANCEL_OBSERVE_S)
                 raise
 
+        from agents.core.security import child_network
+
+        from .processes import MARK
+
+        mark = secrets.token_hex(16)
         try:
-            proc = await self._spawn(
-                *argv_list,
+            proc, network = await child_network.start(
+                self.network_label, started, spawn=self._spawn,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE if background is None else asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
                 cwd=str(workdir),
-                env=env,
+                env={**env, MARK: mark},
                 **({"start_new_session": True} if process_group and os.name == "posix" else {}),
             )
+        except (child_network.ChildNetworkRefused, ProgramRefused) as refusal:
+            if checkpoint is not None:
+                await asyncio.to_thread(checkpoint_intent.history.mark_scope_no_process,
+                                        checkpoint["id"], reason=refusal.reason,
+                                        run_id=checkpoint["run_id"])
+            return {"ok": False, "reason": refusal.reason, "detail": refusal.detail,
+                    "argv_sha256": fingerprint}
         except FileNotFoundError:
             if checkpoint is not None:
                 await asyncio.to_thread(checkpoint_intent.history.mark_scope_no_process,
@@ -436,10 +529,25 @@ class LocalHostTransport:
                                         run_id=checkpoint["run_id"])
             raise
 
+        if watch is not None:
+            watch.began(proc.pid, mark)
+
+        async def stop() -> bool:
+            pid = getattr(proc, "pid", None)
+            if watch is not None:
+                await _at_once(watch.end)
+            elif os.name == "posix" and type(pid) is int and pid > 0:
+                await _at_once(partial(end_program, pid, mark, running=proc.returncode is None))
+            return await self._kill(proc, group=process_group or os.name == "nt")
+
         if asyncio.current_task().cancelling():
-            reaped = await self._kill(proc, group=process_group)
+            reaped = await stop()
             await finalize(reaped=reaped)
             raise asyncio.CancelledError
+        if background is not None:
+            return {"ok": True, "cwd": str(workdir), "argv_sha256": fingerprint,
+                    **await background(proc, cwd=str(workdir), network=network, mark=mark,
+                                       **({"watch": watch} if watch is not None else {}))}
 
         from .output_capture import OutputCapture
         capture = OutputCapture()
@@ -458,6 +566,19 @@ class LocalHostTransport:
                 with contextlib.suppress(Exception):
                     proc.stdin.close()
 
+        passed: list[str] = []
+
+        async def look() -> None:
+            while watch is not None and not passed:
+                await asyncio.sleep(LOOK_SECONDS)
+                if proc.returncode is not None:     # what it left running may hold its output open
+                    await asyncio.to_thread(watch.end)
+                    return
+                if (reason := await asyncio.to_thread(watch.over)):
+                    passed.append(reason)
+                    await stop()
+
+        looking = asyncio.create_task(look())
         try:
             (out_head, out_tail, out_total), (err_head, err_tail, err_total), _fed = await asyncio.wait_for(
                 asyncio.gather(
@@ -469,7 +590,7 @@ class LocalHostTransport:
             )
             await asyncio.wait_for(proc.wait(), timeout=bounded)
         except TimeoutError:
-            reaped = await self._kill(proc, group=process_group)
+            reaped = await stop()
             terminal_checkpoint = await finalize(reaped=reaped)
             return {
                 "ok": False,
@@ -478,18 +599,30 @@ class LocalHostTransport:
                 "duration": round(time.monotonic() - start, 3),
                 "timeout": bounded,
                 "argv_sha256": fingerprint,
+                **(network.report() if network else {}),
                 **({"checkpoint": terminal_checkpoint} if terminal_checkpoint else {}),
             }
         except asyncio.CancelledError:
-            reaped = await self._kill(proc, group=process_group)
+            reaped = await stop()
             await finalize(reaped=reaped)
             raise
+        finally:
+            looking.cancel()
+        late = False
+        if watch is not None:
+            await asyncio.to_thread(watch.end)
+            late = not passed and await asyncio.to_thread(watch.overgrown)
         terminal_checkpoint = await finalize(reaped=True)
         stdout = render_capped(out_head, out_tail, out_total, max_content_bytes=cap, label="STDOUT")
         stderr = render_capped(err_head, err_tail, err_total, max_content_bytes=cap, label="STDERR")
         exit_code = proc.returncode if isinstance(proc.returncode, int) else -1
+        if limits is not None and limits.storage_mb is not None and exit_code == -signal.SIGXFSZ:
+            passed, late = passed or ["storage_limit"], False
+        elif late:
+            passed = ["storage_limit"]
         return {
-            "ok": exit_code == 0,
+            "ok": exit_code == 0 and not passed,
+            **({"reason": passed[0], "detail": watch.said("storage_late" if late else passed[0])} if passed else {}),
             "exit_code": exit_code,
             "stdout": stdout.text,
             "stdout_capture": capture.seal(cap, successful=exit_code == 0),
@@ -498,14 +631,13 @@ class LocalHostTransport:
             "duration": round(time.monotonic() - start, 3),
             "cwd": str(workdir),
             "argv_sha256": fingerprint,
+            **(network.report() if network else {}),
             **({"checkpoint": terminal_checkpoint} if terminal_checkpoint else {}),
         }
 
     @staticmethod
     async def _kill(proc: Any, *, group: bool = False) -> bool:
         if group and os.name == "posix" and isinstance(getattr(proc, "pid", None), int):
-            import signal
-
             with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(ProcessLookupError, OSError):
@@ -530,13 +662,19 @@ class LocalHostTransport:
             sys32 = Path(env_str("SYSTEMROOT") or r"C:\Windows") / "System32" / "taskkill.exe"
             taskkill = shutil.which("taskkill") or (str(sys32) if sys32.is_file() else None)
             if taskkill:
-                with contextlib.suppress(Exception):
+                try:
                     killer = await asyncio.create_subprocess_exec(
                         taskkill, "/F", "/T", "/PID", str(proc.pid),
                         stdout=asyncio.subprocess.DEVNULL,
                         stderr=asyncio.subprocess.DEVNULL,
                     )
                     await asyncio.wait_for(killer.wait(), timeout=3)
+                except asyncio.CancelledError:       # stopped a second time: at least the program itself ends now
+                    with contextlib.suppress(ProcessLookupError, OSError):
+                        proc.kill()
+                    raise
+                except Exception:                    # the program itself is ended below
+                    logger.warning("what a command started could not be ended with it", exc_info=True)
         with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
         try:

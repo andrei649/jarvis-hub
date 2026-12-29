@@ -53,7 +53,7 @@ it('rehydrates an empty selected session and sends through its reviewed Ollama r
   expect(requests.some(row=>row.path.endsWith('/composer/status')||row.path.endsWith('/composer/describe'))).toBe(false);
   await act(async()=>releaseMemory(new Response(JSON.stringify({session:'empty_session',turns:[]}))));
   expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('empty_session');
-  await attach();
+  // The picture attached before the page knew its chat's name stays, so it is not attached again.
   await waitFor(()=>expect(requests.some(row=>row.path.endsWith('/selected-prepare'))).toBe(true));
   const prepare=requests.find(row=>row.path.endsWith('/selected-prepare'))!;
   expect(JSON.parse(prepare.body!)).toMatchObject({agent:'jarvis',session_id:'empty_session',image_digests:['00'.repeat(32)]});

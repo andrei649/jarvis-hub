@@ -16,18 +16,23 @@ via the back-ref so the public surface stays byte-compatible.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import math
 # Telegram destinations use the shared channels.outbound resolver.
 import time
 from collections.abc import Mapping
-from datetime import datetime
+from functools import partial
 
+from . import child_terminal, owner_clock, subagent_files, worktrees
 from .autonomy import TaskExecutor
-from .autonomy.inbox import build_decision_card
+from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card, chosen_language
 from .autonomy.queue import LEARNING_PROPOSAL_KINDS
-from .autonomy.worker import is_night_window
+from .autonomy.worker import is_night_window, night_tier_cap
+from .environments import terminal_sessions
+from .environments.processes import MAX_MINUTES
+from .environments.remote_jobs import MAX_OUTPUT_MB, OUTPUT_MB
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 from .system_profiles import active_posture
 from .workflows.pending_queue import WorkflowPendingQueue
@@ -69,8 +74,14 @@ _TRUSTED_TOOL_RPC_KINDS = frozenset({
     # H313 — speaking into a room presents through the kernel-mediated
     # media.present facade, only from the owner-accepted durable row.
     "toolrpc.speak",
+    # H524 — a sound clip whose text leaves this computer, only from the row the owner accepted.
+    "toolrpc.text_to_speech",
     "toolrpc.browser_run",
 })
+#: Seen on the owner's screen, heard in the house or sent to a speech service: only a person's accept runs these.
+_PERSON_ACCEPTED_KINDS = frozenset({"toolrpc.desktop_run", "toolrpc.speak", "toolrpc.text_to_speech"})
+#: One card, a bounded list of steps the owner read: the loop breaker counts each plan, not each of its steps.
+_PLAN_KINDS = frozenset({"toolrpc.desktop_run", "toolrpc.browser_run"})
 
 logger = logging.getLogger("jarvis.orchestrator")
 # Hermes absorption 5a — rows one research task hands back from the web search plugin.
@@ -87,6 +98,19 @@ async def ack_learning_proposal(task) -> dict:
                 "activated": False,
                 "note": "Review recorded. Activate the agent separately through Learning."}
     return {"status": "refused", "reason": "unsupported_learning_proposal_kind", "applied": False}
+
+
+#: Notices the hub files on its own (observer, event watchers, log scans, technology scout).
+#: Their text can come from a mailbox or a web page, so nothing may act on it: without a
+#: handler of their own ``monitor.*`` would match the ``monitor`` web search and a scout
+#: finding would become a model turn.
+NOTICE_KINDS = ("monitor.alert", "monitor.recovery", "monitor.log_spike",
+                "monitor.log_trend", "monitor.log_daily", "tech_scout.finding")
+
+
+async def record_notice(task) -> dict:
+    """The task row is the notice; running it does nothing else."""
+    return {"status": "noop", "kind": task.kind, "note": "Notice recorded. Nothing else ran."}
 
 
 _DESKTOP_RUN_SCHEMA = {
@@ -144,13 +168,20 @@ def _desktop_driver_actions() -> tuple[str, frozenset]:
     return seen[1], seen[2]
 
 
+def _refuse_at_closed_door(worker, actor: str, kind: str) -> None:
+    """H676: at a door the owner set to refuse, say so before the Action Kernel's shorter no."""
+    refuse = getattr(worker, 'refuse_at_closed_door', None)
+    if callable(refuse):
+        refuse(actor, kind)
+
+
 def _desktop_run_overrides() -> dict:
     """H296 — desktop_run names the step actions both its validator (the table
     ``validate_desktop_run_args`` checks) and this host's driver accept, or says why
     every call is refused: the desktop flags are off, or the host has no driver."""
     from copy import deepcopy
 
-    from .desktop_operator import _DESKTOP_ARG_RULES
+    from .desktop_operator import _DESKTOP_ARG_RULES, DESKTOP_ARGS_HELP
     from .routers.multimodal import desktop_host_enabled
 
     if not desktop_host_enabled():
@@ -162,6 +193,7 @@ def _desktop_run_overrides() -> dict:
                                "so every call is refused."}
     steps = deepcopy(_DESKTOP_RUN_SCHEMA["properties"]["steps"])
     steps["items"]["properties"]["action"]["enum"] = sorted(set(_DESKTOP_ARG_RULES) & actions)
+    steps["items"]["properties"]["args"]["description"] = DESKTOP_ARGS_HELP
     return {"properties": {"steps": steps}}
 
 
@@ -177,6 +209,7 @@ class AutonomyCoordinator:
         self._orch = orchestrator
         self._kanban_dispatcher = None
         self._kanban_network_adapter = None
+        self._board_updates = None
         self._reason_windows = {}
         self._reason_prompts = {}
         self._reason_clock = time.monotonic
@@ -191,6 +224,15 @@ class AutonomyCoordinator:
 
             self._kanban_dispatcher = KanbanDispatcher(self._orch)
         return self._kanban_dispatcher
+
+    def board_updates(self):
+        """What tells the owner about the cards a chat subscribed to."""
+        dispatcher = self.kanban_dispatcher()
+        if self._board_updates is None or self._board_updates.dispatcher is not dispatcher:
+            from .kanban.notifier import BoardUpdates
+
+            self._board_updates = BoardUpdates(dispatcher)
+        return self._board_updates
 
     def kanban_network(self):
         """Share the URL approval adapter between ToolRPC and queued execution."""
@@ -259,11 +301,12 @@ class AutonomyCoordinator:
                     return await prompts.notify(task, tg, int(owner))
                 pending_group = getattr(queue, 'pending_group', None)
                 group = pending_group(task.id) if callable(pending_group) else None
-                card = build_decision_card(task, group=group) if group is not None else build_decision_card(task)
+                card = build_decision_card(task, group=group, lang=await asyncio.to_thread(chosen_language))
                 return await tg.send_card(int(owner), card)
 
             self._orch.autonomy.notifier = self._away_notifier(base, exclude={"telegram"})
             tg.on_callback = self._on_callback
+            self._wire_card_prompts(tg)
             tg.on_decision_reason = self._on_reason_reply
             # H117: the poll loop asks this (it has no side effects) whether a reply is a
             # reason, and runs the hook above in the chat's lane only when it is.
@@ -276,6 +319,15 @@ class AutonomyCoordinator:
             logger.info(
                 "Autonomy decision inbox wired to Telegram (H34.2 away-notify via escalation)"
             )
+
+    def _wire_card_prompts(self, channel):
+        """H487: the owner's taps on a tool card, and (off by default) its announcement."""
+        from .autonomy.card_prompts import ToolCardPrompts
+
+        prompts = getattr(self, "_card_prompts", None)
+        if prompts is None:
+            prompts = self._card_prompts = ToolCardPrompts(self)
+        prompts.install(channel)
 
     def _wire_owner_once_prompts(self):
         """Enroll the current reply transport before native intake can settle DENY."""
@@ -335,17 +387,9 @@ class AutonomyCoordinator:
         the ``autonomy.escalation_channels`` allowlist), rebuilt per call so
         channel (re)starts and setting changes are always reflected.
         """
-        from .autonomy.escalation import EscalationRouter
+        from .autonomy.escalation import EscalationRouter, chosen_channels
 
-        channels = getattr(self._orch, "channels", {}) or {}
-        allow = None
-        try:
-            allow = (self._orch._runtime_settings.get("autonomy", {}) or {}).get(
-                "escalation_channels"
-            )
-        except Exception:
-            allow = None
-        return EscalationRouter(channels, allow=allow)
+        return EscalationRouter(getattr(self._orch, "channels", {}) or {}, allow=chosen_channels(self._orch))
 
     def _away_notifier(self, base, *, exclude=None):
         """Wrap a base decision-card notifier with presence-aware away routing."""
@@ -381,8 +425,16 @@ class AutonomyCoordinator:
                 task_id,
             )
             return None
+        if action in UNBOUND_APPROVALS:
+            # H065: this tap names no exact request, only a task id; approving is the shown
+            # request's own button (card_prompts), bound to what the owner read.
+            logger.info("Telegram approval of task #%s without its request shown: not applied", task_id)
+            return None
+        from .autonomy.decision_reasons import Responder, responder_scope
+
         try:
-            task = await self._orch.autonomy.apply_decision(task_id, action, decided_by="telegram")
+            with responder_scope(Responder.telegram(user_id, chat_id)):
+                task = await self._orch.autonomy.apply_decision(task_id, action, decided_by="telegram")
             windows = getattr(self, "_reason_windows", {})
             windows.pop((str(chat_id), str(user_id)), None)
             if action == "reject" and isinstance(getattr(task, "human_decision", None), dict):
@@ -587,6 +639,23 @@ class AutonomyCoordinator:
             logger.warning("approval mode sync failed; the live policy is unchanged", exc_info=True)
             return "unknown"
 
+    async def watch_boards(self):
+        """Look after the Kanban boards once a tick: lost workers, parked cards whose date has come,
+        cards that no longer wait for another one (H037), and what subscribers have not heard (H323).
+        Apart from :meth:`loop`, which waits for the work it starts: a card's date comes while a worker
+        is busy too. It starts no work."""
+        while True:
+            await asyncio.sleep(autonomy_tick_seconds(self._orch))
+            from agents.core import estop
+            if estop.check_paused("kanban", logger):
+                continue
+            try:
+                if self._orch.get_setting("llm.kanban", False) is True:
+                    await self.kanban_dispatcher().watch()
+                    await self.board_updates().deliver()
+            except Exception:
+                logger.warning("The Kanban boards could not be looked after", exc_info=True)
+
     async def loop(self):
         """Periodically run approved autonomy tasks (the self-tasking worker).
 
@@ -639,11 +708,8 @@ class AutonomyCoordinator:
                         )
                 max_tier = None
                 await self._maybe_reclaim_worktrees()      # G18 (H474): at most hourly, off by default
-                if self._orch.get_setting("autonomy.night_shift", False):
-                    start = int(self._orch.get_setting("autonomy.night_start", 23) or 23)
-                    end = int(self._orch.get_setting("autonomy.night_end", 6) or 6)
-                    if is_night_window(datetime.now().hour, start, end):
-                        max_tier = 1  # reversible/read-only only
+                # Reversible/read-only only during the night shift.
+                max_tier = night_tier_cap(self._orch.get_setting, owner_clock.at().hour)
                 dispatch_settings_unavailable = False
                 try:
                     dispatch_enabled = amode not in ("off", "unknown") and all(
@@ -667,9 +733,12 @@ class AutonomyCoordinator:
                     )
                 else:
                     await self._orch.autonomy.tick(max_tier=max_tier)
+                await self._continue_subagents()
                 try:
                     if dispatch_enabled:
-                        await self.kanban_dispatcher().tick()
+                        board = self.kanban_dispatcher()
+                        board.plans_beside = True
+                        await board.tick()
                 except Exception:
                     logger.warning("Kanban dispatcher intake failed", exc_info=True)
                 # Proactive passes self-generate new tasks — paused entirely in OFF mode.
@@ -688,7 +757,7 @@ class AutonomyCoordinator:
                 if self._orch.reflector and self._orch.get_setting(
                     "system.reflection_enabled", True
                 ):
-                    if is_night_window(datetime.now().hour, start=22, end=7):
+                    if is_night_window(owner_clock.at().hour, start=22, end=7):
                         await self._orch.reflector.run(enabled=True)
                 # Nightly skill curator (H20.5) — same night window as reflection,
                 # additionally gated by the learning-loop master flag (default OFF).
@@ -698,7 +767,7 @@ class AutonomyCoordinator:
                     _cur is not None
                     and _cog is not None
                     and _cog.sub_enabled("review_enabled")
-                    and is_night_window(datetime.now().hour, start=22, end=7)
+                    and is_night_window(owner_clock.at().hour, start=22, end=7)
                 ):
                     # H027: lifecycle effects use the same journal and live kernel
                     # as owner operations. Pause affects scheduling; already
@@ -750,15 +819,42 @@ class AutonomyCoordinator:
             kwargs["title"] = AutonomyWorker._delegated_title(kwargs["title"])[0]
         return self._orch.autonomy_queue.enqueue(*args, **kwargs)
 
+    def _job_script_problem(self):
+        """Why no scheduled script can run, or None. Asked before a run is spent (H452): the
+        approved command is refused without the Action Kernel, so asking for it would be pointless."""
+        from .env_config import env_flag
+
+        off = [flag for flag in ('JARVIS_TERMINAL_TARGETS', 'JARVIS_TERMINAL_LOCAL_HOST', 'JARVIS_ACTION_KERNEL')
+               if not env_flag(flag)]
+        if off:
+            return f'scheduled scripts need {" and ".join(off)} set to 1 in the hub environment, then a restart'
+        return self._job_task_problem() and 'governed local terminal script intake is unavailable'
+
+    def _job_task_problem(self):
+        if callable(getattr(getattr(self._orch, 'autonomy', None), 'govern_enqueue', None)):
+            return None
+        return 'governed scheduled-task intake is unavailable'
+
+    def _bind_job_intake(self):
+        """Give the owner's jobs their way into the approval queue, and the question whether it is open."""
+        jobs = getattr(self._orch, 'jobs', None)
+        queue = getattr(self._orch, 'autonomy_queue', None)
+        if callable(getattr(jobs, 'bind_scripts', None)) and queue is not None:
+            jobs.bind_scripts(submit=self._submit_job_script, get=queue.get,
+                              find=lambda origin: queue.list(origin=origin, limit=2),
+                              problem=self._job_script_problem)
+        if callable(getattr(jobs, 'bind_task_intake', None)):
+            jobs.bind_task_intake(submit=self._submit_job_task, problem=self._job_task_problem)
+
     def _submit_job_script(self, payload, origin):
         """A scheduler proposal gets a new ask-tier task, never a standing grant."""
         from .autonomy.jobs_scripts import ScriptSubmissionRefused
         from .env_config import env_flag
 
-        worker = getattr(self._orch, 'autonomy', None)
         if (not env_flag('JARVIS_TERMINAL_TARGETS') or not env_flag('JARVIS_TERMINAL_LOCAL_HOST')
-                or not callable(getattr(worker, 'govern_enqueue', None))):
+                or self._job_task_problem()):
             raise ScriptSubmissionRefused('governed local terminal script intake is unavailable')
+        worker = self._orch.autonomy
         if payload.get('tool') != 'terminal_run' or payload.get('args', {}).get('target') != 'local-host':
             raise ScriptSubmissionRefused('scheduled scripts require the governed local terminal')
         return worker.govern_enqueue(agent='jarvis', kind='toolrpc.terminal_run',
@@ -767,11 +863,10 @@ class AutonomyCoordinator:
 
     def _submit_job_task(self, **kwargs):
         """An unattended job may propose one ASK task through the live worker only."""
-        worker = getattr(self._orch, 'autonomy', None)
-        enqueue = getattr(worker, 'govern_enqueue', None)
-        if not callable(enqueue):
-            raise RuntimeError('governed scheduled-task intake is unavailable')
-        return enqueue(**kwargs)
+        problem = self._job_task_problem()
+        if problem:
+            raise RuntimeError(problem)
+        return self._orch.autonomy.govern_enqueue(**kwargs)
 
     def _session_trust_check(self):
         """H443 — ``session_id -> "clean" | "unproven" | "unclean"``: a conversation's
@@ -844,6 +939,18 @@ class AutonomyCoordinator:
 
             return _consent_terminal_marker(task_id) and consent_current(task_id)
 
+        def _rule_terminal_approval(task):
+            # H482: a command rule's approval counts only while the rule still covers the
+            # exact command, read again each time this is asked.
+            rules = getattr(getattr(self._orch, 'autonomy', None), 'command_rules', None)
+            return rules is not None and rules.still_allowed(task) is True
+
+        def _chat_edit_allowed(task):
+            # H066: read again at the last moment, so a permission revoked or ended while the
+            # edit was on its way does not run it.
+            edits = getattr(getattr(self._orch, 'autonomy', None), 'chat_edits', None)
+            return edits is not None and edits.still_allowed(task) is True
+
         def _approved_execution_context(context, task):
             """Trust only the TaskExecutor turn whose durable row is running."""
             if context is not execution_token:
@@ -880,7 +987,14 @@ class AutonomyCoordinator:
                         and queue.validate_mediated_execution(task, fingerprint))
                 except Exception:
                     return False
-            if persisted.kind in {'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'} and queue.mediation_mode != 'off':
+            if persisted.kind in _PERSON_ACCEPTED_KINDS:
+                from .autonomy.worker import MACHINE_DECIDERS
+
+                if str(persisted.decided_by or "").strip().lower() in MACHINE_DECIDERS:
+                    return False
+            if (persisted.kind in _PERSON_ACCEPTED_KINDS | {
+                    'toolrpc.file_write', 'toolrpc.file_patch', 'toolrpc.file_delete'}
+                    and queue.mediation_mode != 'off'):
                 worker = getattr(self._orch, 'autonomy', None)
                 if queue.mediation_mode != 'enforce' or getattr(worker, 'queue', None) is not queue:
                     return False
@@ -920,7 +1034,19 @@ class AutonomyCoordinator:
                      or (persisted.kind == 'toolrpc.terminal_run'
                          and _consent_terminal_marker(task_id)
                          and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
-                         and _consent_terminal_approved(task_id)))
+                         and _consent_terminal_approved(task_id))
+                     or (persisted.kind == 'toolrpc.terminal_run'
+                         and persisted.decision == 'command-rule'
+                         and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
+                         and _rule_terminal_approval(persisted))
+                     or (persisted.kind in {'toolrpc.file_write', 'toolrpc.file_patch'}
+                         and persisted.decision == 'smart-approve'
+                         and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
+                         and _smart_terminal_approved(task_id))
+                     or (persisted.kind in {'toolrpc.file_write', 'toolrpc.file_patch'}
+                         and persisted.decision == 'session-grant'
+                         and queue.execution_fingerprint(persisted) == queue.execution_fingerprint(task)
+                         and _chat_edit_allowed(persisted)))
                 and bool(persisted.decided_by)
                 and str(persisted.decided_by).lower() != "policy"
                 and persisted.payload == getattr(task, "payload", None)
@@ -940,12 +1066,14 @@ class AutonomyCoordinator:
         from .image_generation_runtime import LocalImageRuntime, is_image_task
         from .video_analysis import is_video_task
         from .image_tool_dispatcher import INPUT_SCHEMA, ImageToolDispatcher
+        from .llm import gpu_handoff
 
         image_runtime = LocalImageRuntime(
             queue=getattr(self._orch, "autonomy_queue", None),
             approved_task=_APPROVED_TASK.get,
             authorizer=action_kernel,
             enqueue=self._governed_enqueue,
+            handoff=lambda **picture: gpu_handoff.for_picture(self._orch, **picture),
         )
         image_dispatcher = ImageToolDispatcher(
             image_runtime, cloud_runtime=lambda: getattr(self._orch, "cloud_images", None),
@@ -965,23 +1093,48 @@ class AutonomyCoordinator:
                 lambda attempt, target, operation, outcome: queue.record_file_mutation_outcome(
                     task, origin_id, attempt, target, operation, outcome),
             )
+        # A gated call is checked as ``tool.rpc`` and queued as ``toolrpc.<name>``. Behind the
+        # worker's bridge the check must not be left as the decision for that card.
+        worker = getattr(self._orch, "autonomy", None)
+        call_kernel = action_kernel
+        if action_kernel is not None and action_kernel == getattr(worker, "kernel_gate", None):
+            call_kernel = getattr(worker, "kernel_admission", action_kernel)
+        def _conversation_lookup(task):
+            from .session_continuation import current_instance
+
+            queue = getattr(self._orch, 'autonomy_queue', None)
+            asked = queue.execution_conversation(task) if queue is not None else None
+            if asked is None:
+                return None
+            session, instance = asked
+            # A conversation that ended since keeps its spend, and its consent is over.
+            live = current_instance(getattr(self._orch, 'checkpoints', None), session) == instance
+            return session, instance if live else ''
         server = ToolRPCServer(
             secret_broker=getattr(self._orch, "secret_broker", None),
             enqueue=self._governed_enqueue,
             audit=getattr(self._orch, "intent_log", None),
-            kernel=action_kernel,
+            kernel=call_kernel,
             execution_context_check=_approved_execution_context,
             file_origin_lookup=_file_origin_lookup,
+            conversation_lookup=_conversation_lookup,
         )
+        from .session_checkouts import SessionCheckouts
+
+        server.checkouts = SessionCheckouts(self._orch)
         from .channels.pending_input_runtime import register_clarify_tool
 
         register_clarify_tool(server, self._orch)
+        from .channels.send_tool import register_channel_send_tool
+
+        register_channel_send_tool(server, self._orch)
         server.register_tool(
             "image_generate", image_dispatcher.execute, gated=True,
             description="Propose one image: local ComfyUI by default, or explicit paid OpenAI cloud generation; human approval required.",
             input_schema=INPUT_SCHEMA, capability_id="tool:image_generate",
             preflight=image_dispatcher.preflight, trusted_execution=True,
             gated_intake=image_dispatcher.intake,
+            schema_overrides=image_dispatcher.schema_overrides,       # H296
         )
         from .creative.video_generation import register_video_tool  # G19 (H516)
         register_video_tool(server, lambda: getattr(self._orch, "cloud_videos", None), _APPROVED_TASK.get)
@@ -1002,6 +1155,15 @@ class AutonomyCoordinator:
             except Exception:
                 return False
 
+        def _browser_emergency_stopped():
+            from .estop import is_engaged
+
+            kill = getattr(self._orch, 'kill_switch', None)
+            try:
+                return is_engaged() or (kill is not None and bool(kill.is_halted('global')))
+            except Exception:
+                return True
+
         browser_tool = BrowserRuntime(
             queue=getattr(self._orch, 'autonomy_queue', None),
             approved_task=_APPROVED_TASK.get,
@@ -1013,6 +1175,8 @@ class AutonomyCoordinator:
             control_current=_browser_control_current,
             revalidator=getattr(getattr(self._orch, 'autonomy', None),
                                 'kernel_dispatch_current', None),
+            attached_browsers=lambda: getattr(self._orch, 'browser_broker', None),
+            emergency_stopped=_browser_emergency_stopped,
         )
         if local_browser_ready(kernel=action_kernel, queue=browser_tool.queue,
                                fixture_origin=_browser_fixture_origin):
@@ -1023,6 +1187,7 @@ class AutonomyCoordinator:
                 consent_revision="nerva.browser_run.v1",
                 preflight=browser_tool.preflight, trusted_execution=True,
                 gated_intake=browser_tool.intake, parallel_safe=False,
+                schema_overrides=browser_tool.schema_overrides,       # H296
                 untrusted_output=True, max_result_bytes=20_000,
             )
         from .env_config import env_flag
@@ -1044,6 +1209,7 @@ class AutonomyCoordinator:
                 input_schema=VIDEO_INPUT_SCHEMA, capability_id="tool:video_analyze",
                 preflight=video_tool.preflight, classifier=video_tool.classifier,
                 trusted_execution=True, gated_intake=video_tool.intake,
+                schema_overrides=video_tool.schema_overrides,         # H296
                 untrusted_output=True,
                 max_result_bytes=16_384,
             )
@@ -1069,6 +1235,16 @@ class AutonomyCoordinator:
             interrupt_budget=lambda: getattr(
                 getattr(self._orch, "autonomy", None), "budget", None),
             audit=lambda: getattr(self._orch, "intent_log", None),
+        )
+        # H524 — a sound clip as a file: at once with a voice of this computer, on a card with any other.
+        from .paths import data_path
+        from .voice.clip_tool import Clips, register_clip_tool
+
+        clips = server.sound_clips = Clips(data_path("media") / "clips_asked.json")     # read by session_background
+        register_clip_tool(
+            server, approved_task=_APPROVED_TASK.get,
+            execution_check=lambda task: _approved_execution_context(execution_token, task),
+            authorizer=action_kernel, enqueue=self._governed_enqueue, clips=clips,
         )
 
         from .tool_recovery import reviewed_read
@@ -1131,10 +1307,22 @@ class AutonomyCoordinator:
             )
 
         def _desktop_preflight(args):
+            from .desktop_drivers.contract import DETAILS
+            from .desktop_session import desktop_session
+            from .routers.multimodal import desktop_launch_refusal
+            from .tool_rpc import checking_a_card
+
             try:
-                return validate_desktop_run_args(args)
+                proposal = validate_desktop_run_args(args)
             except DesktopProposalError as exc:
-                raise ToolRPCValidationError(exc.reason) from None
+                raise ToolRPCValidationError(exc.reason, detail=exc.detail) from None
+            # Before a card is raised only: an accepted one answers for each of its steps.
+            if desktop_session().human and not checking_a_card():
+                raise ToolRPCValidationError("human_control", detail=DETAILS["human_control"])
+            refused = desktop_launch_refusal(proposal["steps"])
+            if refused is not None:
+                raise ToolRPCValidationError(refused["reason"], detail=refused.get("detail", ""))
+            return proposal
 
         server.register_tool(
             "desktop_run",
@@ -1167,7 +1355,7 @@ class AutonomyCoordinator:
                 persisted.status == "running"
                 and persisted.kind == "toolrpc.terminal_run"
                 and persisted.autonomy_level == "ask"
-                and (_human_terminal_approval(persisted)
+                and (_human_terminal_approval(persisted) or _rule_terminal_approval(persisted)
                      or (persisted.decision == 'smart-approve' and _smart_terminal_approved(task_id))
                      or (_owner_terminal_marker(task_id) and _owner_terminal_approved(task_id))
                      or (_consent_terminal_marker(task_id) and _consent_terminal_approved(task_id)))
@@ -1188,7 +1376,8 @@ class AutonomyCoordinator:
             from .tool_rpc import current_tool_actor
 
             if task is not None and (_smart_terminal_marker(task_id) or _owner_terminal_marker(task_id)
-                                     or _consent_terminal_marker(task_id)):
+                                     or _consent_terminal_marker(task_id)
+                                     or task.decision == 'command-rule'):
                 from .autonomy.approval_judge import action_is_tainted
 
                 if (not kernel_enabled()
@@ -1222,7 +1411,8 @@ class AutonomyCoordinator:
             registration_snapshot = (trusted_registration_key('terminal_run', terminal_spec)
                                      if terminal_spec is not None else None)
             manual_task = (approved if approved is not None
-                           and _human_terminal_approval(approved) else None)
+                           and (_human_terminal_approval(approved)
+                                or _rule_terminal_approval(approved)) else None)
             manual_queue = getattr(self._orch, 'autonomy_queue', None)
             manual_mode = getattr(manual_queue, 'mediation_mode', None)
             manual_fingerprint = (manual_queue.execution_fingerprint(manual_task)
@@ -1259,7 +1449,12 @@ class AutonomyCoordinator:
                 except Exception:
                     return False
 
+            stored = getattr(approved, 'payload', None)
+            child_tree = (stored[child_terminal.KEY] or {}) if isinstance(stored, dict) and child_terminal.KEY in stored else None
+
             def current_request(task_id, request):
+                if child_tree is not None and not child_terminal.current(child_tree):
+                    return False
                 if approved is not None and isinstance(approved.payload, dict) and 'kanban_child' in approved.payload:
                     from .kanban.workspace_context import current_workspace
 
@@ -1309,11 +1504,28 @@ class AutonomyCoordinator:
                 if binding is None or args.get('target') != 'local-host' or args.get('cwd') != str(binding.cwd):
                     return {'ok': False, 'reason': 'kanban_terminal_execution_unbound'}
                 child_transport = LocalHostTransport([binding.cwd], default_timeout=default_timeout())
+            elif child_tree is not None:                    # H402: the card named the sub-agent's own tree
+                from .environments.local_transport import default_timeout
+
+                if getattr(self._target_registry().snapshot(args.get("target")), "backend", "") != "local":
+                    return {"ok": False, "reason": "child_tree_target",
+                            "detail": "A sub-agent's command runs only in its own copy of the project, on this computer. Nothing ran."}
+                if not await asyncio.to_thread(child_terminal.current, child_tree):
+                    return {"ok": False, "reason": child_terminal.CHANGED, "detail": child_terminal.CHANGED_DETAIL}
+                child_transport = child_terminal.transport(child_tree, timeout=default_timeout())
+
+            # H138: a line of a terminal the owner has open gets a terminal around it and shows there.
+            line = None
+            if isinstance(stored, dict) and terminal_sessions.KEY in stored:
+                try:
+                    line = terminal_sessions.of(self._orch).run_of(approved)
+                except terminal_sessions.TerminalRefused as refused:
+                    return {"ok": False, "reason": refused.reason, "detail": str(refused)}
 
             runner = GovernedTargetRunner(
                 self._target_registry(),
                 getattr(self._orch, "sandbox", None),
-                local_transport=child_transport,
+                local_transport=child_transport if line is None else line.transport,
                 authorizer=action_kernel,
                 approval_check=_durable_terminal_approval,
                 request_check=current_request,
@@ -1324,18 +1536,42 @@ class AutonomyCoordinator:
                 consent_kernel_check=getattr(worker, 'kernel_dispatch_current', None),
                 legacy_kernel_check=getattr(worker, 'kernel_dispatch_current', None),
                 checkpoint_origin_lookup=checkpoint_origin_lookup,
+                holds_key=getattr(getattr(self._orch, "credential_boundary", None),
+                                  "holds_known_value", None),
+                processes=getattr(self._orch, "processes", None) if line is None else line,
+                password=partial(worker.sudo_passwords.take, approved)
+                if approved is not None and getattr(worker, "sudo_passwords", None) is not None else None,
             )
             from .action_origin import bind_action_origin, reset_action_origin
 
+            # D05: which checkouts it changes is known by comparing them; only this computer's.
+            local = getattr(self._target_registry().snapshot(args["target"]), "backend", "") == "local"
+            before = await asyncio.to_thread(server.checkouts.before_command, approved_task_id, args["command"],
+                                             args.get("cwd"), child_tree) if local else None
             origin_token = bind_action_origin(getattr(approved, 'origin', 'generated'))
+            result = {}
             try:
-                result = await runner.run(
-                    target=args["target"], agent=getattr(approved, 'agent', ''),
-                    command=args["command"], approved_task_id=approved_task_id,
-                    cwd=args.get("cwd"), timeout=args.get("timeout"),
-                )
+                # A sub-agent may have ended by now: no reclaim takes its tree while the command runs.
+                with (worktrees.lease(child_tree["path"]) if child_tree is not None else
+                      terminal_sessions.counted() if line is not None else contextlib.nullcontext()):
+                    result = await runner.run(
+                        target=args["target"], agent=getattr(approved, 'agent', ''),
+                        command=args["command"], approved_task_id=approved_task_id,
+                        cwd=args.get("cwd"), timeout=args.get("timeout"),
+                        background_minutes=args.get("background_minutes"), ready_port=args.get("ready_port"),
+                        ready_path=args.get("ready_path"), background_output_mb=args.get("background_output_mb"),
+                    )
+                if child_tree is not None and "exit_code" in result:
+                    result = {**result, "branch": child_tree["branch"], "confined": child_terminal.RAN}
             finally:
                 reset_action_origin(origin_token)
+                if line is not None:
+                    line.finish(result)
+                if result.get("process_id"):           # H302: what it changed is known once it ended
+                    self._orch.processes.when_ended(result["process_id"], lambda _record: asyncio.ensure_future(
+                        asyncio.to_thread(server.checkouts.record_command, approved_task_id, before)))
+                else:
+                    await asyncio.to_thread(server.checkouts.record_command, approved_task_id, before)
             from .security.log_redaction import SecretRedactionFilter
 
             output_redactor = SecretRedactionFilter()
@@ -1352,10 +1588,12 @@ class AutonomyCoordinator:
 
             if approved_task_id is not None and args.get("cwd"):
                 await asyncio.to_thread(project_context.note_terminal, approved_task_id, result, args["cwd"])
-            if approved_task_id is not None and args.get("cwd"):
+            if approved_task_id is not None:
                 # G5 — a finished verify command is evidence (passive; never changes the result).
+                from .environments.local_transport import default_roots
                 from .verify import evidence as verify_evidence
 
+                args = {**args, "cwd": args.get("cwd") or (str(default_roots()[0]) if local else None)}
                 try:
                     await asyncio.to_thread(verify_evidence.record_terminal, approved_task_id, args, result,
                                             audit=getattr(self._orch, "intent_log", None))
@@ -1379,6 +1617,9 @@ class AutonomyCoordinator:
                     raise ToolRPCValidationError('kanban_terminal_execution_unbound') from exc
             else:
                 child = None
+            if child is not None and args.get("background_minutes") is not None:
+                raise ToolRPCValidationError("background_unsupported", detail="A board worker's command ends with its card, so it "
+                                                                              "cannot stay in the background. Nothing ran.")
             from .approval_outcomes import tool_approval_scope
             from .autonomy.approval_grouping import model_request_scope
             from .autonomy.consent_registration import trusted_registration_key
@@ -1389,9 +1630,13 @@ class AutonomyCoordinator:
                 raise ToolRPCValidationError('terminal_intake_unavailable')
             self._wire_owner_once_prompts()
             self._wire_consent_prompts()
-            title = "Tool 'terminal_run' via RPC"
+            from .subagents import delegated_title
+
+            title = delegated_title("Tool 'terminal_run' via RPC")
             payload = {'tool': 'terminal_run', 'target': 'terminal_run', 'args': dict(args),
-                       **child_adapter.payload(child)}
+                       **child_adapter.payload(child), **(child_terminal.request_facts() if child is None else {}),
+                       **terminal_sessions.request_facts()}
+            _refuse_at_closed_door(worker, actor, 'toolrpc.terminal_run')
             # Production worker intake owns the bridge and creates one exact
             # typed Action; do not leave a broad tool.rpc decision for that CAS.
             if action_kernel is not None and kernel_enabled():
@@ -1431,6 +1676,18 @@ class AutonomyCoordinator:
 
             project_context.note_task(task_id)
             verify_evidence.note_task(task_id)   # G5: its result counts for this session
+            server.checkouts.note_task(task_id)
+            subagent_files.note_asked("terminal_run", args, task_id)        # H197
+            if args.get("background_minutes") is not None:
+                from .subagents import conversation_origin
+
+                from .environments.local_transport import default_roots
+                from .verify.project import app_root
+
+                # H588: a folder of another machine is no project of this one.
+                here = getattr(self._target_registry().snapshot(args.get("target")), "backend", "") == "local"
+                self._orch.processes.asked_in(task_id, conversation_origin(), app_root(
+                    args["command"], args.get("cwd") or default_roots()[0]) if here else "")
             return task_id
 
         async def _terminal_review(actor, args, task_id):
@@ -1439,6 +1696,12 @@ class AutonomyCoordinator:
             worker = getattr(self._orch, 'autonomy', None)
             spec = server._tools.get('terminal_run')
             try:
+                from .autonomy.chat_edits import run_permitted
+                from .autonomy.command_rules import DECISION, RUN_WAIT_SECONDS
+
+                ran = await run_permitted(worker, 'terminal_run', task_id, DECISION, RUN_WAIT_SECONDS)
+                if ran is not None:
+                    return ran
                 return await review_terminal_task(
                     worker, actor=actor, args=args, task_id=task_id,
                     registration_is_live=lambda: (server._tools.get('terminal_run') is spec
@@ -1453,25 +1716,95 @@ class AutonomyCoordinator:
                     consent_prompts.release_invocation(task_id)
                 worker._settle_terminal_denial(task_id)
 
+        def _terminal_screen(args):
+            """Refused before a card or a reviewing model sees it: a command the runner finds too
+            long or the floor never runs (H481), and one that spells out a key the hub holds (H493)."""
+            from .environments.execution import _MAX_COMMAND_CHARS
+            from .tool_rpc import ToolRPCValidationError, checking_a_card
+
+            if len(str(args.get("command") or "")) > _MAX_COMMAND_CHARS:
+                # The runner refuses it even once approved, and reading it would hold the hub.
+                raise ToolRPCValidationError(
+                    "command_too_long", detail=f"A terminal command has at most {_MAX_COMMAND_CHARS} characters. "
+                                               "Nothing ran.")
+            # What the command itself is refused for comes first: no target changes it, so the
+            # answer is not to switch one on and ask again.
+            from .environments.terminal_contract import hardline_match
+
+            rule = hardline_match(args.get("command") or "")
+            if rule is not None:
+                raise ToolRPCValidationError(
+                    "hardline_denied",
+                    detail=f"The terminal never runs this command ({rule}), and no approval can. "
+                           "It was not put to the owner and nothing ran.")
+            if not checking_a_card():
+                args = self._with_target(args)      # H219: settled now, and read on the card
+                # H402: what a sub-agent asks for is held to its own tree
+                args = child_terminal.bind_request(
+                    args, is_local=getattr(self._target_registry().snapshot(args.get("target")), "backend", "") == "local",
+                    local_target=self._background_target())
+            elif not args.get("target"):            # changed on its card: nobody saw where it would run
+                raise ToolRPCValidationError("target_missing", detail="This request names no execution target. Nothing ran.")
+            boundary = getattr(self._orch, "credential_boundary", None)
+            if boundary is not None and boundary.holds_known_value(
+                    f"{args.get('command') or ''}\n{args.get('cwd') or ''}"):
+                raise ToolRPCValidationError("raw_credential_refused")
+            if any(args.get(key) is not None for key in ("background_minutes", "ready_port", "ready_path", "background_output_mb")):
+                backend = getattr(self._target_registry().snapshot(args.get("target")), "backend", "")
+                wrong = ("Only a command on this computer or on a machine declared for SSH can stay in the background."
+                         if backend not in ("local", "ssh", "") else         # "": gone since the card; the runner says so
+                         f"{'background_output_mb' if args.get('ready_port') is None else 'ready_port'} goes with background_minutes."
+                         if args.get("background_minutes") is None else
+                         "ready_port is a port of this computer, and the program would be on another one. Leave it out."
+                         if backend == "ssh" and args.get("ready_port") is not None else
+                         "ready_path goes with ready_port." if args.get("ready_path") and not args.get("ready_port") else
+                         "A program in the background ends after background_minutes. Leave timeout out."
+                         if args.get("timeout") is not None else "")
+                if wrong:
+                    raise ToolRPCValidationError("background_unsupported", detail=f"{wrong} Nothing ran.")
+                if backend == "ssh" and args.get("background_output_mb") is None and not checking_a_card():
+                    args = {**args, "background_output_mb": OUTPUT_MB}         # H588: the card names it
+            return args
+
         server.register_tool(
             "terminal_run",
             _rpc_terminal_run,
             gated=True,
+            preflight=_terminal_screen,
             gated_intake=_terminal_intake,
             gated_review=_terminal_review,
             # H399 — its review runs the command inside the model step, so no other
             # call of that step (a read of the tree it changes) may overlap it.
             parallel_safe=False,
-            description="Run one bounded shell command on a named governed target.",
+            description="Run one bounded shell command on a named governed target. For a build, a server or "
+                        "another program that takes longer than ten minutes, give background_minutes: it goes on "
+                        "while you do other work, and the process tool reads, waits for and stops it. On an SSH target "
+                        "it goes on also when this hub is off or the connection is lost.",
             input_schema={
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string", "maxLength": 64},
+                    "target": {"type": "string", "maxLength": 64,
+                               "description": "Where it runs. Leave it out for the target the owner chose."},
                     "command": {"type": "string", "maxLength": 4000},
                     "cwd": {"type": "string", "maxLength": 1024},
                     "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
+                    "background_minutes": {
+                        "type": "integer", "minimum": 1, "maximum": MAX_MINUTES,
+                        "description": "Keep it running in the background for at most this long, on this computer or an SSH "
+                                       "target."},
+                    "background_output_mb": {
+                        "type": "integer", "minimum": 1, "maximum": MAX_OUTPUT_MB,
+                        "description": "With background_minutes: end it once it printed more than this "
+                                       f"({OUTPUT_MB} on an SSH target when absent)."},
+                    "ready_port": {
+                        "type": "integer", "minimum": 1, "maximum": 65535,
+                        "description": "With background_minutes: the local port the program serves HTTP on. "
+                                       "The hub says when it answers."},
+                    "ready_path": {
+                        "type": "string", "maxLength": 201, "pattern": "^/[!-~]{0,200}$",
+                        "description": "With ready_port: the page that answers once the program is ready (/ when absent)."},
                 },
-                "required": ["target", "command"],
+                "required": ["command"],
                 "additionalProperties": False,
             },
             capability_id="tool:terminal_run",
@@ -1502,21 +1835,22 @@ class AutonomyCoordinator:
                 args.get("kind"),
                 app=args.get("app"),
                 action=args.get("action"),
-                op=args.get("op"),
                 value=args.get("value"),
             )
 
         server.register_tool(
             "desktop_plan",
             _rpc_desktop_plan,
-            description="Plan an allowlisted desktop launch/OS action/recording; never executes it.",
+            description="Plan an allowlisted app launch (kind launch, app) or system action (kind os_action, "
+                        "action, value) as a step for desktop_run; never executes it. Actions: volume_set and "
+                        "brightness_set (value 0-100), volume_mute (value true or false), media_playpause, "
+                        "media_next, media_prev, lock_screen, sleep_display, screenshot.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "maxLength": 16},
                     "app": {"type": "string", "maxLength": 64},
                     "action": {"type": "string", "maxLength": 32},
-                    "op": {"type": "string", "maxLength": 16},
                     "value": {},
                 },
                 "required": ["kind"],
@@ -1627,8 +1961,15 @@ class AutonomyCoordinator:
             notice = (labels or {}).get('notice')
             if isinstance(notice, str) and notice:
                 title += f" — {notice}"
+            edits = getattr(worker, 'chat_edits', None)
+            if edits is not None and (why := edits.why_asks()):
+                title += f" — {why}"         # H066: the card says why the permission was not used
+            from .subagents import delegated_title
+
+            title = delegated_title(title)
             payload = {'tool': name, 'target': name, 'args': dict(args),
                        **dict(labels or {}), **child_adapter.payload(child)}
+            _refuse_at_closed_door(worker, actor, 'toolrpc.' + name)
             if action_kernel is not None and kernel_enabled():
                 decision = action_kernel(Action(kind='toolrpc.' + name, agent=actor,
                                                 title=title, payload=payload))
@@ -1654,9 +1995,43 @@ class AutonomyCoordinator:
             from .verify import evidence as verify_evidence   # G5: the edit counts for this session
 
             verify_evidence.note_task(task_id)
+            server.checkouts.note_task(task_id)
+            subagent_files.note_asked(name, args, task_id)                  # H197
             return task_id
 
-        register_file_tools(server, file_tools, mutation_intake=_file_mutation_intake)
+        worker = getattr(self._orch, 'autonomy', None)
+        if worker is not None:
+            # H066, H192: the owner's timed permission for file edits in one chat and folder.
+            from .autonomy.chat_edits import ChatEdits
+
+            worker.chat_edits = ChatEdits(self._orch, file_tools,
+                                          enabled=lambda: server.allows("file_write"))
+            # H482: the owner's command rules, and the ones the audited history suggests.
+            from .autonomy.command_rules import CommandRules
+
+            worker.command_rules = CommandRules(self._orch, self._target_registry)
+            # H226: the password the owner types with the yes to a `sudo` command.
+            from .environments.sudo_password import SudoPasswords
+
+            worker.sudo_passwords = SudoPasswords(self._target_registry)
+            worker.chat_trust = self._session_trust_check()   # H485: read by the guardian
+
+        async def _file_mutation_review(name, task_id):
+            current = getattr(self._orch, 'autonomy', None)
+            edits = getattr(current, 'chat_edits', None)
+            ran = await edits.run_now(current, name, task_id) if edits is not None else None
+            if ran is not None or current is None:
+                return ran
+            from .autonomy.terminal_review import review_file_edit
+
+            spec = server._tools.get(name)
+            return await review_file_edit(
+                current, tool=name, task_id=task_id,
+                registration_is_live=lambda: (server._tools.get(name) is spec
+                                              and getattr(self._orch, 'autonomy', None) is current))
+
+        register_file_tools(server, file_tools, mutation_intake=_file_mutation_intake,
+                            mutation_review=_file_mutation_review)
 
         def _spill_readable(path: str) -> bool:
             # H661 — a spill notice names `file_read(path=…)` only when that call would
@@ -1683,6 +2058,19 @@ class AutonomyCoordinator:
             server,
             lambda: (getattr(self._orch, "plugins", None) or {}).get("websearch"),
         )
+        # H311, H519 — the model asks about a picture it names, or a part of it. A picture leaves
+        # this computer for an image model only from an approved card.
+        from .kanban.workspace_context import file_tools_for_workspace
+        from .vision_tool import LOOP_SECONDS as LOOK_LOOP_SECONDS
+        from .vision_tool import generated_picture, register_vision_tools
+
+        register_vision_tools(
+            server,
+            files=lambda: file_tools_for_workspace(file_tools),
+            generated=lambda artifact_id: generated_picture(self._orch, artifact_id),
+            queue=lambda: getattr(self._orch, "autonomy_queue", None),
+            secret_broker=getattr(self._orch, "secret_broker", None),
+        )
         # G14 — the owner's A2A peers as tools (the adopted Hermes client tools). Off unless
         # JARVIS_A2A_ENABLED; a2a_call / a2a_orchestrate are gated (they send the owner's
         # text off the box), every answer is untrusted output.
@@ -1694,11 +2082,22 @@ class AutonomyCoordinator:
 
             return make_action_kernel(self._orch)
 
-        register_a2a_tools(server, A2AOutbound(
+        outbound = A2AOutbound(
             _get_a2a_registry,
             secret_broker=lambda: getattr(self._orch, "secret_broker", None),
             kernel=_a2a_kernel,
-        ))
+        )
+        # H246: what was asked of other agents; the answer of another Nerva comes later.
+        bind_external_orchestrator_attribute(self._orch, "a2a_outbound", outbound)
+        register_a2a_tools(server, outbound)
+        # H421 — a coding agent that is not Nerva's, shut into a tree of its own: a run is a sub-agent with
+        # another runtime. Offered while the owner has added one; every start is a card.
+        from . import outside_agents
+
+        bind_external_orchestrator_attribute(
+            self._orch, "outside_agents", outside_agents.OutsideAgents(
+                halted=self._subagent_halt, tree=lambda ident: self._project_tree(ident, approved=True)))
+        outside_agents.register(server, lambda: self._orch.outside_agents, lambda: self._orch.subagents, outside_agents.Origins())
         from .memory.rag_tool import register_search_memory
 
         register_search_memory(
@@ -1730,7 +2129,7 @@ class AutonomyCoordinator:
             commands=getattr(self._orch, "commands", None),
         )
         bind_external_orchestrator_attribute(self._orch, "acquisition", acquisition)
-        # Read routing metadata only; no promotion or sandbox runs during startup.
+        # Read routing metadata only; no sandbox runs during startup.
         acquisition.restore_extension_commands()
 
         # Hermes absorption 3b — least privilege at the moment of offering: the profile
@@ -1742,6 +2141,7 @@ class AutonomyCoordinator:
 
             return current_principal()
 
+        from .kanban import chats as kanban_chats
         from .kanban.runtime import register_kanban_tools
         from .paths import data_path
         register_kanban_tools(
@@ -1752,19 +2152,24 @@ class AutonomyCoordinator:
             session_id=lambda: str(getattr(self._orch, "session_id", "") or "") or None,
             profiles=lambda: tuple(getattr(self._orch, "agents", {}) or {}),
             network=self.kanban_network,
+            router=lambda: getattr(self._orch, "llm_router", None),
+            subscriber=lambda who, session: kanban_chats.on_create(self._orch, who, session),
         )
 
         def _agent_tool_patterns(agent_id):
             config = getattr(self._orch, "config", None)
+            live = getattr(config, "live_tools", None)       # H672: the list as the file says now
+            if callable(live):
+                return live(agent_id)
             agents = getattr(config, "agents", None) or {}
             return getattr(agents.get(agent_id), "tools", None)
 
         def _on_shared_session() -> bool:
-            # H315 review — a turn with no session of its own runs on the HUD's shared
-            # session; what a session-scoped tool keeps there is the owner's. A double
-            # without the probe counts as shared (fail closed).
+            # H315 review — what a session-scoped tool keeps on the HUD's shared session is the
+            # owner's (no probe: fail closed). H435: a public door's caller keeps nothing either.
+            from .session_access import public_session
             probe = getattr(self._orch, "on_shared_session", None)
-            return True if not callable(probe) else bool(probe())
+            return not callable(probe) or bool(probe()) or public_session(getattr(self._orch, "session_id", None))
 
         # K1 — the model may write one script that orchestrates many tool calls. Off
         # unless `llm.execute_code` is on, and registered last on purpose: the tool
@@ -1788,9 +2193,54 @@ class AutonomyCoordinator:
                 raise ProjectSnapshotError("redactor_unavailable")
             return redact(text)
 
+        def _execute_code_usable() -> bool:
+            # H295 — hide execute_code from the turn's offer when no isolated Docker/WASM
+            # sandbox backend is reachable, instead of offering it and refusing at call time
+            # with sandbox_not_isolated. Cached (~30 s TTL + ~60 s last-known-good grace).
+            # A machine the owner chose instead (H540) is not asked here: a call names what it lacks.
+            if code_requests.chosen():
+                return True
+            box = getattr(self._orch, "sandbox", None)
+            probe = getattr(box, "is_isolated", None)
+            if not callable(probe):
+                return False
+            return bool(probe())
+
+        # H302 — what an approved terminal_run left running on this computer, and the ungated tool
+        # that reads, waits for and stops it.
+        from .environments.processes import Processes
+        from .estop import is_engaged
+        from . import session_processes
+        from .process_commands import note_check, note_server, register_process_tool
+
+        processes = getattr(self._orch, "processes", None)
+        if processes is None:
+            processes = Processes(estop=is_engaged)
+            bind_external_orchestrator_attribute(self._orch, "processes", processes)
+        processes.on_ready.append(partial(note_server, self._orch))
+        processes.on_end.append(partial(note_server, self._orch))
+        processes.on_end.append(partial(note_check, self._orch))
+        register_process_tool(server, processes=lambda: getattr(self._orch, "processes", None),
+                              usable=lambda: bool(self._background_target() or self._background_elsewhere()),
+                              elsewhere=lambda record: session_processes.elsewhere(
+                                  self._orch, record, str(getattr(self._orch, "session_id", "") or "")))
+
         kernels = self._session_kernels(_get_setting)
+        # H305/H540 — the card that asks the owner for code, and the machine the owner may have named for it.
+        from .code_requests import CodeRequests
+
+        code_requests = CodeRequests(
+            server, settings=_get_setting, registry=self._target_registry,
+            image=str(_get_setting("llm.execute_code_image", "") or "").strip(),
+            cell_seconds=float(getattr(getattr(self._orch, "sandbox", None), "timeout", 30) or 30),
+            idle_seconds=float(_get_setting("llm.execute_code_idle_ttl", 900) or 900),
+            queue=lambda: getattr(self._orch, "autonomy_queue", None),
+        )
         register_code_tools(
             server,
+            requests=code_requests,
+            available=_execute_code_usable,
+            refusal_for=lambda who, row: self._tool_profile.refusal_for(who, row),     # H672, wired below
             sandbox=lambda: getattr(self._orch, "sandbox", None),
             settings=_get_setting,
             agent_patterns=_agent_tool_patterns,
@@ -1806,6 +2256,7 @@ class AutonomyCoordinator:
             authorizer=action_kernel,
             environment_registry=code_environment,
             project_redactor=_redact_code_project,
+            credential_boundary=getattr(self._orch, "credential_boundary", None),
             # H305/H595 — a run's stdout over the ceiling is spooled to disk as it
             # arrives and the result names the file, instead of the bytes being
             # dropped. Same store and same retention as a spilled tool result.
@@ -1823,16 +2274,6 @@ class AutonomyCoordinator:
         # is a state the status route has to be able to report honestly.
         bind_external_orchestrator_attribute(self._orch, "session_kernels", kernels)
 
-        def _execute_code_usable() -> bool:
-            # H295 — hide execute_code from the turn's offer when no isolated Docker/WASM
-            # sandbox backend is reachable, instead of offering it and refusing at call time
-            # with sandbox_not_isolated. Cached (~30 s TTL + ~60 s last-known-good grace).
-            box = getattr(self._orch, "sandbox", None)
-            probe = getattr(box, "is_isolated", None)
-            if not callable(probe):
-                return False
-            return bool(probe())
-
         def _browser_session_bound() -> bool:
             session_id = str(getattr(self._orch, "session_id", "") or "")
             broker = getattr(self._orch, "browser_broker", None)
@@ -1846,7 +2287,9 @@ class AutonomyCoordinator:
             agent_patterns=_agent_tool_patterns,
             principal=_turn_principal,
             shared_session=_on_shared_session,
-            check_fns={"execute_code": _execute_code_usable},
+            session=lambda: None if _on_shared_session() else getattr(self._orch, "session_id", None),
+            as_stored=getattr(self._orch, "settings_as_stored", None),   # H672: another process's write counts
+            check_fns=server.availability_checks,  # H294: what each registrar declared
             bypass_check_cache=_browser_session_bound,
         )
         # H315 — the model keeps a checklist of the turn's work and re-reads it on every
@@ -1900,6 +2343,13 @@ class AutonomyCoordinator:
             environment_registry=code_environment,
             principal=_turn_principal, shared_session=_on_shared_session,
         )
+        # H342 — a skill's own script in the closed sandbox, with the values the owner stored
+        # for it. Gated: every run is a card that names all of it.
+        from .skills.isolated_run import register_skill_run_tool
+
+        register_skill_run_tool(server, loader=lambda: getattr(self._orch, "skills", None),
+                                sandbox=lambda: getattr(self._orch, "sandbox", None),
+                                audit=lambda: getattr(self._orch, "intent_log", None))
         # H309 — the model points at the owner's HUD (a tip, or a short tour) through
         # the canvas; ungated, named anchors only, marked when an untrusted turn wrote it.
         from .pointer_tool import register_pointer_tool
@@ -1962,10 +2412,16 @@ class AutonomyCoordinator:
             flags, overrides = config.get("flags", {}), specific.get("flags", {})
             if not isinstance(flags, dict) or not isinstance(overrides, dict):
                 return None
+            from . import reply_attachments, session_runtime
             from .execution_guidance_context import execution_guidance_context
 
+            surface = _turn_principal().channel
+            adapter = (getattr(self._orch, "channels", None) or {}).get(surface)
+            attachments = getattr(adapter, "attachment_guidance", None)
             return {
-                "surface": _turn_principal().channel,
+                "surface": session_runtime.presentation(surface),
+                # H580: else the turn is read on a page of the hub or in the terminal, or is a job's.
+                "attachments": (attachments() if callable(attachments) else "") or reply_attachments.guidance(),
                 "enabled": {**flags, **overrides},
                 "platform_overrides": config.get("platform_overrides"),
                 "profile": agent_id,
@@ -1977,6 +2433,8 @@ class AutonomyCoordinator:
         # gated unless declared read-only, output fenced as untrusted; a built-in name
         # is reserved against them on every sync. The loop syncs at each turn's start.
         from .mcp.model_bridge import MCPModelBridge
+        from .kanban.judge import HAND_IN_SECONDS
+        from .mcp.schema_normalize import PROVIDER_NAME_PREFIX
         from .tool_search import config_from_settings as tool_search_config
 
         mcp_bridge = MCPModelBridge(server, lambda: getattr(self._orch, "mcp", None))
@@ -1997,8 +2455,11 @@ class AutonomyCoordinator:
                                     "delegate_task": _get_setting("llm.tool_loop_subagent_spawn_cap", 50)},
             # H400 — one delegate_task call waits for its sub-agents: its deadline is the
             # child timeout plus a grace (the manager cancels a slow child first).
+            # H323: a goal card is handed in through a judge, a local model that may be slow.
             tool_timeouts=lambda: {"delegate_task": loop_timeout_seconds(
-                getattr(self._orch, "subagents", None))},
+                getattr(self._orch, "subagents", None)),
+                "kanban_complete": HAND_IN_SECONDS, "kanban_request_review": HAND_IN_SECONDS,
+                "vision_analyze": LOOK_LOOP_SECONDS},     # H311: a local image model may be slow
             stall_halt_enabled=lambda: _get_setting("llm.tool_loop_stall_halt_enabled", False) is True,
             # H298 — an oversized tool result is spilled to disk instead of being
             # thrown away, and the caps scale to the model's real context window.
@@ -2021,38 +2482,62 @@ class AutonomyCoordinator:
             tool_profile=_profile_and_note_offer,
             guidance_context=_guidance_context,
             execution_profile=tool_profile,
+            authority=tool_profile.authority,
             # G8 (H585) — a large offer's MCP tools go behind tool_search/tool_call; the
             # loop unwraps a bridge call before any gate, so authority is unchanged.
             tool_search=lambda: tool_search_config(_get_setting),
         )
+        # H672 — an approved call is judged once more by the settings of the moment it runs,
+        # for the caller recorded with its card.
+        server.refusal_for = tool_profile.refusal_for
+        server.asked_under = self._asked_under
         bind_external_orchestrator_attribute(self._orch, "tool_rpc", server)
         bind_external_orchestrator_attribute(self._orch, "agent_tool_runtime", runtime)
-        jobs = getattr(self._orch, 'jobs', None)
-        queue = getattr(self._orch, 'autonomy_queue', None)
-        if callable(getattr(jobs, 'bind_scripts', None)) and queue is not None:
-            jobs.bind_scripts(submit=self._submit_job_script, get=queue.get,
-                              find=lambda origin: queue.list(origin=origin, limit=2))
-        if callable(getattr(jobs, 'bind_task_intake', None)):
-            jobs.bind_task_intake(submit=self._submit_job_task)
+        self._bind_job_intake()
+        # Under JARVIS_TASK_MEDIATION=enforce the queue asks which gated tools exist right now:
+        # the names of MCP tools come from the servers the owner connects.
+        bind_gated_tools = getattr(getattr(self._orch, "autonomy_queue", None), "bind_gated_tools", None)
+        if callable(bind_gated_tools):
+            bind_gated_tools(server.queues_as_tool_call)
+
+        async def _tool_call_execute(task):
+            """An approved card may run before any chat turn since the hub started, and only a
+            turn registers the MCP tools: a missing one is looked for first."""
+            name = task.payload.get("tool") if isinstance(task.payload, dict) else None
+            if isinstance(name, str) and name.startswith(PROVIDER_NAME_PREFIX) and not server.allows(name):
+                await mcp_bridge.sync()
+            return await server.execute(task)
+
+        self._tool_call_execute = _tool_call_execute
 
         async def _approved_desktop_tool_rpc_execute(task):
             # Publish the durable row for the length of this turn so a gated tool can
             # prove a human accepted *this* task without the id passing through the
             # model-facing schema. Reset in `finally` so nothing leaks to the next turn.
+            from .kernel.budget import one_request
+
             token = _APPROVED_TASK.set(task)
             try:
-                if isinstance(task.payload, dict) and 'kanban_child' in task.payload:
-                    from .kanban.child_tools import ChildToolAdapter
+                with one_request() if task.kind in _PLAN_KINDS else contextlib.nullcontext():
+                    if isinstance(task.payload, dict) and 'kanban_child' in task.payload:
+                        from .kanban.child_tools import ChildToolAdapter
 
-                    async def invoke(child):
-                        return await server.execute(child, execution_context=execution_token)
+                        async def invoke(child):
+                            return await server.execute(child, execution_context=execution_token)
 
-                    return await ChildToolAdapter(self.kanban_dispatcher()).execute(task, invoke)
-                return await server.execute(task, execution_context=execution_token)
+                        return await ChildToolAdapter(self.kanban_dispatcher()).execute(task, invoke)
+                    return await server.execute(task, execution_context=execution_token)
             finally:
                 _APPROVED_TASK.reset(token)
 
         self._approved_desktop_tool_rpc_execute = _approved_desktop_tool_rpc_execute
+
+        async def _approved_clip_execute(task):
+            from .voice.clip_tool import outcome
+
+            return outcome(await _approved_desktop_tool_rpc_execute(task), server.sound_clips, task.id)
+
+        self._approved_clip_execute = _approved_clip_execute
 
         async def _approved_image_tool_rpc_execute(task):
             # Canonical tool.rpc admits only these server-owned media tuples.
@@ -2065,6 +2550,12 @@ class AutonomyCoordinator:
         for agent in getattr(self._orch, "agents", {}).values():
             agent.tool_runtime = runtime
         return runtime
+
+    def _asked_under(self, task):
+        """H672 — who asked for the tool call *task* holds, as the queue recorded it."""
+        read = getattr(getattr(self._orch, "autonomy_queue", None), "tool_authority", None)
+        ident = getattr(task, "id", None)
+        return read(ident) if callable(read) and type(ident) is int else None
 
     def _session_kernels(self, get_setting):
         """Compose the K2 kernel manager, or None when it cannot be real.
@@ -2087,21 +2578,81 @@ class AutonomyCoordinator:
         from .paths import data_path
         from .session_kernels import SessionKernelManager
         from .detached_kernel import DetachedDockerBackend
+        from .remote_kernel import KernelBackends, RemoteDockerBackend
 
         sandbox = getattr(self._orch, "sandbox", None)
-        backend = DetachedDockerBackend(
-            image,
-            available=lambda: getattr(sandbox, "active_backend", lambda: "")() == "docker",
+        idle = float(get_setting("llm.execute_code_idle_ttl", 900) or 900)
+        seconds = float(getattr(sandbox, "timeout", 30) or 30)
+        backend = KernelBackends(
+            DetachedDockerBackend(
+                image,
+                available=lambda: getattr(sandbox, "active_backend", lambda: "")() == "docker",
+            ),
+            RemoteDockerBackend(image, idle_ttl_seconds=idle, cell_timeout_seconds=seconds, estop=is_engaged),
         )
         return SessionKernelManager(
             backend,
             max_kernels=int(get_setting("llm.execute_code_max_kernels", 4) or 4),
-            idle_ttl_seconds=float(get_setting("llm.execute_code_idle_ttl", 900) or 900),
-            cell_timeout_seconds=float(getattr(sandbox, "timeout", 30) or 30),
+            idle_ttl_seconds=idle,
+            cell_timeout_seconds=seconds,
             estop=is_engaged,
             rpc_root=str(data_path("code_sessions")),
             max_tool_calls=int(get_setting("security.sandbox_max_tool_calls", 50) or 50),
         )
+
+    def _background_target(self) -> str:
+        """The target on this computer that takes a background program (H302), or ""."""
+        from .env_config import env_flag
+        from .environments.execution import LOCAL_HOST_FLAG
+
+        if not env_flag("JARVIS_TERMINAL_TARGETS") or not env_flag(LOCAL_HOST_FLAG):
+            return ""
+        registry = self._target_registry()
+        return next((name for name in registry.usable_names("jarvis", "terminal.exec")
+                     if getattr(registry.snapshot(name), "backend", "") == "local"), "")
+
+    def _background_elsewhere(self) -> bool:
+        """Whether a declared machine takes one (H588)."""
+        from .env_config import env_flag
+        from .environments.execution import SSH_HOST_FLAG
+
+        if not env_flag("JARVIS_TERMINAL_TARGETS") or not env_flag(SSH_HOST_FLAG):
+            return False
+        registry = self._target_registry()
+        return any(getattr(registry.snapshot(name), "backend", "") == "ssh"
+                   for name in registry.usable_names("jarvis", "terminal.exec"))
+
+    def _with_target(self, args: dict) -> dict:
+        """*args* of a ``terminal_run`` that is asked for, with the owner's target where it names none (H219).
+        Raises for one that no command can run on: the owner is not asked for a yes that would do nothing."""
+        from .env_config import env_flag
+        from .environments import target_config
+        from .environments.target_config import TARGETS_FLAG
+        from .kanban.context import current_context
+        from .tool_rpc import ToolRPCValidationError, current_tool_actor
+
+        named = args.get("target")
+        if not env_flag(TARGETS_FLAG) or named is not None and not isinstance(named, str):
+            return args if named is not None else {**args, "target": target_config.UNCHOSEN}
+        try:
+            # Work with a folder of its own on this computer stays there, whatever the owner chose for the rest.
+            board = getattr(current_context(), "task_id", None) is not None
+            bound = target_config.UNCHOSEN if board else self._background_target() if worktrees.bound_child_tree() else ""
+            target = named or bound or target_config.chosen_target()
+            # H402: another place than this computer is refused to a sub-agent with its own copy by the
+            # binding that follows, which says where its commands run.
+            if worktrees.bound_child_tree() is not None and not target_config.on_this_computer(target):
+                return {**args, "target": target}
+            refused = target_config.refusal(target, current_tool_actor(), sandbox=getattr(self._orch, "sandbox", None),
+                                            chosen=not named or named == target_config.chosen_target())
+            args = target_config.within_limits(target, args)
+        except Exception as exc:
+            logger.warning("the saved execution targets cannot be used", exc_info=True)
+            raise ToolRPCValidationError("target_config_unreadable", detail="Where commands run could not be read from the "
+                                                                            "settings, so nothing ran.") from exc
+        if refused is not None:
+            raise ToolRPCValidationError(refused.reason, detail=str(refused))
+        return {**args, "target": target}
 
     def _terminal_run_overrides(self) -> dict:
         """H296 — terminal_run names the targets its runner would run on (enabled, open to
@@ -2117,7 +2668,30 @@ class AutonomyCoordinator:
         if not names:
             return {"description": "Run one bounded shell command on a named governed target. "
                                    "No target it can run on is enabled, so every call is refused."}
-        return {"properties": {"target": {"enum": names[:64]}}}
+        offered = {"properties": {"target": {"enum": names[:64]}}}
+        try:
+            from .environments.target_config import chosen_target
+
+            chosen = chosen_target()
+            if chosen in names:            # one that no command runs on is not offered as the way to leave it out
+                offered["properties"]["target"]["description"] = f"Where it runs. Leave it out for {chosen}, the owner's choice."
+        except Exception:
+            logger.debug("the chosen execution target is not named to the model", exc_info=True)
+        child = worktrees.bound_child_tree()
+        if child is not None and (own := self._background_target()):      # H402
+            return {"description": "Run one bounded shell command in your own copy of the project. It can write only there, has no "
+                                   "network, and cannot commit: report what you changed instead.",
+                    "properties": {"target": {"enum": [own]},
+                                   "cwd": {"description": f"A folder inside {child['path']}, which is the default."},
+                                   **{key: {"description": "Not available to a sub-agent."}
+                                      for key in ("background_minutes", "ready_port", "ready_path", "background_output_mb")}}}
+        if not self._background_target():          # H302
+            elsewhere = self._background_elsewhere()                    # H588
+            if not elsewhere:
+                offered["description"] = "Run one bounded shell command on a named governed target."
+            for key in ("ready_port", "ready_path", *(() if elsewhere else ("background_minutes", "background_output_mb"))):
+                offered["properties"][key] = {"description": "Not available: no target on this computer is on."}
+        return offered
 
     def _target_registry(self):
         """Build the named-target registry once, with a durable audit chain.
@@ -2128,7 +2702,8 @@ class AutonomyCoordinator:
         than executing without a verified chain.
         """
         if self._targets is None:
-            from .environments import TargetAuditChain, TargetRegistry, default_targets
+            from .environments import TargetAuditChain, TargetRegistry
+            from .environments.target_config import effective_targets
             from .paths import data_path
 
             try:
@@ -2139,7 +2714,7 @@ class AutonomyCoordinator:
                     exc_info=True,
                 )
                 audit = TargetAuditChain()
-            self._targets = TargetRegistry(default_targets(), audit=audit)
+            self._targets = TargetRegistry(audit=audit, source=effective_targets)
         return self._targets
 
     def _wire_url_monitor(self, executor):
@@ -2215,6 +2790,18 @@ class AutonomyCoordinator:
         executor.execution_guard = guard
         executor.register("plugin.egress", execute)
 
+    def _hold_egress_cards_to_who_asked(self, executor):
+        """H672 — a paid image or video that a model asked for runs outside ``ToolRPCServer.execute``,
+        so what that caller may use now is asked here, before anything is sent."""
+        run = executor.resolve("plugin.egress")
+
+        async def execute(task):
+            taken_away = getattr(getattr(self._orch, "tool_rpc", None), "taken_away", None)
+            gone = taken_away(task) if callable(taken_away) else None
+            return gone if gone is not None else await run(task)
+
+        executor.register("plugin.egress", execute)
+
     def build_executor(self) -> TaskExecutor:
         """Wire task kinds to real capabilities, degrading gracefully."""
 
@@ -2247,9 +2834,15 @@ class AutonomyCoordinator:
                 "output": {"query": query, "results": rows, "count": len(rows)},
             }
 
+        from .turn_runtime import not_answered, nothing_sent
+
         async def _llm(task):
             prompt = (task.payload or {}).get("prompt") or task.title
             out = await self._orch.process(prompt, channel="autonomy")
+            if nothing_sent(out):   # H260: the hub refused the turn; the worker ends the task as failed
+                raise RuntimeError(out)
+            if not_answered(out):   # no model answered: its error text is not the work
+                return {"status": "failed", "kind": task.kind, "reason": "no_answer", "output": out}
             return _mark_task_output({"status": "ok", "kind": task.kind, "output": out}, out)
 
         # K3 + H288: a finite per-task wall-time budget out of the box (JARVIS_TASK_MAX_SECONDS
@@ -2279,6 +2872,8 @@ class AutonomyCoordinator:
         )
         for kind in LEARNING_PROPOSAL_KINDS:
             executor.register(kind, ack_learning_proposal)
+        for kind in NOTICE_KINDS:
+            executor.register(kind, record_notice)
         from .kanban.dispatcher import KanbanDispatcher
 
         async def _kanban_worker(task):
@@ -2293,11 +2888,15 @@ class AutonomyCoordinator:
         # then stops the worker (KanbanExecutionRefused). Raise running_ttl_seconds above
         # the largest card cap to let such a card run to its own cap.
         executor.register(KanbanDispatcher.KIND, _kanban_worker, self_bounded=True)
+        hold_kind = getattr(self._orch.autonomy, "hold_kind", None)
+        if hold_kind is not None:
+            hold_kind(KanbanDispatcher.KIND, lambda task: self.kanban_dispatcher().held(task))
         self._wire_url_monitor(executor)
         self._wire_cloud_image(executor)
         self._wire_kanban_network(executor)
         from .creative.video_generation import wire_cloud_video  # G19 (H516): outermost plugin.egress
         wire_cloud_video(self._orch, executor)
+        self._hold_egress_cards_to_who_asked(executor)
         for kw in ("research", "search", "monitor", "scan", "lookup", "check"):
             executor.register(kw, _research)
         for kw in ("summarize", "analyze", "review", "draft", "plan", "prepare"):
@@ -2309,6 +2908,15 @@ class AutonomyCoordinator:
         from .ambient.execution import register_ambient_refusal_handlers
 
         register_ambient_refusal_handlers(executor)
+
+        from .media_gen import KINDS as media_kinds
+        from .media_gen import refuse_without_a_maker
+
+        for kind in media_kinds:
+            executor.register(f"media.{kind}", refuse_without_a_maker)
+        from .creative.render_job import wire_storyboard_render  # H516: this one card has a maker, on this computer
+
+        wire_storyboard_render(self._orch, executor)
 
         # Safe system recovery remediation handler (H6 / Antigravity recovery)
         from .autonomy.remediation import RemediationRunner
@@ -2404,7 +3012,7 @@ class AutonomyCoordinator:
         # Request time only queues a draft; approved tasks send through the
         # already-registered ChannelManager and record the outbound message in
         # the same bounded inbox thread.
-        from .channel_reply import ChannelReplyBroker
+        from .channel_reply import ChannelReplyBroker, reply_mirror
 
         bind_external_orchestrator_attribute(
             self._orch,
@@ -2414,7 +3022,7 @@ class AutonomyCoordinator:
                 enqueue=self._governed_enqueue,
                 channel_manager=getattr(self._orch, "channel_manager", None),
                 audit=getattr(self._orch, "audit", None),
-                kernel=_broker_kernel,
+                kernel=_broker_kernel, mirror=reply_mirror(self._orch),
             ),
         )
         executor.register("channel.reply", self._orch.channel_replies.execute)
@@ -2498,13 +3106,38 @@ class AutonomyCoordinator:
             ),
         )
         executor.register("roompeer.",self._orch.room_peers.execute)
+        # H246: what becomes of a task that another agent sent here: a card, an answer, or the
+        # owner's own hands. Off with A2A itself.
+        from .a2a_tasks import KIND as A2A_TASK
+        from .a2a_tasks import A2ATasks
+        from .routers import a2a as a2a_routes
+
+        bind_external_orchestrator_attribute(
+            self._orch, "a2a_tasks",
+            A2ATasks(lambda: _orch, lambda: a2a_routes._get_a2a_registry(), enqueue=self._governed_enqueue))
+        executor.register(A2A_TASK, self._orch.a2a_tasks.execute)
+        # H245: a copy of a room on another hub, and which of the two holds the room.
+        from .room_follow import RoomFollow
+
+        bind_external_orchestrator_attribute(
+            self._orch, "room_follow", RoomFollow(lambda: _orch, self._orch.room_peers))
+        # H085: a chat of this hub that another hub answers.
+        from .room_relay import RoomRelay
+
+        bind_external_orchestrator_attribute(
+            self._orch, "room_relay", RoomRelay(lambda: _orch, self._orch.room_peers))
+        # H085: a conversation that goes on at another hub, and comes back.
+        from .session_moves import SessionMoves
+
+        bind_external_orchestrator_attribute(
+            self._orch, "session_moves", SessionMoves(lambda: _orch, self._orch.room_peers))
 
         # H20.1 — governed Tool-RPC surface for sandboxed zero-context pipelines.
         # Read-only tools run inline; gated tools enqueue an ask-tier task (and
         # run via this executor only after approval). Starter allowlist is safe
         # built-ins; integrations register more (incl. gated) over time.
         self._wire_agent_tool_runtime(action_kernel=_broker_kernel)
-        executor.register("toolrpc", self._orch.tool_rpc.execute)
+        executor.register("toolrpc", self._tool_call_execute)
         executor.register(
             "toolrpc.desktop_run",
             self._approved_desktop_tool_rpc_execute,
@@ -2532,6 +3165,7 @@ class AutonomyCoordinator:
             "toolrpc.speak",
             self._approved_desktop_tool_rpc_execute,
         )
+        executor.register("toolrpc.text_to_speech", self._approved_clip_execute)      # H524
         executor.register('toolrpc.browser_run', self._approved_desktop_tool_rpc_execute)
         executor.register(
             "tool.rpc",
@@ -2607,6 +3241,16 @@ class AutonomyCoordinator:
                 goal = approve_from_task(task)
             except GoalContractError as exc:
                 return {"status": "refused", "reason": exc.reason}
+            if goal.repeats:
+                # H073: a standing card opens no run now; its job opens one each time.
+                from .autonomy import goal_repeats
+
+                try:
+                    job = goal_repeats.start(self._orch, goal, task.id)
+                except ValueError as exc:
+                    return {"status": "refused", "reason": f"goal_not_scheduled: {exc}"[:200]}
+                return {"status": "ok", "kind": "goal.approve", "job_id": job.id,
+                        "repeats": goal_repeats.said(goal.repeats)}
             runs = getattr(self._orch, "work_runs", None)
             if not isinstance(runs, WorkRunLedger):
                 # The ledger is bound above whatever the flag says, so its absence
@@ -2652,7 +3296,7 @@ class AutonomyCoordinator:
                 marketplace=getattr(self._orch, "marketplace", None),
                 kernel_gate=make_skill_install_kernel_gate(_action_kernel),
             )
-            executor.register("skill.install", acquisition.execute_install_task)
+            acquisition.restore_installed_tools()
 
         # H21.4: wire the calibration-gated autonomy hook (gated; no-op unless
         # cognition.learning_enabled — and it only ever ADDS caution).
@@ -2704,7 +3348,12 @@ class AutonomyCoordinator:
                 worktree_provider=self._subagent_worktree,
                 read_only_probe=self._tool_is_read_only,
                 stall_seconds=lambda: self._orch.get_setting("autonomy.subagent_stall_seconds", 120),
+                # H608 — what follows a stall, and the hub's side of each child's own limits.
+                stall_action=lambda: self._orch.get_setting("autonomy.subagent_stall_action", "warn"),
+                loop_turns=lambda: self._orch.get_setting("llm.tool_loop_max_iterations", 8),
+                cost_limit=lambda: self._orch.get_setting("autonomy.subagent_max_cost_usd", 0),
                 admission_runtime=runtime_for(self._orch),
+                continue_gate=self._subagent_may_go_on,      # H491
             ),
         )
         self._g18_kernel = _action_kernel
@@ -2744,6 +3393,29 @@ class AutonomyCoordinator:
             return None
         return model if isinstance(model, str) and model and model != rejected else None
 
+    def _subagent_may_go_on(self, agent: str):
+        """H491 — why a sub-agent the owner has answered must not go on now, or None. An
+        agent this hub no longer has ends it: its work is never handed to another agent, which
+        may run on another model. While the approval mode is off nothing goes on by itself."""
+        if agent != "sub" and agent not in (getattr(self._orch, "agents", None) or {}):
+            return "agent_no_longer_here", True
+        policy = getattr(getattr(self._orch, "autonomy", None), "policy", None)
+        try:
+            mode = policy.effective_mode("jarvis" if agent == "sub" else agent)
+        except Exception:
+            logger.warning("the approval mode is unreadable; waiting sub-agents keep waiting", exc_info=True)
+            return "approval_mode_unknown", False
+        return ("approval_mode_off", False) if mode not in ("auto", "ask") else None
+
+    async def _continue_subagents(self) -> None:
+        """H491 — let the sub-agents whose approvals are settled go on."""
+        manager = getattr(self._orch, "subagents", None)
+        if callable(getattr(manager, "resume_decided", None)):
+            try:
+                await manager.resume_decided()
+            except Exception:
+                logger.warning("waiting sub-agents could not be looked at", exc_info=True)
+
     def _subagent_spawn_budget(self):
         """Total-spawn budget for one boot, or ``None`` when the setting is 0.
 
@@ -2776,22 +3448,27 @@ class AutonomyCoordinator:
         return None
 
     def _subagent_worktree(self, spawn_id):
-        """G18 (H402) — a delegated child's own worktree, or None. Blocking; the
-        manager calls it on a worker thread.
+        """G18 (H402) — a delegated child's own worktree, or None: off unless
+        ``autonomy.subagent_worktrees`` is on."""
+        if self._orch.get_setting("autonomy.subagent_worktrees", False) is not True:
+            return None
+        return self._project_tree(spawn_id)
 
-        Off unless ``autonomy.subagent_worktrees`` is on, and None when no project folder
+    def _project_tree(self, spawn_id, *, approved=False):
+        """A worktree of the owner's project for one sub-agent. Blocking; the manager calls it on a worker thread.
+        *approved*: the owner has approved this very run, on a card that names the copy (H421).
+
+        None when no project folder
         (``llm.project_dir``) is set or it is not a repository: there is nothing to
         isolate. A project outside the owner's file roots, a repository whose config could
         make the version-control tool run a program, the emergency stop, plan mode on the
-        delegating session, or (kernel on) anything but a ``file.write`` grant raises
+        delegating session, or (kernel on) anything but a ``file.write`` grant at the reversible tier raises
         ``WorktreeRefused``: the spawn fails rather than run unisolated."""
         from pathlib import Path
 
         from . import worktrees
         from .file_tools import FileScope
 
-        if self._orch.get_setting("autonomy.subagent_worktrees", False) is not True:
-            return None
         raw = self._orch.get_setting("llm.project_dir", "")
         if not isinstance(raw, str) or not raw.strip() or not Path(raw).expanduser().is_dir():
             return None
@@ -2804,9 +3481,10 @@ class AutonomyCoordinator:
         from .kernel.plan_mode import current_session
 
         refusal = worktrees.write_refusal(
-            session_id=current_session(), authorizer=getattr(self, "_g18_kernel", None),
+            session_id=current_session(), authorizer=None if approved else getattr(self, "_g18_kernel", None),
             title="Create a worktree for a sub-agent",
-            payload={"path": str(repo / worktrees.TREES_DIR), "operation": "worktree_add"})
+            payload={"path": str(repo / worktrees.TREES_DIR), "operation": "worktree_add"},
+            reversible=True)       # a folder and a branch of its own; nothing that exists is changed
         if refusal is not None:
             raise worktrees.WorktreeRefused(refusal)
         return worktrees.create_child_tree(repo, spawn_id)
@@ -2898,21 +3576,38 @@ def make_subagent_runner(orch):
         from .job_toolsets import toolset_scope
         from .kanban.runtime import delegate_scope
         from .orchestrator import child_turn_scope
+        from .session_runtime import surface_scope
 
         # H400 — the child's turn is narrowed to its allowlist for as long as it runs:
         # the offer and every ToolRPC call honour the scope, it intersects with a job's
         # own bound, and it expires with this block, so a tool call that outlives a
         # cancelled child is refused. No allowlist handed in is no tools, never all.
         allowed = frozenset(tools) if tools is not None else frozenset()
-        with provider_failure_scope() as failures, steering_scope(steer, agent_id=picked), \
-                delegate_scope(), toolset_scope(allowed), child_turn_scope(session_id):
+        # H672 — and it loses what its parent loses while it runs. The parent is the
+        # delegate_task call this runner was started in; one the owner started has none.
+        from .live_changes import asked_now, sub_agent_of
+
+        parent = asked_now()
+        parent = parent if parent is not None and parent["tool"] == "delegate_task" else None
+        server = getattr(orch, "tool_rpc", None)
+        refusal_for = getattr(server, "refusal_for", None) if parent is not None else None
+
+        def still(name):
+            row = {"name": name, "gated": server.is_gated(name)}
+            return (refusal_for(parent, {"name": parent["tool"], "gated": False})
+                    or refusal_for({**parent, "tool": name}, row)) is None
+
+        with sub_agent_of(parent), provider_failure_scope() as failures, steering_scope(steer, agent_id=picked), \
+                delegate_scope(), toolset_scope(allowed, still=still if refusal_for else None), \
+                child_turn_scope(session_id):
             if current_selection() is not None:
                 router = getattr(orch, "llm_router", None)
                 if not callable(getattr(router, "select_backend", None)):
                     raise SubAgentProviderError(
                         "selection refused: a model or provider pin requires the governed model router")
                 try:
-                    router.select_backend(picked, task)
+                    with surface_scope("subagent"):   # H260: the agent's switch for sub-agents
+                        router.select_backend(picked, task)
                 except Exception as exc:
                     raise SubAgentProviderError(f"selection refused: {exc}") from exc
             detailed = getattr(orch, "process_detailed", None)

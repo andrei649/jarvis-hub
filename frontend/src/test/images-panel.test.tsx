@@ -50,6 +50,12 @@ describe('Images panel', () => {
     expect((screen.getByRole('button', { name: 'Propose image' }) as HTMLButtonElement).disabled).toBe(true);
     expect(api.proposeImage).not.toHaveBeenCalled();
   });
+  it('says what became of the chat model under the state of the picture', async () => {
+    vi.mocked(api.imageTask).mockResolvedValue({ task_id: 17, state: 'refused', artifact: null, note: 'Not started: the chat model did not unload.' });
+    render(<ImagesPanel />); await propose();
+    await screen.findByText('Not started: the chat model did not unload.');
+    expect(screen.getByText('Execution refused.')).toBeTruthy();
+  });
   it('leaves a lost POST response uncertain with no automatic resubmit', async () => {
     vi.mocked(api.proposeImage).mockRejectedValue({ code: 'uncertain', message: 'PRIVATE' });
     render(<ImagesPanel />); await propose();

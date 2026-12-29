@@ -83,9 +83,10 @@ def test_log_helper_imports():
 
 def test_oauth_imports():
     from core.plugins.oauth import save_token, load_token, init_from_env
-    from core.plugins.oauth import get_google_auth_url, get_spotify_auth_url
+    from core.plugins.oauth import begin, redeem
     assert save_token is not None
-    assert load_token is not None
+    assert load_token is not None and init_from_env is not None
+    assert begin is not None and redeem is not None
 
 
 def test_websearch_imports():

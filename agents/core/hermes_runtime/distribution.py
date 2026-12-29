@@ -9,10 +9,10 @@ import stat
 import subprocess  # nosec B404 - fixed argv; managed interpreter and source checked before execution
 import sys
 import tempfile
-import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from agents.core import outbound
 from agents.core.archive_safe import ArchiveLimits, ArchiveRejected, extract_tar_path
 
 PIN_FILE = Path(__file__).resolve().parents[3] / "runtime/hermes/upstream.lock.json"
@@ -163,9 +163,8 @@ def prepare_source(destination: Path) -> Path:
         archive = Path(temporary) / "source.tar.gz"
         digest = hashlib.sha256()
         size = 0
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-        with urllib.request.urlopen(pin["archive_url"], timeout=45) as response, archive.open("wb") as file:  # nosec B310
-            for block in iter(lambda: response.read(1024 * 1024), b""):
+        with outbound.download(pin["archive_url"], "download:hermes", timeout=45) as body, archive.open("wb") as file:
+            for block in body:
                 size += len(block)
                 if size > _MAX_ARCHIVE_BYTES:
                     raise ValueError("Hermes archive too large")

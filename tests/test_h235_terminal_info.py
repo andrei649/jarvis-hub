@@ -175,10 +175,10 @@ def test_queue_edit_takes_a_message_back_into_the_draft(tmp_path, monkeypatch):
     repl.submit("secnod")
     repl._rl = object()          # a readline is present: the draft is prefilled
     repl.local("/queue edit 2")
-    assert [item.message for item in repl.queue] == ["first"] and repl._prefill == "secnod"
+    assert [item.message for item in repl.queue] == ["first", "secnod"] and repl._prefill == "secnod"
     repl.local("/queue edit 9")
-    assert [item.message for item in repl.queue] == ["first"]
-    assert "/queue edit N" in R.LOCAL_COMMANDS["/queue"]
+    assert [item.message for item in repl.queue] == ["first", "secnod"]
+    assert "/queue clear, drop N, edit N in its place" in R.LOCAL_COMMANDS["/queue"]
 
 
 @pytest.mark.parametrize("flag,percent,line,expected", [

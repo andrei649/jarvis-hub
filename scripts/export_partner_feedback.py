@@ -24,11 +24,6 @@ try:  # RB-2: NERVA_<X> is the preferred spelling of JARVIS_<X>; importing the c
     import agents.core  # noqa: F401,E402
 except Exception:  # noqa: BLE001  # nosec B110 - the script still runs on the JARVIS_ names
     pass
-DATA_ROOT = Path(
-    os.environ.get("JARVIS_HOME", "").strip()
-    or os.environ.get("JARVIS_MEMORY_DIR", "").strip()
-    or REPO / "memory_logs"
-)
 _ENVIRONMENT_KEYS = (
     "app_version",
     "os",
@@ -106,6 +101,15 @@ def read_feedback_rows(path: Path) -> list[dict]:
     return [{"kind": row["kind"], "score": row["score"], "message": row["message"]} for row in rows]
 
 
+def _masked(message: str) -> str:
+    """H495: the packet goes to somebody else; a credential in a message does not."""
+    try:
+        from agents.core.security.store_scrub import scrub_stored_text
+    except Exception:  # noqa: BLE001 - without the check the text is left out, not sent as it is
+        return "[redaction-unavailable]"
+    return scrub_stored_text(message)
+
+
 def read_autonomy_rows(path: Path) -> list[dict]:
     rows = _readonly_rows(path, "SELECT status FROM tasks ORDER BY id ASC LIMIT 100000")
     return [{"status": row["status"]} for row in rows]
@@ -154,23 +158,36 @@ def _percentile(values: list[float], percentile: float) -> float | None:
 
 
 def _onboarding(events: list[dict]) -> dict:
-    seen = []
-    completed = []
-    for event in events:
-        name = str(event.get("name", ""))
-        match = re.fullmatch(r"funnel\.([a-z0-9_-]+)\.([a-z0-9_-]+)", name)
-        if not match:
-            continue
-        step, action = match.groups()
-        if step not in seen:
-            seen.append(step)
-        if action in ("complete", "completed", "done") and step not in completed:
-            completed.append(step)
-    return {
-        "seen_steps": seen,
-        "completed_steps": completed,
-        "complete": bool(seen) and seen == completed,
-    }
+    from agents.core.onboarding_steps import progress
+
+    return progress(str(event.get("name", "")) for event in events)
+
+
+def read_activation(folder: Path) -> dict:
+    """The clock in the hub's data folder, as durations and yes or no; no id, no task, no date."""
+    from agents.core.first_action import shareable_from
+
+    return shareable_from(folder)
+
+
+def _activation(local: dict | None, north_star: dict) -> dict:
+    """The clock read from the folder, or the running hub's own answer when the folder has none."""
+    from agents.core.first_action import shareable
+
+    local = shareable({}) if local is None else local
+    told = north_star.get("activation") if isinstance(north_star, dict) else None
+    if not local["measured"] and isinstance(told, dict):
+        hub = shareable(told)
+        return hub if hub["measured"] else local
+    return local
+
+
+def hub_data_root() -> Path:
+    """The folder a hub started from here uses: its variables, its .env files, its profile."""
+    from agents.core.env_provenance import values_after_files
+    from agents.core.paths import data_root
+
+    return data_root(values_after_files(os.environ))
 
 
 def _autonomy(rows: list[dict]) -> dict:
@@ -218,7 +235,7 @@ def _feedback(rows: list[dict]) -> dict:
                 {
                     "kind": kind,
                     "score": row.get("score"),
-                    "message": str(row["message"])[:4000],
+                    "message": _masked(str(row["message"]))[:4000],
                 }
             )
     return {
@@ -240,10 +257,11 @@ def build_packet(
     feedback_rows: list[dict],
     north_star: dict,
     generated_at: str,
+    activation: dict | None = None,
 ) -> dict:
     return {
         "meta": {
-            "schema": "jarvis-design-partner-export/v1",
+            "schema": "jarvis-design-partner-export/v2",
             "generated_at": generated_at,
             "local_generation_only": True,
             "conversation_content_included": False,
@@ -252,10 +270,11 @@ def build_packet(
                 "prompts and responses",
                 "autonomy task titles and payloads",
                 "credentials and tokens",
-                "hostnames, usernames, paths, and session identifiers",
+                "hostnames, usernames, paths, and install, task and session identifiers",
             ],
         },
         "environment": sanitize_environment(environment),
+        "activation": _activation(activation, north_star),
         "onboarding": _onboarding(analytics_events),
         "autonomy": _autonomy(autonomy_rows),
         "reliability": _reliability(run_rows),
@@ -279,6 +298,14 @@ def render_markdown(packet: dict) -> str:
         "## Install environment",
         "",
         f"```json\n{json.dumps(packet['environment'], indent=2, ensure_ascii=False)}\n```",
+        "",
+        "## Activation",
+        "",
+        "Time from installation to the first action you accepted, in seconds. `waiting_seconds` is how long"
+        " an install without one has waited. `inferred_start` is true when the clock started later than the"
+        " installation.",
+        "",
+        f"```json\n{json.dumps(packet['activation'], indent=2, ensure_ascii=False)}\n```",
         "",
         "## Onboarding",
         "",
@@ -339,8 +366,14 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("output_dir", type=Path, help="local directory to receive the JSON/MD pair")
     parser.add_argument("--base-url", default="http://127.0.0.1:8080")
-    parser.add_argument("--data-root", type=Path, default=DATA_ROOT)
+    parser.add_argument("--data-root", type=Path, default=None,
+                        help="the hub's data folder (default: the one a hub started from here uses)")
     args = parser.parse_args(argv)
+    if args.data_root is None:
+        try:
+            args.data_root = hub_data_root()
+        except RuntimeError as exc:   # a refused or retired profile
+            parser.error(str(exc))
     packet = build_packet(
         environment=install_environment(),
         analytics_events=read_analytics_events(args.data_root / "analytics.db"),
@@ -349,6 +382,7 @@ def main(argv: list[str]) -> int:
         feedback_rows=read_feedback_rows(args.data_root / "feedback.db"),
         north_star=fetch_north_star(args.base_url),
         generated_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        activation=read_activation(args.data_root),
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     stem = f"{datetime.now(UTC).date().isoformat()}-partner-feedback"
@@ -362,6 +396,9 @@ def main(argv: list[str]) -> int:
     md_path.write_text(render_markdown(packet), encoding="utf-8", newline="\n")
     print(f"JSON: {json_path}")
     print(f"Markdown: {md_path}")
+    if not packet["activation"]["measured"]:
+        print(f"No activation time: {packet['activation']['reason']} (looked in {args.data_root}). "
+              "Is that the hub's data folder? --data-root names another.")
     print("Nothing was uploaded; share only the files you explicitly choose.")
     return 0
 

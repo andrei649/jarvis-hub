@@ -73,6 +73,8 @@ def declared_digest(manifest: ExtensionManifest) -> str:
     }
     if manifest.command_requires_args:
         declaration["command_requires_args"] = list(manifest.command_requires_args)
+    if manifest.channels:       # absent, a grant from before H091 keeps its digest
+        declaration["channels"] = [channel.as_dict() for channel in manifest.channels]
     canonical = json.dumps(declaration, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -92,6 +94,7 @@ def granted_surface(manifest: ExtensionManifest, capabilities) -> ExtensionManif
         commands=manifest.commands if "commands" in granted else (),
         command_requires_args=manifest.command_requires_args if "commands" in granted else (),
         events=manifest.events if "events.observe" in granted else (),
+        channels=manifest.channels if "channels" in granted else (),
     )
 
 
@@ -148,7 +151,25 @@ def _surface(manifest: ExtensionManifest) -> set[str]:
             | {f"tool:{name}" for name in manifest.qualified_tools}
             | {f"command:{name}" for name in manifest.commands}
             | {f"command_requires_args:{name}" for name in manifest.command_requires_args}
-            | {f"event:{name}" for name in manifest.events})
+            | {f"event:{name}" for name in manifest.events}
+            | _channel_surface(manifest))
+
+
+def _channel_surface(manifest: ExtensionManifest) -> set[str]:
+    """Every term of a channel as an item of its own, so the screen can say which one moved."""
+    items = set()
+    for name, channel in zip(manifest.qualified_channels, manifest.channels, strict=True):
+        items |= {f"channel:{name}", f"channel_host:{name}.{channel.api_host}",
+                  *(f"channel_sends:{name}.{kind}" for kind in channel.send_kinds),
+                  f"channel_terms:{name}.{channel.dialect}.{channel.max_message_length}.{channel.poll_seconds}",
+                  f"channel_label:{name}.{_words(channel.label)}"}
+        items |= {f"channel_secret:{name}.{item.name}.{'required' if item.required else 'optional'}.{_words(item.label)}"
+                  for item in channel.secrets}
+    return items
+
+
+def _words(label: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
 
 
 class ExtensionConsentStore:

@@ -188,6 +188,9 @@ class AcquisitionSandboxProfile:
         return path.resolve()
 
 
+KILL_SECONDS = 10.0          # how long ``docker kill`` may take after a run that timed out
+
+
 class DockerSandboxRunner:
     def __init__(
         self,
@@ -202,19 +205,22 @@ class DockerSandboxRunner:
         self._spawn = spawn
         self._kill_container = kill_container or self._default_kill_container
 
-    async def run(self, command: list[str], *, container_name: str) -> SandboxExecution:
+    async def run(self, command: list[str], *, container_name: str, stdin: bytes | None = None) -> SandboxExecution:
+        """Run *command*; *stdin*, when given, is written to it while its output is read."""
         started = time.monotonic()
         try:
             process = await self._spawn(
                 *command,
+                **({"stdin": asyncio.subprocess.PIPE} if stdin is not None else {}),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
         except (FileNotFoundError, OSError) as exc:
             return SandboxExecution(-1, "", type(exc).__name__, False, time.monotonic() - started)
         try:
+            output = self._read_output(process)
             stdout, stderr = await asyncio.wait_for(
-                self._read_output(process),
+                output if stdin is None else self._converse(process, stdin, output),
                 timeout=self.timeout_seconds,
             )
             return SandboxExecution(
@@ -245,6 +251,18 @@ class DockerSandboxRunner:
                 False,
                 time.monotonic() - started,
             )
+
+    @staticmethod
+    async def _converse(process, data: bytes, output) -> tuple[str, str]:
+        async def feed() -> None:
+            # A program that ends without reading everything is judged by how it ended.
+            with suppress(ConnectionError):
+                process.stdin.write(data)
+                await process.stdin.drain()
+            process.stdin.close()
+
+        read, _ = await asyncio.gather(output, feed())
+        return read
 
     async def _read_output(self, process) -> tuple[str, str]:
         if getattr(process, "stdout", None) is None and getattr(process, "stderr", None) is None:
@@ -305,9 +323,13 @@ class DockerSandboxRunner:
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
             )
-            await killer.wait()
         except (FileNotFoundError, OSError):
             return
+        try:
+            await asyncio.wait_for(killer.wait(), KILL_SECONDS)
+        except TimeoutError:        # a Docker that hangs does not hold whoever waits for this answer
+            with suppress(ProcessLookupError):
+                killer.kill()
 
 
 class SandboxVerifier:

@@ -117,4 +117,13 @@ describe('Markdown — heading anchors', () => {
     expect(first.querySelector('code').textContent).toBe('end');
     expect(second.querySelector('br')).toBeNull();
   });
+
+  it('H388 — what the model is told to leave out is not drawn: a picture, a formula, a list in a list', () => {
+    // agents/core/operating_guidance.py, the "web" surface: change its text when one of these is drawn.
+    const { container } = render(<Markdown text={'![cat](https://example.test/c.png)\n\n$$x^2$$\n\n- one\n  - under one\n- two'} breaks />);
+    expect(container.querySelector('img, math, svg, ul ul')).toBeNull();
+    expect(container.querySelector('p').textContent).toBe('!cat');
+    expect(container.textContent).toContain('$$x^2$$');
+    expect([...container.querySelectorAll('ul > li')].map((li) => li.textContent)).toEqual(['one', 'under one', 'two']);
+  });
 });

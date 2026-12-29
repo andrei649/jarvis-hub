@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .base import strip_thinking
 
@@ -10,6 +11,18 @@ _THOUGHT_TAGS = re.compile(
     r"<(think|thinking|reasoning|thought|REASONING_SCRATCHPAD|思考|反思|推理|推敲)>.*?</\1\s*>",
     flags=re.IGNORECASE | re.DOTALL,
 )
+
+
+#: Letters by their category that draw nothing: the Hangul fillers and the empty Braille cell.
+_BLANK_LETTERS = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+
+
+def shows_nothing(text: object) -> bool:
+    """Whether a reader would see nothing of *text*: only white space, control and format
+    characters (a zero-width space), or marks without a letter to stand on."""
+    return not isinstance(text, str) or all(
+        ch.isspace() or ch in _BLANK_LETTERS or unicodedata.category(ch) in ("Cc", "Cf", "Mn", "Me")
+        for ch in text)
 
 
 def normalized_vision_text(text: str) -> str:

@@ -31,7 +31,7 @@ branch against its merge base with HEAD. The project is the session's own worktr
 Gates: owner only (``tier=ADMIN``); refused while the emergency stop is engaged, the
 kill switch is halted or spawning is paused (the spawn gate), and while the approval
 mode is ``off``. Allowed in plan mode — the reviewer only reads. By default it runs in
-the background and its findings are delivered once (``/delegations``); ``--wait`` waits
+the background and its findings are written into the conversation once; ``--wait`` waits
 for them, within the sub-agent time limit.
 """
 
@@ -43,6 +43,8 @@ import re
 import shlex
 from pathlib import Path
 from typing import Any
+
+from .commands import note_outside_words
 
 logger = logging.getLogger("jarvis.review_command")
 
@@ -112,11 +114,11 @@ def collect_diff(root: Path | None, branch: str | None = None) -> tuple[str, str
 
 _FENCE_MARKER = re.compile(r"<<\s*(END\s+)?UNTRUSTED", re.IGNORECASE)
 #: Hermes's brief says the review is delivered back into the conversation; in Nerva it is
-#: delivered once through /delegations (or straight to the owner with --wait). The
+#: delivered to the owner, once: into the conversation, or straight with --wait. The
 #: vendored bytes stay as they are: the sentence is replaced here, in the composed brief.
 _UPSTREAM_DELIVERY = ("Your review is delivered back into that conversation, addressed to "
                       "the primary agent and its user.")
-NERVA_DELIVERY = ("Your review is delivered to the owner once, through /delegations collect (or "
+NERVA_DELIVERY = ("Your review is delivered to the owner once, in the conversation it was asked for in (or "
                   "directly, when they asked to wait for it).")
 
 
@@ -184,6 +186,10 @@ async def review_command(ctx: Any) -> str:
         return "The approval mode is off: nothing a machine decides runs, so no reviewer was started."
     memory = getattr(orch, "memory", None)
     session = getattr(orch, "session_id", None)
+    from .worktrees import gone_tree
+
+    if gone := await asyncio.to_thread(gone_tree, session or "default"):
+        return gone
     messages: list = []
     if memory is not None and session:
         try:
@@ -212,8 +218,8 @@ async def review_command(ctx: Any) -> str:
     out = await manager.spawn_background(task, **kwargs)
     if out.get("status") != "running":
         return format_findings(out, note)
-    return (f"{goal}: a read-only reviewer started ({out['id']}){note}. Its findings arrive once — "
-            "read them with /delegations.")
+    return (f"{goal}: a read-only reviewer started ({out['id']}){note}. Its findings arrive once, "
+            "in this conversation when it finishes. /delegations collect shows them as soon as they are ready.")
 
 
 def format_findings(out: dict, note: str = "") -> str:
@@ -225,6 +231,7 @@ def format_findings(out: dict, note: str = "") -> str:
     if out.get("status") != "done":
         return (f"The reviewer did not finish ({out.get('status')}: {result.get('error') or 'failed'})"
                 f"{note}.")
+    note_outside_words()               # H443
     text = str(result.get("output") or "").strip()
     return f"Review findings{note} (the reviewer's own account; verify what matters):\n{text[:12000]}"
 

@@ -6,6 +6,9 @@ A night-shift ``image_gen`` task: unload the LLM, run the diffusion backend
 contends with chat for VRAM. The diffusion backend + LLM load/unload are
 injected (host seam); the swap orchestration is offline-testable and always
 restores the LLM (even on diffusion failure).
+
+The pictures a person asks for do not come through here: ``llm/gpu_handoff.py`` unloads and
+restores around those (H515). This small sequence is what ``observability/media_reality.py`` checks.
 """
 
 from __future__ import annotations
@@ -38,7 +41,7 @@ class ImageGenOrchestrator:
                 swapped = True
             except Exception:
                 # unload is best-effort; generation proceeds and the LLM is restored below
-                pass
+                logger.debug("unload before the image failed", exc_info=True)
         try:
             path = await _maybe_await(self._diff(prompt))
             result = {"ok": True, "path": path, "swapped": swapped}
@@ -51,5 +54,5 @@ class ImageGenOrchestrator:
                     await _maybe_await(self._load())   # always restore the LLM
                 except Exception:
                     # best-effort restore of the LLM after generation
-                    pass
+                    logger.debug("restore after the image failed", exc_info=True)
         return result

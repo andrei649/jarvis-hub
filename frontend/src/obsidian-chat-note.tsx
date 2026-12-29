@@ -58,19 +58,35 @@ export function ObsidianChatNote({ text, initialTitle, isCurrent, lang, opener, 
   const [target, setTarget] = useState<Target | null>(null);
   const [title, setTitle] = useState(() => initialSubmission?.title ?? initialTitle ?? Array.from(text.trim().split(/\r?\n/, 1)[0]).slice(0, 120).join(''));
   const [content, setContent] = useState(initialSubmission?.content ?? text);
-  const [state, setState] = useState<'loading' | 'ready' | 'unavailable' | 'uncertain' | 'conflict' | 'saved'>('loading');
+  const [state, setState] = useState<'loading' | 'ready' | 'unavailable' | 'uncertain' | 'conflict' | 'saved' | 'held'>('loading');
   const [error, setError] = useState('');
   const [conflictedTitle, setConflictedTitle] = useState('');
   const [submitted, setSubmitted] = useState<NoteSubmission | null>(initialSubmission || null);
   const [receipt, setReceipt] = useState<NoteReceipt | null>(null);
+  const [unanswered, setUnanswered] = useState(false);   // the vault's state was not told: ask again
 
   function canReview() {
     if (!live.current) return false;
     if (noteCredential() === initialCredential.current && (isCurrent?.() ?? true)) return true;
     setTitle(''); setContent(''); setSubmitted(null);
-    setTarget(null); setReceipt(null); setState('unavailable');
+    setTarget(null); setReceipt(null); setState('unavailable'); setUnanswered(false);
     setError(ro ? 'Sesiunea s-a schimbat. Închide și redeschide.' : 'Session changed. Close and reopen.');
     return false;
+  }
+
+  function askTarget(active: () => boolean) {
+    void captureTarget().then(value => {
+      if (!active() || !canReview()) return;
+      setTarget(value); onTarget?.(value);
+      if (submitted && value && !sameTarget(submitted.target, value)) {
+        setState('unavailable'); setError(ro ? 'Destinația s-a schimbat. Închide și redeschide.' : 'Destination changed. Close and reopen.');
+        onSubmitted?.(null);
+      } else setState(value ? (submitted ? 'uncertain' : 'ready') : 'unavailable');
+    }).catch(() => {
+      if (!active() || !canReview()) return;
+      setState('unavailable'); setUnanswered(true);
+      setError(ro ? 'Destinația nu poate fi verificată.' : 'Destination could not be verified.');
+    });
   }
 
   useLayoutEffect(() => {
@@ -79,24 +95,14 @@ export function ObsidianChatNote({ text, initialTitle, isCurrent, lang, opener, 
     const node = dialog.current;
     node?.showModal();
     const unsubscribe = onOwnerSession(() => { canReview(); });
-    if (canReview()) void captureTarget().then(value => {
-      if (!active || !canReview()) return;
-      setTarget(value); onTarget?.(value);
-      if (submitted && value && !sameTarget(submitted.target, value)) {
-        setState('unavailable'); setError(ro ? 'Destinația s-a schimbat. Închide și redeschide.' : 'Destination changed. Close and reopen.');
-        onSubmitted?.(null);
-      } else setState(value ? (submitted ? 'uncertain' : 'ready') : 'unavailable');
-    }).catch(() => {
-      if (!active || !canReview()) return;
-      setState('unavailable'); setError(ro ? 'Destinația nu poate fi verificată.' : 'Destination could not be verified.');
-    });
+    if (canReview()) askTarget(() => active);
     return () => { active = false; live.current = false; unsubscribe(); node?.close(); if (opener.isConnected) opener.focus(); };
   }, [opener, ro]);
 
   async function save() {
     if (sending.current || !target || !title.trim() || Array.from(title).length > 120 || !content.trim() || Array.from(content).length > 100_000 ||
         (state === 'conflict' && title === conflictedTitle) ||
-        state === 'saved' || !canReview()) return;
+        state === 'saved' || state === 'held' || !canReview()) return;
     let draft = submitted;
     if (!draft) {
       try { draft = { target, title, content, requestId: requestId() }; }
@@ -130,8 +136,28 @@ export function ObsidianChatNote({ text, initialTitle, isCurrent, lang, opener, 
           return;
         }
       }
+      if (response.status === 413 || response.status === 503) {
+        /* H424: with write approval on, a note the hub cannot keep for review is refused, not lost: say so and let it be changed. */
+        const failure = await response.json().catch(() => null);
+        const long = failure?.reason === 'too_large_to_review';
+        if (failure?.ok === false && (long || String(failure.reason || '').startsWith('memory_approval_'))) {
+          if (!canReview()) return;
+          setSubmitted(null); onSubmitted?.(null); setState('ready');
+          setError(long ? (ro ? 'Nu a fost salvată: nota e prea lungă ca să aștepte aprobarea ta. Scurteaz-o și salvează din nou.'
+            : 'Not saved: the note is too long to wait for your approval. Shorten it and save again.')
+            : (ro ? 'Nu a fost salvată: nota nu poate aștepta aprobarea ta acum. Verifică lista din Memorie → Long-Term Memory, apoi salvează din nou.'
+              : 'Not saved: the note cannot wait for your approval right now. Check the list in Memory → Long-Term Memory, then save again.'));
+          return;
+        }
+      }
       if (!response.ok) throw new Error(`Save failed (${response.status})`);
-      const saved = readReceipt(await response.json(), draft.target);
+      const answer = await response.json();
+      if (response.status === 202 && answer?.pending === true && typeof answer.proposal_id === 'string') {
+        if (!canReview()) return;
+        setState('held'); onSubmitted?.(null);
+        return;
+      }
+      const saved = readReceipt(answer, draft.target);
       if (!canReview()) return;
       setReceipt(saved); setState('saved'); onSubmitted?.(null); onSaved(saved, draft.target);
     } catch {
@@ -156,15 +182,19 @@ export function ObsidianChatNote({ text, initialTitle, isCurrent, lang, opener, 
         onChange={event => setTitle(event.target.value)} /></label>
       <label>{ro ? 'Notă' : 'Note'}<textarea value={content} disabled={locked} required
         onChange={event => setContent(event.target.value)} /></label>
-      {error && <div role="alert">{error}</div>}
+      {error && <div role="alert">{error}{unanswered && <>{' '}<button type="button" className="tool-btn" onClick={() => {
+        setUnanswered(false); setError(''); setState('loading'); askTarget(() => live.current);
+      }}>{ro ? 'Verifică din nou' : 'Check again'}</button></>}</div>}
       {Array.from(title).length > 120 && <div role="alert">{ro ? 'Titlul depășește 120 de caractere.' : 'Title exceeds 120 characters.'}</div>}
       {Array.from(content).length > 100_000 && <div role="alert">{ro ? 'Nota depășește 100.000 de caractere.' : 'Note exceeds 100,000 characters.'}</div>}
       {state === 'uncertain' && !error && <div role="status">{ro ? 'Salvarea anterioară nu e confirmată. Reîncearcă aceeași cerere.' : 'Previous save is unconfirmed. Retry the same request.'}</div>}
       {state === 'unavailable' && !error && <div role="status">{ro ? 'Destinație indisponibilă.' : 'Destination unavailable.'}</div>}
       {state === 'saved' && receipt && <div role="status">{ro ? 'Salvat: ' : 'Saved: '}{receipt.relPath}
         {uri && <> · <a href={uri}>{ro ? 'Deschide în Obsidian' : 'Open in Obsidian'}</a></>}</div>}
+      {state === 'held' && <div role="status">{ro ? 'Încă nesalvată: așteaptă aprobarea ta în Memorie → Long-Term Memory.'
+        : 'Not saved yet: it waits for your approval in Memory → Long-Term Memory.'}</div>}
       <div className="obsidian-chat-note-actions"><button className="tool-btn" type="button" onClick={onClose} disabled={sending.current}>{ro ? 'Anulează' : 'Cancel'}</button>
-        <button className="tool-btn" type="submit" disabled={!target || state === 'loading' || state === 'unavailable' || state === 'saved' ||
+        <button className="tool-btn" type="submit" disabled={!target || state === 'loading' || state === 'unavailable' || state === 'saved' || state === 'held' ||
           (state === 'conflict' && title === conflictedTitle) || !title.trim() || !content.trim() ||
           Array.from(title).length > 120 || Array.from(content).length > 100_000}>
           {state === 'loading' ? (ro ? 'Se verifică…' : 'Checking…') : state === 'uncertain' ? (ro ? 'Reîncearcă salvarea' : 'Retry save') : (ro ? 'Salvează nota' : 'Save note')}</button></div>

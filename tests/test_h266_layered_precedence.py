@@ -293,3 +293,90 @@ def test_a_restart_with_the_pin_in_place_hands_on_the_services_switch_not_the_pi
     assert env_config.env_flag("NERVA_HARDENED") is True
     hub.cold_start(service)
     assert env_config.env_flag("NERVA_HARDENED") is True
+
+
+# ── what the running hub says waits for a restart ───────────────────────────────
+
+ADMIN = {"X-Admin-Token": "h266-admin"}
+PORT, HARDENED, TIMEOUT = "NERVA_PORT", "NERVA_HARDENED", "NERVA_LSP_TIMEOUT_SECONDS"
+
+
+@pytest.fixture
+def ask(hub, monkeypatch):
+    """What the running hub answers to ``nerva config reload``: the real route, as the admin."""
+    from fastapi.testclient import TestClient
+
+    from agents import web
+    from agents.core import owner_config
+    from agents.core.routers import owner_config as route
+
+    monkeypatch.setattr(web.app, "dependency_overrides", {})
+    monkeypatch.setattr(web, "_admin_configured", lambda: True)
+    monkeypatch.setattr(web, "_admin_credential_ok", lambda token: token == ADMIN["X-Admin-Token"])
+    monkeypatch.setattr(route, "get_orch", lambda: None)
+    for name in ("JARVIS_PORT", PORT, "JARVIS_LSP_TIMEOUT_SECONDS", TIMEOUT):
+        monkeypatch.setenv(name, "")                  # recorded, so what a load sets is taken back
+        monkeypatch.delenv(name)
+    owner_config.reset_for_tests()
+    client = TestClient(web.app)
+
+    def reload_and_ask() -> dict:
+        reply = client.post("/api/admin/config/reload", json={}, headers=ADMIN)
+        assert reply.status_code == 200, reply.text
+        assert not any(canary in reply.text for canary in CANARIES)
+        # Settings, Configuration reads the same list without a reload
+        shown = client.get("/api/admin/config/names", headers=ADMIN).json()["pending_restart"]
+        assert shown == reply.json()["needs_restart"]
+        return reply.json()
+
+    yield reload_and_ask
+    owner_config.reset_for_tests()
+
+
+def _restarted(hub) -> None:
+    """A restart: a new process, which waits for nothing yet."""
+    from agents.core import owner_config
+
+    hub.self_restart()
+    owner_config.reset_for_tests()
+
+
+def test_the_running_hub_names_every_pin_that_waits_for_a_restart(hub, ask):
+    """A pin is taken by a start only. While the hub runs, one the administrator adds, changes
+    or deletes is named as waiting, with the value in effect left alone; after the restart
+    that takes it, nothing waits."""
+    hub.home_env(f"{NAME}={LOCAL}\n{TIMEOUT}=7\n")
+    hub.pin(f"{NAME}={PINNED}\n{PORT}=9100\n")
+    hub.cold_start({"NERVA_HARDENED": "1"})
+    assert ask()["needs_restart"] == []
+
+    # deleted: a key, a plain variable; added: a security switch and a value of a .env name
+    hub.pin(f"{HARDENED}=0\n{TIMEOUT}=9\n")
+    body = ask()
+    assert body["needs_restart"] == sorted([NAME, PORT, HARDENED, TIMEOUT]), body
+    assert (env_config.env_str(NAME), env_config.env_str(PORT), env_config.env_flag(HARDENED),
+            env_config.env_str(TIMEOUT)) == (PINNED, "9100", True, "7")
+    _restarted(hub)
+    assert ask()["needs_restart"] == []
+    assert (env_config.env_str(NAME), env_config.env_str(PORT), env_config.env_flag(HARDENED),
+            env_config.env_str(TIMEOUT)) == (LOCAL, "", False, "9")
+
+    # changed, then put back before any restart: it no longer waits
+    hub.pin(f"{HARDENED}=0\n{TIMEOUT}=11\n")
+    assert ask()["needs_restart"] == [TIMEOUT]
+    hub.pin(f"{HARDENED}=0\n{TIMEOUT}=9\n")
+    assert ask()["needs_restart"] == []
+
+
+def test_a_deleted_stored_key_and_env_line_leave_the_running_hub_without_a_restart(hub, ask):
+    integration_keys.set_key(NAME, STORED)
+    hub.home_env(f"{NAME}={LOCAL}\n")
+    hub.cold_start({})
+    _agree(LOCAL, ep.USER_ENV, "env")
+    hub.home_env("")                                  # the owner deletes the line in an editor
+    body = ask()
+    assert body["changed"] == [NAME] and body["needs_restart"] == []
+    _agree(STORED, None, "hub")
+    integration_keys.clear_key(NAME)
+    _agree(None, None, None)
+    assert ask()["count"] == 0

@@ -68,6 +68,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from agents.core import owner_clock
 from agents.core.autonomy.work_runs import (
     BARRIER_KINDS,
     BARRIER_SOURCES,
@@ -186,10 +187,8 @@ def _terminal_task_statuses() -> frozenset[str]:
 def _when(moment: float) -> str:
     """A wall-clock time the way a person reads it: the hour when it is within a
     day, the date as well when it is further out."""
-    local = time.localtime(float(moment))
-    if abs(float(moment) - time.time()) < 86_400:
-        return time.strftime("%H:%M", local)
-    return time.strftime("%Y-%m-%d %H:%M", local)
+    near = abs(float(moment) - time.time()) < 86_400
+    return owner_clock.shown(moment, "%H:%M" if near else "%Y-%m-%d %H:%M")
 
 
 def describe(barrier: Mapping[str, Any] | None) -> str:
@@ -247,7 +246,7 @@ def default_pid_probe(barrier: Mapping[str, Any]) -> str:
     readable and must match. A permission error from ``kill(pid, 0)`` alone proves
     nothing — exec_cache reads it as alive without comparing tokens — so the token
     is compared here too, and a different one is ``reused``. When no token was
-    captured, or none can be read now, the answer is ``unknown``: macOS/BSD, where
+    captured, or none can be read now, the answer is ``unknown``: BSD, where
     there is no /proc and ``kill(pid, 0)`` cannot tell this process from a zombie
     or a reused pid; or a host that hides other users' /proc entries
     (``hidepid=2``), where a process of another user is invisible. Unknown clears
@@ -394,7 +393,8 @@ class RunBarriers:
         return self.state(run_id) or {}
 
     def park_in_flight(self, run_id: str) -> dict[str, Any] | None:
-        """Park the run on the oldest task it queued that is still in flight (H464b).
+        """Park the run on the oldest task it queued that is still in flight (H464b), else on the
+        oldest program one of them started that still runs (:meth:`_park_on_program`).
 
         The checklist moves on as soon as a step's task is *approved*, so a plan can
         finish while that task is still executing; grading then would spend the
@@ -415,7 +415,7 @@ class RunBarriers:
         task's integer id enters the barrier — no title, payload or result text.
         """
         if self._read_task is None:
-            return None
+            return self._park_on_program(run_id)
         excluded = {s.get("target") for s in self._ledger.barrier_sets(run_id, source="hub")}
         excluded |= {
             c.get("target") for c in self._ledger.owner_cleared(run_id)
@@ -449,6 +449,21 @@ class RunBarriers:
                 if exc.reason == "trigger_already_fired":
                     continue      # it finished between the two reads
                 raise
+        return self._park_on_program(run_id)
+
+    def _park_on_program(self, run_id: str) -> dict[str, Any] | None:
+        """Wait for a program of this run to exit (H464, ``goal_programs``): its task is done as soon as it
+        runs. The same rules as for a task: once for each, and never for one the owner let go."""
+        waited = {s.get("target") for s in self._ledger.barrier_sets(run_id, source="hub") if s.get("kind") == "pid"}
+        for proc in self._ledger.processes(run_id):
+            if proc["pid"] in waited or self._owner_let_go(run_id, "pid", proc["pid"], proc.get("start")):
+                continue
+            try:
+                return self.request(run_id, {"kind": "pid", "target": proc["pid"], "reason": "its program is still running"},
+                                    source="hub")
+            except RunBarriersError as exc:
+                if exc.reason not in NOTHING_TO_WAIT_ON:
+                    raise                         # else it ended, or cannot be told from another one here
         return None
 
     def _owner_let_go(self, run_id: str, kind: str, target: Any, start: Any = "") -> bool:

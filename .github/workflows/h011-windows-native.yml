@@ -47,3 +47,29 @@ jobs:
           print('H011 native Windows JUnit:', counts)
           assert counts['tests'] >= 17 and all(counts[key] == 0 for key in ('failures', 'errors', 'skipped'))
           '@ | python -
+      - name: Edit, restart, preview, restore and roll back two branches on NTFS
+        run: >-
+          python -m pytest tests/test_h011_ntfs_project_restore.py tests/test_h643_two_branches_rollback.py
+          -v --tb=short --junitxml=h011-project-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+      - name: Require actual Windows execution of every project case
+        shell: pwsh
+        run: |
+          @'
+          import sys
+          import xml.etree.ElementTree as ET
+          assert sys.platform == 'win32', sys.platform
+          cases = list(ET.parse('h011-project-junit.xml').getroot().iter('testcase'))
+          ran = {case.get('name') for case in cases if case.find('skipped') is None}
+          print('H011 and H643 on NTFS:', len(ran), 'of', len(cases))
+          assert len(ran) == len(cases) >= 15
+          assert 'test_a_multi_file_edit_survives_a_restart_and_is_undone_except_the_owners_later_edit' in ran
+          assert 'test_two_live_branches_roll_back_on_their_own_and_a_later_edit_is_kept_and_named' in ran
+          '@ | python -
+      - name: Conflicts and retention on NTFS
+        run: >-
+          python -m pytest tests/test_h011_group_restore.py tests/test_h011_file_checkpoint_restore.py
+          tests/test_h011_checkpoint_retention_gc.py -v --tb=short
+        env:
+          JARVIS_TESTING: "1"

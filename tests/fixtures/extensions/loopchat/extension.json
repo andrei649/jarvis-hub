@@ -1,0 +1,26 @@
+{
+  "manifest_version": 1,
+  "api_version": 1,
+  "id": "loopchat",
+  "version": "1.0.0",
+  "capabilities": ["channels", "commands"],
+  "tools": [],
+  "commands": ["loop_report"],
+  "events": [],
+  "channels": [
+    {
+      "id": "main",
+      "label": "Loop Chat",
+      "api_host": "api.loopchat.test",
+      "send_kinds": ["channel.send", "channel.reply"],
+      "secrets": [
+        {"name": "bot_key", "label": "Bot key", "required": true},
+        {"name": "workspace", "label": "Workspace code, if you have one", "required": false}
+      ],
+      "dialect": "plain",
+      "max_message_length": 400,
+      "poll_seconds": 5
+    }
+  ],
+  "requires": {"extensions": {}, "python": {}}
+}

@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from agents.core.paths import data_path
+from agents.core.security.log_redaction import scrub_record
 
 # Using the unified ErrorLog structure from core.errors
 from ..errors import ErrorLog
@@ -77,7 +78,7 @@ def persist_problem(error_log: ErrorLog) -> bool:
 
         try:
             with open(problems_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(data) + "\n")
+                f.write(json.dumps(scrub_record(data)) + "\n")      # H495
             count += 1
         except OSError:
             return False

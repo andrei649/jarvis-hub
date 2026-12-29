@@ -63,6 +63,9 @@ class FakeLocator:
         self.selector = selector
         self.first = self
 
+    async def evaluate(self, _script):
+        return None                               # not a form field
+
     async def inner_text(self):
         self.page.calls.append(("inner_text", self.selector))
         return "abcdefghij"
@@ -70,7 +73,7 @@ class FakeLocator:
     async def wait_for(self, **kwargs):
         self.page.calls.append(("locator.wait_for", self.selector, kwargs))
 
-    async def click(self):
+    async def click(self, **_patience):     # a session click may carry a time limit, as Playwright takes one
         self.page.calls.append(("click", self.selector))
 
     async def fill(self, text):

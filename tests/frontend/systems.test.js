@@ -85,3 +85,53 @@ describe('FusedRecallBox', () => {
     expect(env.window.fetch).not.toHaveBeenCalled();
   });
 });
+
+describe('the OAuth tab', () => {
+  const account = (over) => ({ label: 'Gmail', connected: false, configured: true, needs: [], ...over });
+  const open = async (services, connect) => {
+    const calls = [];
+    env.cleanup();
+    env = loadHud({
+      files: ['i18n', 'data', 'components', 'systems', 'console'], expose: ['SystemsPanel'], lang: 'ro',
+      fetch: vi.fn(async (url, init = {}) => {
+        if (init.method === 'POST') { calls.push([url, init.method, init.body]); return connect; }
+        return { ok: true, status: 200, json: async () => (url === '/api/oauth/status' ? services : {}) };
+      }),
+    });
+    env.window.open = vi.fn();
+    const { container } = env.render(env.React.createElement(env.hud.SystemsPanel, { agents: [], onRefresh: vi.fn() }));
+    env.click([...container.querySelectorAll('.sys-tab')].find((b) => b.textContent === 'OAuth Status'));
+    await env.flush();
+    return { container, calls, button: [...container.querySelectorAll('button')].find((b) => b.textContent === 'Connect') };
+  };
+  const answer = (body) => ({ ok: true, status: 200, json: async () => body });
+
+  it('connects an account: the hub begins the sign-in and its address opens (H188)', async () => {
+    const url = 'http://127.0.0.1:8080/api/oauth/start?ticket=t';
+    const { container, calls, button } = await open({ gmail: account() }, answer({ url, returns_here: true }));
+    expect(calls).toEqual([]); // looking begins nothing
+    env.click(button);
+    await env.flush();
+    expect(calls).toEqual([['/api/oauth/gmail/connect', 'POST', '{}']]);
+    expect(env.window.open).toHaveBeenCalledWith(url, '_blank', 'noopener');
+    expect(container.querySelector('[role=status] a').getAttribute('href')).toBe(url); // for a blocked pop-up
+  });
+
+  it('opens nothing when the browser would not come back to this hub, and says what to do', async () => {
+    const { container, button } = await open({ gmail: account() }, answer({ url: 'https://accounts.google.com/x', returns_here: false }));
+    env.click(button);
+    await env.flush();
+    expect(env.window.open).not.toHaveBeenCalled();
+    expect(container.querySelector('[role=status]').textContent).toContain('Integrations');
+  });
+
+  it('says why a sign-in could not begin, and offers none without the app of the owner', async () => {
+    const refused = await open({ gmail: account() }, { ok: false, status: 409, json: async () => ({}) });
+    env.click(refused.button);
+    await env.flush();
+    expect(refused.container.querySelector('[role=status]').textContent).toContain('HTTP 409');
+    const bare = await open({ gmail: account({ configured: false, needs: ['GOOGLE_CLIENT_ID'] }) });
+    expect(bare.button).toBeUndefined();
+    expect(bare.container.textContent).toContain('Set GOOGLE_CLIENT_ID first');
+  });
+});

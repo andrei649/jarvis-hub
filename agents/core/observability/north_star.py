@@ -4,7 +4,7 @@ MOONSHOT §6 defines the north-star as **weekly autonomous actions *accepted* pe
 active user**, guarded by four counter-metrics: interrupt rate (urgent push/day,
 budget ≤4), reject rate, % tasks served locally vs cloud, and p95 per-turn
 non-LLM latency. Those primitives already live in separate stores — the autonomy
-TaskQueue (accepted=`done`, `rejected`, `pushed`), RunHistory.locality(), the
+TaskQueue (accepted=`done` and it did its work, `rejected`, `pushed`), RunHistory.locality(), the
 Tracer's per-turn `total_ms`. This module is the *aggregator* that folds them into
 one dashboard dict so the meter reads from a single, testable function instead of
 five scattered call-sites.
@@ -29,6 +29,8 @@ import logging
 import math
 import time
 from datetime import datetime
+
+from agents.core import owner_clock
 
 # Mirrors agents/core/autonomy/worker.py INTERRUPT_BUDGET_PER_DAY; imported lazily
 # in the budget branch so this module has no autonomy import at load time.
@@ -57,14 +59,12 @@ def _in_window_iso(value: str, cutoff: float) -> bool:
     return True if ep is None else ep >= cutoff
 
 
-def _local_hour(value: str) -> int | None:
-    """Local wall-clock hour (0–23) of an ISO timestamp, or None if unparseable.
+def _local_hour(value: str, zone=None) -> int | None:
+    """The hour (0–23) of an ISO timestamp on the owner's clock, or None if unparseable.
 
-    The autonomy worker defines the night window in *local* time
-    (`autonomy_coordinator` calls `is_night_window(datetime.now().hour, …)`), so
-    the night-shift split converts the stored **UTC** stamp (`TaskQueue._now()`)
-    back to the server's local zone — which, on a single-user box, is the user's
-    own clock. A naive stamp (no tzinfo) is read as-is.
+    The autonomy worker decides the night by the owner's clock (`owner_clock`, H284), so the
+    night-shift split converts the stored **UTC** stamp (`TaskQueue._now()`) to it. A naive stamp
+    (no tzinfo) is read as-is.
     """
     if not value:
         return None
@@ -73,7 +73,7 @@ def _local_hour(value: str) -> int | None:
     except (ValueError, TypeError):
         return None
     if dt.tzinfo is not None:
-        dt = dt.astimezone()  # → server local zone
+        dt = dt.astimezone(zone or owner_clock.zone())
     return dt.hour
 
 
@@ -120,6 +120,28 @@ def check_guardrails(counter_metrics: dict) -> list[dict]:
     return breaches
 
 
+def _by_guardian(task) -> bool:
+    """H485 — the opt-in model reviewer decided *task*. Its yes is not the owner accepting,
+    and its no is not the owner rejecting."""
+    return str(getattr(task, "decided_by", "") or "").strip().lower() == "smart_approval"
+
+
+def _did_its_work(task) -> bool:
+    """The worker ends a task as ``done`` when its handler answered, whatever the answer was: a
+    notice that is only recorded, a refusal and a failure are ``done`` too. None of them is work."""
+    from agents.core.autonomy.worker import (
+        AutonomyWorker,  # lazy: no autonomy import at module load
+    )
+
+    return AutonomyWorker.task_succeeded(task)
+
+
+def _taken_back(task) -> bool:
+    """H073 — *task* was withdrawn before it began: by the hub, as its goal's run had ended, or by
+    the owner, who took the request back (H598). So nobody refused it."""
+    return str(getattr(task, "decision", "") or "").startswith("withdrawn:")
+
+
 def _proposal_funnel(
     queue,
     cutoff: float,
@@ -129,13 +151,13 @@ def _proposal_funnel(
 ):
     """P1 diagnostic — where proactive proposals drop off. A *cohort* funnel over the
     proposals **created** in the window: of those, how many surfaced (a decision card
-    reached the inbox), were accepted (``done``), rejected, or are still pending.
+    reached the inbox), were accepted (and did their work), rejected, or are still pending.
     ``surface_rate``/``accept_rate`` localize the drop-off, so a low north-star is
     diagnosable: not enough proposed? proposed but never surfaced? surfaced but rejected?
     Returns ``None`` with no queue."""
     if queue is None:
         return None
-    proposed = surfaced = accepted = rejected = 0
+    proposed = surfaced = accepted = rejected = guardian_denied = not_counted = 0
     for t in queue.list(limit=fetch_limit):
         if not _in_window_iso(getattr(t, "created_at", None), cutoff):
             continue
@@ -146,9 +168,13 @@ def _proposal_funnel(
         ):
             surfaced += 1
         st = str(getattr(t, "status", "")).lower()
-        if st == "done":
+        if st == "done" and _did_its_work(t):
             accepted += 1
-        elif st == "rejected":
+        elif st == "done":
+            not_counted += 1
+        elif st == "rejected" and _by_guardian(t):
+            guardian_denied += 1
+        elif st == "rejected" and not _taken_back(t):
             rejected += 1
     resolved = accepted + rejected
     return {
@@ -156,7 +182,11 @@ def _proposal_funnel(
         "surfaced": surfaced,
         "accepted": accepted,
         "rejected": rejected,
-        "pending": proposed - accepted - rejected,   # still-open (or failed)
+        "guardian_denied": guardian_denied,
+        # ended without doing work: a notice, a refusal, a failure the handler reported
+        "not_counted": not_counted,
+        # still open, or closed without an answer: failed, expired, withdrawn
+        "pending": proposed - accepted - rejected - guardian_denied - not_counted,
         "surface_rate": round(surfaced / proposed, 4) if proposed else None,
         "accept_rate": round(accepted / resolved, 4) if resolved else None,
     }
@@ -184,8 +214,8 @@ def compute_north_star(
     Parameters
     ----------
     queue:
-        An autonomy ``TaskQueue`` (or None). Source of accepted (`done`),
-        `rejected`, and interrupt (`pushed`) counts.
+        An autonomy ``TaskQueue`` (or None). Source of accepted (`done`, and it did
+        its work), `rejected`, and interrupt (`pushed`) counts.
     run_history:
         A ``RunHistory`` exposing ``locality()`` (or None) for % local vs cloud.
     tracer:
@@ -214,21 +244,26 @@ def compute_north_star(
     cutoff = now - days * _DAY_SECONDS
 
     # ── autonomy decisions in window ────────────────────────────────────────
-    done = rejected = pushed = night_done = 0
+    done = rejected = pushed = night_done = guardian_approved = guardian_denied = 0
     if queue is not None:
+        zone = owner_clock.zone()
         for t in queue.list(status="done", limit=fetch_limit):
-            if not _in_window_iso(t.updated_at, cutoff):
+            if not _in_window_iso(t.updated_at, cutoff) or not _did_its_work(t):
                 continue
             done += 1
-            # "works while you sleep" — bucket the accepted action by the local
+            guardian_approved += _by_guardian(t)
+            # "works while you sleep" — bucket the accepted action by the owner's
             # hour it *completed* (`updated_at`, the terminal-state proxy).
-            h = _local_hour(t.updated_at)
+            h = _local_hour(t.updated_at, zone)
             if h is not None and is_night_window(h, *night_window):
                 night_done += 1
-        rejected = sum(
-            1 for t in queue.list(status="rejected", limit=fetch_limit)
-            if _in_window_iso(t.updated_at, cutoff)
-        )
+        for t in queue.list(status="rejected", limit=fetch_limit):
+            if not _in_window_iso(t.updated_at, cutoff):
+                continue
+            if _by_guardian(t):
+                guardian_denied += 1
+            elif not _taken_back(t):
+                rejected += 1
         pushed = sum(
             1 for t in queue.list(limit=fetch_limit)
             if getattr(t, "pushed", 0) and _in_window_iso(t.updated_at, cutoff)
@@ -397,6 +432,9 @@ def compute_north_star(
             fetch_limit,
             surfaced_task_ids=surfaced_task_ids,
         ),
+        # H485 — what the opt-in model reviewer decided instead of the owner. Its denials are
+        # in no reject rate above; its approvals that ran are part of ``total_accepted``.
+        "guardian": {"approved": guardian_approved, "denied": guardian_denied},
         "raw": {
             "accepted": done,
             "rejected": rejected,

@@ -148,3 +148,17 @@ def test_brief_honours_live_and_keeps_the_disclaimer(client, monkeypatch):
     assert "1 breached" in body["headline"]
     assert body["disclaimer"]
     assert body["quotes"]["source"] == "stooq"
+
+
+def test_a_missing_price_sent_as_nan_is_answered_as_no_quote(client):
+    """A price series often writes a gap as NaN; the route answers it instead of failing."""
+    body = {"watches": [{"symbol": "LAPTOP", "low": 1000}],
+            "positions": [{"symbol": "LAPTOP", "qty": 1, "price": "NaN"}]}
+    seen = []
+    for price in ("NaN", 1000, 999.99):
+        resp = client.post("/api/market/brief", json={**body, "quotes": {"LAPTOP": price}})
+        assert resp.status_code == 200, resp.text
+        (alert,) = resp.json()["alerts"]
+        seen.append((alert["status"], alert["price"], alert["breached"]))
+        assert resp.json()["snapshot"]["count"] == 0        # an unpriced position is not valued
+    assert seen == [("no_quote", None, False), ("in_band", 1000.0, False), ("below", 999.99, True)]

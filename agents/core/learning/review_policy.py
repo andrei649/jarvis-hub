@@ -10,7 +10,12 @@ itself, so a toolset the owner disabled, or a posture the tool is withheld from,
 withheld from the review too). H675: the resolver is asked once per agent that answered
 the turn, with that agent's own ``tools:`` list, and a tool counts as offered only when
 every one of them was offered it, so a leg absent from any parent is absent from the
-review. The review can do nothing the turn could not:
+review. A ``/refine`` is asked the same of the agents whose answers it reads
+(``background_review.snapshot_agents``). The other half of the intersection is the owner's:
+``learning.review_tools`` names the tools the review may use (:func:`review_grant`). It can
+only admit what the turn had: a tool named there and absent from the turn stays refused,
+and a tool taken out of it gives that leg nothing, not even a proposal. The review can do
+nothing the turn could not:
 
 ==========================================  =========================================
 the turn                                    the review's memory writes
@@ -29,6 +34,8 @@ did, a guest wrote in it, it was not
 watched from its start), or its posture is
 not offered ``memory``; and a local turn
 with no principal bound (the terminal)
+the owner's, but ``learning.review_tools``  nothing is kept or proposed; with no tool
+does not name ``memory``                    named at all the review does not run
 approval dial ``off``                       the per-turn review does not run; a
                                             ``/refine`` holds its writes
 ==========================================  =========================================
@@ -55,6 +62,9 @@ are kept on disk (:class:`ReviewNoticeStore`), so a restart does not lose them.
 from __future__ import annotations
 
 import logging
+import re
+import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -67,6 +77,7 @@ NOTIFY_SETTING = "display.memory_notifications"
 #: Hermes's ``display.platforms.<platform>.memory_notifications``: one mode per platform
 #: (``telegram``, ``web`` …) that overrides the global one there.
 PLATFORM_NOTIFY_SETTING = "display.platform_memory_notifications"
+NOTIFY_HELD = "held"
 NOTIFY_MODES: tuple[str, ...] = ("off", "on", "verbose")
 NOTIFY_DEFAULT = "on"
 #: What a review reads of the conversation on a backend that does not report its context
@@ -92,6 +103,40 @@ DIGEST_HEADER = ("[Earlier conversation digest: older turns cut short to bound t
 PREVIEW_CHARS = 80
 #: The legs a review has, each one a tool the reviewed turn's posture must have been offered.
 LEG_TOOLS: dict[str, str] = {"memory": "memory", "skills": "skill_propose"}
+#: H675: the tools the owner lets the review use. It narrows what the turn was offered and
+#: never adds to it.
+REVIEW_TOOLS_SETTING = "learning.review_tools"
+MAX_REVIEW_TOOLS = 32
+
+
+def _tool_names(value: Any) -> list[str] | None:
+    """The names in a ``learning.review_tools`` value, spaces off and each once; None when
+    it is not a list of names."""
+    if not isinstance(value, list) or len(value) > MAX_REVIEW_TOOLS or not all(
+            isinstance(name, str) and name.strip() for name in value):
+        return None
+    return list(dict.fromkeys(name.strip() for name in value))
+
+
+def review_tools_problem(value: Any) -> str | None:
+    """Why a write of ``learning.review_tools`` is refused, or None."""
+    names = _tool_names(value)
+    known = ", ".join(LEG_TOOLS.values())
+    if names is None:
+        return f"expected a list of tool names; the review can use {known}"
+    other = [name for name in names if name not in LEG_TOOLS.values()]
+    if other:
+        return f"the review has no use for {', '.join(name[:64] for name in other)}; it can use {known}"
+    return None
+
+
+def review_grant(get_setting: Callable[[str, Any], Any]) -> tuple[frozenset[str], tuple[str, ...]]:
+    """``(the review's tools the owner grants, the other names in the list)``. A value that
+    is not a list of names grants nothing. A name that is not one of :data:`LEG_TOOLS`
+    (a row restored from a backup or edited by hand) grants nothing either."""
+    names = _tool_names(get_setting(REVIEW_TOOLS_SETTING, list(LEG_TOOLS.values()))) or []
+    return (frozenset(name for name in names if name in LEG_TOOLS.values()),
+            tuple(name for name in names if name not in LEG_TOOLS.values()))
 
 
 @dataclass(frozen=True)
@@ -111,6 +156,10 @@ class ReviewScope:
     #: and so was every agent that answered it (its own ``tools:`` list, H675).
     memory_offered: bool = False
     skills_offered: bool = False
+    #: H675: the tools ``learning.review_tools`` lets the review use.
+    granted: frozenset[str] = frozenset(LEG_TOOLS.values())
+    #: H675: ``(tool, why)`` for each tool this review may not use.
+    refused: tuple[tuple[str, str], ...] = ()
     #: The approval dial as the turn ran (``auto`` | ``ask`` | ``off``).
     mode: str = "ask"
     channel: str = ""
@@ -120,10 +169,19 @@ class ReviewScope:
         """Whether this turn is reviewed at all."""
         return self.owner or self.local_unbound
 
+    def refusal(self, leg: str) -> str:
+        """Why this review may not use *leg*'s tool, and what it may use; "" when it may."""
+        why = dict(self.refused).get(LEG_TOOLS[leg])
+        if why is None:
+            return ""
+        blocked = {tool for tool, _why in self.refused}
+        may = [tool for tool in LEG_TOOLS.values() if tool not in blocked]
+        return f"{why}; this review may use {', '.join(may) or 'no other tool'}"
+
     def describe(self) -> dict:
         return {"owner": self.owner, "local_unbound": self.local_unbound, "tainted": self.tainted,
                 "memory_offered": self.memory_offered, "skills_offered": self.skills_offered,
-                "mode": self.mode, "channel": self.channel}
+                "refused": dict(self.refused), "mode": self.mode, "channel": self.channel}
 
 
 def memory_disposition(scope: ReviewScope | None, *, write_approval: bool) -> tuple[str, str]:
@@ -134,6 +192,8 @@ def memory_disposition(scope: ReviewScope | None, *, write_approval: bool) -> tu
         return ("stage", "write_approval") if write_approval else ("write", "")
     if not scope.admitted:
         return "drop", "not_owner"
+    if LEG_TOOLS["memory"] not in scope.granted:
+        return "drop", "review_tools"
     if scope.tainted:
         return "stage", "untrusted_content"
     if not scope.owner:
@@ -150,6 +210,9 @@ def memory_disposition(scope: ReviewScope | None, *, write_approval: bool) -> tu
 STAGE_REASONS: dict[str, str] = {
     "write_approval": "memory write approval is on",
     "untrusted_content": "the conversation read untrusted content, or was not watched from its start",
+    "before_compression": "it was read from older messages before they were compressed",
+    "captured_text": "the text was captured, not written by you to Nerva",
+    "imported_memory": "it was imported from another assistant's memory file",
     "no_principal": "the turn had no owner signed in",
     "memory_tool_withheld": "the turn was not offered the memory tool",
     "approval_mode_ask": "the approval dial is on ask",
@@ -164,10 +227,13 @@ def replay_mode(router: Any) -> str:
     auxiliary rail's ``review`` task is pointed at another one. Decided from the rail's
     own resolution; a rail that cannot resolve reads ``digest`` (the smaller replay)."""
     try:
-        from ..llm.auxiliary_text import resolve_auxiliary_model
+        from ..llm.auxiliary_text import resolve_auxiliary_model, task_backend, task_provider
 
         active = getattr(router, "active_model", None)
         if not isinstance(active, str) or not active.strip():
+            return "digest"
+        # H261: the same name on another server is another copy of the model.
+        if task_provider("review") and task_backend(router, "review") is not router.local_backend:
             return "digest"
         return "full" if resolve_auxiliary_model("review", active) == active else "digest"
     except Exception:
@@ -181,11 +247,11 @@ def replay_budget(router: Any, max_tokens: int) -> int:
     *max_tokens* and the prompt's fixed part; :data:`UNKNOWN_WINDOW_CHARS` when it reports
     none or cannot be asked. Between :data:`MIN_REPLAY_CHARS` and :data:`MAX_REPLAY_CHARS`."""
     try:
-        from ..llm.auxiliary_text import resolve_auxiliary_model
+        from ..llm.auxiliary_text import resolve_auxiliary_model, task_backend
         from ..llm.effective_window import resolve_effective_window
 
         model = resolve_auxiliary_model("review", getattr(router, "active_model", None))
-        window = resolve_effective_window(router.local_backend, model)
+        window = resolve_effective_window(task_backend(router, "review"), model)
         tokens = window.tokens if window.valid else None
     except Exception:
         tokens = None
@@ -273,20 +339,37 @@ def build_replay(turns: Any, mode: str, budget: int = FULL_REPLAY_CHARS) -> dict
 
 # ── notifications ────────────────────────────────────────────────────────────
 
-def notification_mode(get_setting: Callable[[str, Any], Any] | None, platform: str | None = None) -> str:
-    """``display.memory_notifications`` as stored, or the *platform*'s own entry of
-    ``display.platform_memory_notifications`` when it has one. A value that is not one of
-    the three, or a read that fails, is ``on``: the line that carries no content."""
+def notification_choice(get_setting: Callable[[str, Any], Any] | None, platform: str | None = None,
+                        said: tuple[str, str] | None = None) -> tuple[str, str]:
+    """How a review's line is shown on *platform*, and who says so. *said* is the verbosity the owner
+    set for the place of the reply and which place that is (H114): a chat's or a topic's comes before
+    the platform's own entry of ``display.platform_memory_notifications``, a channel's after it, and
+    ``normal`` leaves it to these settings. ``held``: not shown there, and kept for a place that
+    shows it. A value that is not one of the three modes, or a read that fails, is ``on``: the line
+    that carries no content."""
+    verbosity, place = said or ("", "")
+    level = {"quiet": NOTIFY_HELD, "detailed": "verbose"}.get(verbosity)
+    if level and place in ("topic", "chat"):
+        return level, place
+    source = "global"
     try:
         raw = get_setting(NOTIFY_SETTING, NOTIFY_DEFAULT) if callable(get_setting) else NOTIFY_DEFAULT
         per = get_setting(PLATFORM_NOTIFY_SETTING, {}) if callable(get_setting) and platform else {}
         if isinstance(per, dict) and str(platform or "") in per:
-            raw = per[str(platform)]
+            raw, source = per[str(platform)], "platform"
+        elif level:
+            return level, place
     except Exception:
-        return NOTIFY_DEFAULT
+        return NOTIFY_DEFAULT, source
     if raw is False:                      # a YAML 1.1 bare ``off``
-        return "off"
-    return raw if isinstance(raw, str) and raw in NOTIFY_MODES else NOTIFY_DEFAULT
+        return "off", source
+    return raw if isinstance(raw, str) and raw in NOTIFY_MODES else NOTIFY_DEFAULT, source
+
+
+def notification_mode(get_setting: Callable[[str, Any], Any] | None, platform: str | None = None,
+                      said: tuple[str, str] | None = None) -> str:
+    """The mode of :func:`notification_choice`."""
+    return notification_choice(get_setting, platform, said)[0]
 
 
 def _preview(text: Any) -> str:
@@ -322,15 +405,20 @@ class ReviewNotice(str):
     one is shown, if any, is decided where it is shown. :attr:`counts_only`: the pass
     reviewed a turn nobody signed in to (the local voice loop, the terminal), so its
     previews are never shown. :attr:`explain`: the one line that says why this
-    conversation's memory waits for approval (once per conversation)."""
+    conversation's memory waits for approval (once per conversation). :attr:`id` names this
+    notice and no later one of the same conversation; :attr:`finished_at` is when the review
+    ended (epoch seconds, 0 when an older build saved it)."""
 
     verbose: str
     counts_only: bool = False
     explain: str = ""
+    id: str
+    finished_at: float
 
     def __new__(cls, on: str, verbose: str = ""):
         instance = super().__new__(cls, on)
         instance.verbose = verbose or on
+        instance.id, instance.finished_at = secrets.token_hex(8), time.time()
         return instance
 
 
@@ -404,7 +492,8 @@ def _notice_record(session_id: Any, notice: Any) -> dict:
     counts_only = getattr(notice, "counts_only", False) is True
     return {"session": str(session_id), "on": on,
             "verbose": on if counts_only else _bounded_line(str(getattr(notice, "verbose", on) or "")),
-            "counts_only": counts_only, "explain": _bounded_line(str(getattr(notice, "explain", "") or ""))}
+            "counts_only": counts_only, "explain": _bounded_line(str(getattr(notice, "explain", "") or "")),
+            "id": getattr(notice, "id", ""), "finished_at": getattr(notice, "finished_at", 0)}
 
 
 def _saved_notice(record: Any) -> tuple[str, ReviewNotice] | None:
@@ -427,6 +516,10 @@ def _saved_notice(record: Any) -> tuple[str, ReviewNotice] | None:
     if not on and not verbose:
         return None
     notice = ReviewNotice(on, verbose)
+    if isinstance(record.get("id"), str) and re.fullmatch(r"[0-9a-f]{16}", record["id"]):
+        notice.id = record["id"]
+    when = record.get("finished_at")
+    notice.finished_at = float(when) if type(when) in (int, float) and 0 <= when < 1e11 else 0.0
     notice.counts_only = counts_only
     notice.explain = _saved_line(record.get("explain", ""), EXPLAIN_PREFIX) or ""
     return session_id, notice
@@ -482,8 +575,9 @@ class ReviewNoticeStore(JsonStore):
 
 __all__ = [
     "DIGEST_HEADER", "DIGEST_TAIL_TURNS", "FULL_REPLAY_CHARS", "LEG_TOOLS", "MAX_REPLAY_CHARS", "NOTIFY_DEFAULT", "NOTIFY_MODES",
+    "REVIEW_TOOLS_SETTING", "review_grant", "review_tools_problem",
     "NOTIFY_SETTING", "PLATFORM_NOTIFY_SETTING", "STAGE_REASONS", "UNKNOWN_WINDOW_CHARS", "ReviewNotice",
     "ReviewNoticeStore", "ReviewScope", "build_replay", "unclean_explanation",
     "memory_disposition", "replay_budget", "review_notice",
-    "notification_lines", "notification_mode", "replay_mode",
+    "notification_choice", "notification_lines", "notification_mode", "replay_mode",
 ]

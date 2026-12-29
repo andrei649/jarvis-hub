@@ -1,4 +1,5 @@
 .venv/
+.venv.damaged-*/
 .venv-browser/
 node_modules/
 .nyc_output/
@@ -9,6 +10,7 @@ __pycache__/
 memory_logs/
 memory_logs-profiles/
 .memory_logs-channel-claims/
+/soak-out/
 /logs/
 skills/imported/
 *.egg-info/
@@ -44,6 +46,9 @@ agents/*/HEARTBEAT.local.md
 /dist/
 /build/
 *.tar.gz
+# a backup of Nerva's data and the key that opens it
+jarvis-backup-*
+backup.cipher*
 
 # Playwright E2E artifacts (H23.17)
 frontend/e2e/artifacts/
@@ -57,3 +62,6 @@ apps/jarvis-os/vault/
 
 # graft's local repository settings — not committed.
 /.graft/
+
+# What scripts/bench_local_model.py writes for a tester to send back.
+nerva-bench-*.json

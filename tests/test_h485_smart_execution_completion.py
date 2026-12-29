@@ -23,6 +23,13 @@ def queue(tmp_path):
     value.close()
 
 
+def judged_worker(queue, executor):
+    """A worker whose reviewer still stands by its approval: these tests sign one by hand."""
+    worker = AutonomyWorker(queue, executor=executor)
+    worker.smart_terminal_approved = lambda _task_id: True
+    return worker
+
+
 def approved_terminal(queue, command="printf hello"):
     task_id = queue.enqueue(
         "jarvis", "toolrpc.terminal_run", "Run command",
@@ -51,7 +58,7 @@ async def test_actual_worker_completion_gets_proof_in_batch_and_named_tick(queue
         seen.append(task.id)
         return {"status": "ok", "result": {"ok": True, "stdout": "hello"}}
 
-    worker = AutonomyWorker(queue, executor=executor)
+    worker = judged_worker(queue, executor)
     task_id = approved_terminal(queue)
     summary = await (worker.tick(task_id=task_id) if named else worker.tick())
     assert summary["done"] == 1 and seen == [task_id]
@@ -76,7 +83,7 @@ async def test_tampered_persisted_bytes_or_receipt_fail_completion_proof(queue, 
         return {"status": "ok", "result": {"ok": True, "stdout": "hello"}}
 
     task_id = approved_terminal(queue)
-    assert (await AutonomyWorker(queue, executor=executor).tick(task_id=task_id))["done"] == 1
+    assert (await judged_worker(queue, executor).tick(task_id=task_id))["done"] == 1
     assert queue.verify_smart_terminal_result(task_id)
     if mutation in {"result", "proof", "completion_signature"}:
         value = queue.get(task_id).result
@@ -107,7 +114,7 @@ async def test_missing_signer_keeps_operation_result_but_no_success_proof(queue)
 
     task_id = approved_terminal(queue)
     queue._mediation_signer = DetachedHMACSigner(None)
-    assert (await AutonomyWorker(queue, executor=executor).tick(task_id=task_id))["done"] == 1
+    assert (await judged_worker(queue, executor).tick(task_id=task_id))["done"] == 1
     task = queue.get(task_id)
     assert task.result["result"]["stdout"] == "hello"
     assert "_smart_execution" not in task.result
@@ -121,7 +128,7 @@ async def test_refused_result_and_executor_supplied_fake_proof_never_verify(queu
                 "_smart_execution": {"signature": "forged"}}
 
     task_id = approved_terminal(queue)
-    assert (await AutonomyWorker(queue, executor=executor).tick(task_id=task_id))["done"] == 1
+    assert (await judged_worker(queue, executor).tick(task_id=task_id))["done"] == 1
     assert queue.verify_smart_terminal_result(task_id) is False
     assert "_smart_execution" not in queue.get(task_id).result
 
@@ -137,7 +144,7 @@ async def test_ambiguous_or_incomplete_success_shape_never_receives_proof(queue,
         return {**operation, "_smart_execution": {"signature": "forged"}}
 
     task_id = approved_terminal(queue)
-    assert (await AutonomyWorker(queue, executor=executor).tick(task_id=task_id))["done"] == 1
+    assert (await judged_worker(queue, executor).tick(task_id=task_id))["done"] == 1
     persisted = queue.get(task_id)
     assert persisted.result["status"] == operation["status"]
     assert "_smart_execution" not in persisted.result

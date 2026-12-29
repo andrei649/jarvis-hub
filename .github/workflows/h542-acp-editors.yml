@@ -1,0 +1,62 @@
+name: H542 Nerva in two real editors (native)
+
+# docs/ACP_EDITORS.md tells a person how to use Nerva in Neovim and in Emacs. Only the editors themselves can
+# say whether that works: scripts/acp_editor_qualify.py fetches them by version and checksum, and the test types
+# into their chats, answers their permission prompts, closes and resumes a conversation and cancels a turn.
+# Without the editors the tests are skipped, and a skipped case is not a pass, so this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "agents/core/acp/**"
+      - "agents/cli/acp_hub.py"
+      - "agents/core/routers/acp.py"
+      - "agents/core/tool_profiles.py"
+      - "docs/ACP_EDITORS.md"
+      - "scripts/acp_editor_qualify.py"
+      - "tests/acp_editors/**"
+      - "tests/support/acp_editors.py"
+      - "tests/test_h542_two_hosts.py"
+      - ".github/workflows/h542-acp-editors.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h542-acp-editors-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  editors:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: Emacs of the distribution
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends emacs-nox
+      - name: Neovim and the plugins, by checksum
+        run: python scripts/acp_editor_qualify.py --cache "$RUNNER_TEMP/acp-editors" --fetch-only
+      - name: The same steps in both editors
+        run: python -m pytest tests/test_h542_two_hosts.py -v --tb=short --junitxml=h542-editors-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+          ACP_EDITORS: ${{ runner.temp }}/acp-editors
+      - name: Require that every case ran in both editors
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse('h542-editors-junit.xml').getroot().iter('testcase'))
+          bad = [case.get('name') for case in cases if any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))]
+          print('H542 editors:', len(cases) - len(bad), 'of', len(cases), bad)
+          assert len(cases) == 8 and not bad
+          PY

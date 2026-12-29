@@ -7,7 +7,9 @@ uses its memory and tools, and its actions follow the same approval rules as in 
 a guest key, every action that changes something waits for your approval.
 
 This is not a way to lend your cloud model keys to other apps. The app talks to Nerva, and
-Nerva decides which model answers, using your own routing settings.
+Nerva decides which model answers, using your own routing settings. (A program on the hub's own computer can
+ask the model of your Nous Portal account directly at `/v1/nous`, once you
+[turn that on](nous-auth.md#let-programs-on-this-computer-use-it).)
 
 ## 1. Turn it on
 
@@ -53,7 +55,7 @@ autonomy or approvals.
 
 Use these values in the app's "OpenAI-compatible" or "custom OpenAI" provider settings:
 
-- **Base URL:** `http://<your-nerva-host>:8765/v1` (the address you open the HUD on, plus `/v1`)
+- **Base URL:** `http://<your-nerva-host>:8080/v1` (the address you open the HUD on, plus `/v1`)
 - **API key:** the `nrv-…` key
 - **Model:** `nerva`, or `nerva/<agent>` to ask one of your Nerva agents directly
   (`GET /v1/models` lists them)
@@ -63,7 +65,7 @@ Python:
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="nrv-...")
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="nrv-...")
 reply = client.chat.completions.create(
     model="nerva",
     messages=[{"role": "user", "content": "What's on my calendar tomorrow?"}],
@@ -74,7 +76,7 @@ print(reply.choices[0].message.content)
 curl, streamed:
 
 ```bash
-curl http://127.0.0.1:8765/v1/chat/completions \
+curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Authorization: Bearer nrv-..." -H "Content-Type: application/json" \
   -d '{"model": "nerva", "stream": true, "messages": [{"role": "user", "content": "hi"}]}'
 ```
@@ -90,6 +92,21 @@ If Nerva is reachable from other machines, put it behind HTTPS (a reverse proxy 
 | `POST /v1/responses` | The Responses API: answers are stored, `previous_response_id` continues the same conversation, `conversation` names one, `"stream": true` sends the typed events (`response.created` … `response.completed`). `"store": false` stores no response object (so it cannot be continued by id); the turn itself is still part of Nerva's conversation for that key. |
 | `GET /v1/responses/{id}`, `DELETE /v1/responses/{id}` | Read or delete a stored response. Only the key that made it can see it. |
 | `GET /v1/models` | `nerva` and `nerva/<agent>` for each Nerva agent. |
+| `GET /v1/toolsets` | The groups of tools and the tools in each, as a turn of this key gets them (`?agent=` for another agent than `jarvis`). |
+| `GET /v1/skills` | The skills that are open to a turn of this key, each with its commands. One that only gives instructions has none. A turn's own list names the first 40; with `"in_prompt": false` it names none (`llm.skills_in_prompt` is off). |
+
+**What can it do?** `/v1/toolsets` and `/v1/skills` are read from what Nerva has at that moment: a
+tool of a server that you connect is there at the next request, and it is gone when the server
+goes. With an owner key you see every tool that is set up. `offered` says whether a turn gets it,
+and `why` gives the reason when it does not; `missing` names what a group lacks on this hub. A guest
+key sees only the tools that its own turns get, and nothing says that there are more. `gated` marks
+a tool that waits for an approval. With `"tools_enabled": false` agents use no tools at all
+(`llm.tool_loop_enabled` is off). Your own programs can ask the same with the owner token or a guest
+token of the hub (`X-Admin-Token`, `X-User-Token`), also while this API is off.
+
+`GET /v1/capabilities`, with a hub token, lists the addresses that programs can count on, what each takes
+and who may use it. Its `protocol_version` stays the same while things are only added. For long tasks see
+[Long runs for your own programs](RUNS_API.md).
 
 **Conversations.** Chat apps resend the whole conversation on every message. Nerva already
 remembers it, so it reads only the newest message. It uses the earlier messages only when a
@@ -105,8 +122,8 @@ another key's.
 **Instructions.** The app's system prompt is given to Nerva when a conversation starts and
 again only when it changes, so it is not stored with every message.
 
-**Commands.** `/new`, `/reset`, `/undo`, `/retry`, `/rollback` and `/resume` act on the HUD's
-own conversation, so the API refuses them (`400 unsupported_command`); start a new conversation
+**Commands.** `/new`, `/reset`, `/undo`, `/retry`, `/rollback`, `/resume`, `/branch`, `/open`,
+`/compress` and `/topic` act on the HUD's own conversation, so the API refuses them (`400 unsupported_command`); start a new conversation
 in the app instead. A guest key may run only `/help`, `/whoami` and the commands
 `commands.user_allowed_commands` lists under `"openai_api"` (a `"*"` entry does not cover it).
 
@@ -137,7 +154,7 @@ Errors use OpenAI's format, `{"error": {"message", "type", "param", "code"}}`:
 | 404 | `model_not_found` | Use `nerva` or a name from `/v1/models`. |
 | 409 | `conversation_busy` | Nerva is still answering the previous message in this conversation. |
 | 502 | `agent_incomplete` | The turn failed. Nerva reports it as an error, not as the answer. |
-| 503 | `model_unavailable` | No language model is loaded in Nerva. |
+| 503 | `model_unavailable` | No language model is loaded in Nerva, or the model set for the turn cannot answer. The message says which. |
 
 ## Not supported yet
 

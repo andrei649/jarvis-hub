@@ -36,8 +36,12 @@ def test_a_crash_before_the_rename_leaves_the_skill_as_it_was(hub, monkeypatch):
     hub.load()
     _ledger(hub, "tool")
 
+    real_replace = os.replace
+
     def crashed(src, dst):
-        raise OSError(5, "the process died here")
+        if Path(dst) == path / "SKILL.md":                  # the record of the change is written first
+            raise OSError(5, "the process died here")
+        return real_replace(src, dst)
 
     monkeypatch.setattr(proposals_mod.Path, "unlink", lambda self, missing_ok=False: None)  # no cleanup
     monkeypatch.setattr(proposals_mod.os, "replace", crashed)

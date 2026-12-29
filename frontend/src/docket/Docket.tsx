@@ -200,8 +200,9 @@ async function send(entry: DocketEntry, decision: EntryDecision): Promise<Outcom
   }
 }
 
-/** The register's decisions: the requests in flight, and the last outcome of each request. */
-function useDecisions(live: boolean) {
+/** The register's decisions: the requests in flight, and the last outcome of each request. A request
+ *  drawn in the conversation (home/talk/TurnEvents.tsx) is decided through this too. */
+export function useDecisions(live: boolean) {
   const inflight = useRef(new Set<number>());
   const seq = useRef(0);
   const mounted = useRef(true);

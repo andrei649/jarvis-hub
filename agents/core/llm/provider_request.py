@@ -26,6 +26,8 @@ GEMINI_LEVELS = {
     'gemini-3-flash-preview': ('minimal', 'low', 'medium', 'high'),
     'gemini-3.1-flash-lite': ('minimal', 'low', 'medium', 'high'),
 }
+# The models that take a token budget, with the smallest budget sent to each.
+GEMINI_BUDGET_FLOORS = {'gemini-2.5-pro': 128, 'gemini-2.5-flash': 512, 'gemini-2.5-flash-lite': 512}
 
 _HEADER = re.compile(r"[A-Za-z0-9-]{1,64}\Z")
 _BODY_PROTECTED = {

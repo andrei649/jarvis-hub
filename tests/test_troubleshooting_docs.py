@@ -6,10 +6,12 @@ modes of Ollama and LM Studio, and the scheduled-jobs tree. A guide that names a
 or a setting the code does not have sends the reader nowhere, so every command, setting,
 environment variable and route the guide names is checked against the code here, and
 every reason the doctor, the route check and ``nerva jobs doctor`` can print is named in
-it. Hermetic: reads files, parses the CLI, imports no server.
+it. Those tests read files and parse the CLI. One rehearsal follows the "feels dumber"
+checklist on a real hub in a throwaway profile, with a fake model server on loopback.
 """
 
 import ast
+import json
 import re
 import shlex
 import sys
@@ -22,6 +24,8 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "agents"))
 
 from scripts import bootstrap, doctor  # noqa: E402
+from tests.support.fake_openai_server import FakeOpenAIServer  # noqa: E402
+from tests.support.rehearsal_hub import rehearsal  # noqa: E402
 
 GUIDE = REPO / "docs" / "TROUBLESHOOTING.md"
 SPAN = re.compile(r"`([^`\n]+)`")
@@ -112,13 +116,20 @@ def test_every_nerva_command_parses_with_the_real_cli():
     commands = [s for s in _spans() if s.startswith("nerva ")]
     assert len(commands) >= 15
     settings = _settings()
+    parser = build_parser()
     for command in commands:
         argv = shlex.split(command)[1:]
         try:
-            ns = build_parser().parse_args(argv)
+            ns = parser.parse_args(argv)
         except SystemExit:
             pytest.fail(f"the guide names a command the CLI refuses: {command}")
         if ns.verb == "config" and ns.action in ("get", "set"):
+            if "." not in ns.name:
+                from agents.core import code_env, env_alias
+
+                stored = env_alias.canonical(ns.name)
+                assert ns.action == "set" and env_alias.credential(stored) and code_env.persistent_write_refusal(stored) is None, command
+                continue
             category, _, key = ns.name.partition(".")
             assert key in settings.get(category, set()), f"{command}: no setting {ns.name}"
 
@@ -141,6 +152,7 @@ NOT_SETTINGS = {
     "category.key": None,  # the placeholder in the intro
     "scheduler.timezone": ("agents/core/autonomy/jobs_health.py", '"timezone"'),  # jobs doctor output
     "health.state": ("agents/core/channels/reconnect.py", '"state"'),  # a channel row in /status
+    "outcome.failure": ("agents/web.py", "failure: NotRequired[TurnFailure]"),  # a field of a chat answer
 }
 
 
@@ -160,9 +172,10 @@ def test_every_setting_named_is_a_real_setting():
 def test_every_environment_variable_named_is_read_by_the_code():
     known = doctor.hub_env_names(REPO) | doctor.declared_env_names(REPO)
     # A read the doctor's pattern does not see (paths.py reads JARVIS_HOME through a
-    # mapping named ``source``): the name quoted in the hub's own code counts too.
+    # mapping named ``source``): the name quoted in the code of the hub, or of a service that
+    # runs beside it (scripts/coordinator.py), counts too.
     code = "\n".join(p.read_text(encoding="utf-8", errors="replace")
-                     for p in [*(REPO / "agents").rglob("*.py"), REPO / "serve.py"])
+                     for p in [*(REPO / "agents").rglob("*.py"), *(REPO / "scripts").glob("*.py"), REPO / "serve.py"])
     named = [m.group(1) for m in (ENV.match(s) for s in _spans()) if m]
     assert len(named) >= 4
     for name in named:
@@ -302,6 +315,9 @@ def _dynamic_reasons() -> dict[tuple[str, str], set[str]]:
         ("python", "reason"): {"python_too_old:"},
         ("locks_in_sync", "bad[0]"): {f"{r}:" for r in lock_reasons} | {"lock_stale:"},
         ("runtime_resolves", "reason"): set(MODEL_READINESS_REASONS) | {"unreported"},
+        # `--providers` (H008): the hub row's failures, renamed by the check itself
+        ("provider_keys", "cause"): {"hub_down", "hub_url_invalid", "hub_not_ready"},
+        ("running_hub", "error"): pilot_errors,       # D13: _pilot_json's read errors, passed on
         ("smoke", "exc.reason"): set(re.findall(r"BootstrapError\(\"([a-z_]+)\"", smoke.group(0))),
         ("config_sources", "reason"): {"env_not_utf8:", "withheld_env_names:"},
         # `--local-pilot` (#1254): the hub row passes on check_readyz's failures, and each
@@ -576,7 +592,7 @@ def test_checklist_has_a_memory_step_that_matches_the_code():
     assert "off by default" in step
     # when a turn sees it: the core block is frozen per session and day
     orch = (REPO / "agents" / "core" / "orchestrator.py").read_text(encoding="utf-8")
-    assert 'cache_key = (session, time.strftime("%Y-%m-%d"))' in orch
+    assert 'cache_key = (session, owner_clock.shown(form="%Y-%m-%d"))' in orch
     assert "next session" in step
     # how to check one was stored
     for route in ("GET /api/memory/core", "GET /api/memory/search", "POST /api/memory/remember"):
@@ -606,3 +622,104 @@ def test_jobs_tree_covers_channel_permissions_spent_one_shots_and_unattended_too
     for group in job_toolsets.CATALOG:
         assert f"`{group}`" in skills, group
     assert "`memory`" in skills and "execute_code" in skills
+
+
+# ── the checklist, followed on a hub that has both faults ───────────
+
+RIGHT_MODEL, WRONG_MODEL = "synthetic-large", "synthetic-small"
+
+#: Runs several ``nerva`` commands in one process of the rehearsal: exit code and output of each.
+_SEVERAL = """
+import contextlib, io, json, os, sys
+commands, token = json.loads(sys.argv[1])
+os.environ["JARVIS_ADMIN_TOKEN"] = token
+from agents.cli import nerva
+done = []
+for command in commands:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = nerva.main(command)
+    done.append([code, out.getvalue() or err.getvalue()])
+json.dump(done, sys.stdout)
+"""
+
+
+def _checklist_step(number: int) -> str:
+    body = _section('"My agent feels dumber"')
+    start = body.index(f"\n{number}. ")
+    return " ".join(body[start:body.index(f"\n{number + 1}. ")].split())
+
+
+@pytest.mark.timeout(240)   # a clone of the checkout and two starts of a real hub
+def test_the_checklist_finds_a_wrong_default_model_and_a_missing_skill_and_the_fix_holds(tmp_path):
+    model_step, skill_step = _checklist_step(1), _checklist_step(7)
+    look = {
+        "status": model_step, "config get llm.default_model": model_step,
+        "inspect jarvis --section skills": skill_step, "skills list": skill_step,
+    }
+    for command, step in look.items():
+        assert f"`nerva {command}`" in step, "the test follows the guide's own commands"
+    assert "the doctor's `runtime_resolves` row" in model_step
+
+    with FakeOpenAIServer(model=RIGHT_MODEL) as model, rehearsal(tmp_path, model=model) as hub:
+        both = [{"id": name, "type": "llm", "state": "loaded"} for name in (RIGHT_MODEL, WRONG_MODEL)]
+        model.catalog_responses.update({"/v1/models": {"data": both}, "/api/v0/models": {"data": both}})
+
+        def nerva(*commands):
+            done = hub.run("-c", _SEVERAL, json.dumps([[c if isinstance(c, list) else c.split() for c in commands],
+                                                       hub._token]))
+            assert done.returncode == 0, done.stderr[-3000:]
+            return json.loads(done.stdout)
+
+        def follow(question):
+            """Steps 1 and 7 of the checklist, then one question: what each said, and what the model got."""
+            seen = len(model.requests)
+            *said, checked, answer = nerva(*look, "doctor --json", ["chat", "-z", question])
+            assert [code for code, _text in said] == [0] * len(look)
+            row = next(r for r in json.loads(checked[1])["checks"] if r["name"] == "runtime_resolves")
+            assert answer[0] == 0 and answer[1].strip()
+            turns = [r["body"] for r in model.requests[seen:]]
+            # the hub also asks a small model for the conversation's title
+            [asked] = [turn for turn in turns if question in json.dumps(turn["messages"][-1])
+                       and "short titles" not in json.dumps(turn["messages"][0])]
+            return dict(zip(look, (text for _code, text in said), strict=True)), row, asked
+
+        # the two faults
+        nerva("config set llm.backend_type lm-studio", f"config set llm.default_model {WRONG_MODEL}")
+        (hub.checkout / "skills" / "weather" / "SKILL.md").unlink()
+        with (hub.checkout / "skills" / "brief" / "SKILL.md").open("ab") as edited:
+            edited.write(b"\nAn edit of the owner's own.\n")
+        hub.start()
+
+        said, row, asked = follow("Which skills can you use today?")
+        # step 1 names the wrong model in every place it points to, although that model works
+        assert f"  model:       {WRONG_MODEL} " in said["status"] and "  runnable:    yes" in said["status"]
+        assert (row["status"], row["reason"]) == ("ok", f"resolves:lm-studio/{WRONG_MODEL}")
+        assert said["config get llm.default_model"].strip() == f'"{WRONG_MODEL}"'
+        # step 7 names the skill that is missing
+        assert "weather <location>" not in said["inspect jarvis --section skills"]
+        listed = said["skills list"].splitlines()
+        assert [line for line in listed if "missing" in line] == [
+            "weather: missing \u2014 ships with Nerva, but skills/weather holds no SKILL.md"]
+        # and the turn shows both faults
+        assert asked["model"] == WRONG_MODEL
+        assert "weather <location>" not in json.dumps(asked["messages"])
+
+        # the fixes the two steps give
+        for fix in ("nerva config set llm.default_model MODEL", "git restore skills/weather"):
+            assert f"`{fix}`" in model_step + skill_step
+        assert nerva(f"config set llm.default_model {RIGHT_MODEL}")[0][0] == 0
+        hub.git("restore", "skills/weather")
+        assert (hub.checkout / "skills" / "brief" / "SKILL.md").read_text(encoding="utf-8").endswith(
+            "An edit of the owner's own.\n"), "the fix undoes nothing else"
+        hub.stop()
+        hub.start()
+
+        said, row, asked = follow("Which skills can you use now?")
+        assert f"  model:       {RIGHT_MODEL} " in said["status"] and "  runnable:    yes" in said["status"]
+        assert (row["status"], row["reason"]) == ("ok", f"resolves:lm-studio/{RIGHT_MODEL}")
+        assert said["config get llm.default_model"].strip() == f'"{RIGHT_MODEL}"'
+        assert "weather <location>" in said["inspect jarvis --section skills"]
+        assert "missing" not in said["skills list"] and "Weather Intel: on" in said["skills list"]
+        assert asked["model"] == RIGHT_MODEL
+        assert "weather <location>" in json.dumps(asked["messages"])

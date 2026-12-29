@@ -42,7 +42,10 @@ owner explicitly selects an available one; it cannot switch to OpenAI silently.
 
 OpenAI uses the existing `cloud-image` plugin and `OPENAI_API_KEY`. FAL uses its
 separate default-off plugin. Codex uses a distinct default-off `cloud-image-codex`
-plugin and an explicitly selected owner credential source. The default source
+plugin and an explicitly selected owner credential source: a sign-in saved in
+**Console → Start → Integrations → Codex OAuth** (stored encrypted, removed there, used with
+the official address only; `NERVA_CODEX_IMAGE_OAUTH_ENABLED=false` on the hub still keeps it
+off), or one in the hub's environment, which
 requires `NERVA_CODEX_IMAGE_OAUTH_ENABLED=1`,
 `NERVA_CODEX_IMAGE_OAUTH_TOKEN`, and
 `NERVA_CODEX_IMAGE_OAUTH_BASE_URL=https://chatgpt.com/backend-api/codex`.

@@ -24,11 +24,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from agents.core import owner_clock
 
 logger = logging.getLogger("jarvis.plan_commands")
 
@@ -58,6 +59,10 @@ class TurnRewrite:
     reply: str
     #: For ``/plan``: where the hub saves the reply when the turn answers.
     path: str = ""
+    #: What the owner typed after the command. The turn is routed by these words, not by the
+    #: prompt's own ("commit", "tests"), and one agent answers it: an answer merged from
+    #: several is a shortened rewrite, and a saved plan would lose its open questions there.
+    task: str | None = None
 
 
 @dataclass(frozen=True)
@@ -76,12 +81,16 @@ def plans_dir() -> Path:
 
 
 def _slug(task: str) -> str:
-    words = re.sub(r"[^a-z0-9]+", "-", (task or "").lower()).strip("-")
+    from .security.store_scrub import scrub_stored_text
+    from .security.store_seal import MASK
+
+    kept = MASK.sub(" ", scrub_stored_text(task or ""))      # H495: a file's name is read in every listing
+    words = re.sub(r"[^a-z0-9]+", "-", kept.lower()).strip("-")
     return (words[:48].rstrip("-") or "plan")
 
 
 def plan_path(task: str, now: float | None = None) -> Path:
-    stamp = time.strftime("%Y-%m-%d_%H%M%S", time.localtime(now if now is not None else time.time()))
+    stamp = owner_clock.shown(now, "%Y-%m-%d_%H%M%S")
     return plans_dir() / f"{stamp}-{_slug(task)}.md"
 
 
@@ -93,6 +102,12 @@ def build_prompt(task: str, path: Path) -> str:
 
 def _who(ctx: Any) -> str:
     return f"{ctx.principal.channel}:{ctx.principal.sender or 'owner'}"
+
+
+def only_controls(args: str) -> bool:
+    """Whether ``/plan`` with these words shows or leaves plan mode; anything else, also no word, asks the model."""
+    words = args.split()
+    return len(words) == 1 and words[0].lower() in _OFF_WORDS | _STATUS_WORDS
 
 
 async def plan_command(ctx: Any):
@@ -122,7 +137,7 @@ async def plan_command(ctx: Any):
                     "/plan off resets it.")
         if row is None:
             return "Plan mode is off here. " + PLAN_USAGE
-        since = time.strftime("%Y-%m-%d %H:%M", time.localtime(float(row.get("since") or 0)))
+        since = owner_clock.shown(float(row.get("since") or 0))
         lines = [f"Plan mode is ON here since {since}: only reads run until you send /plan off."]
         if row.get("task"):
             lines.append(f"Planning: {row['task']}")
@@ -140,7 +155,7 @@ async def plan_command(ctx: Any):
     except (OSError, ValueError):
         logger.warning("/plan: plan mode could not be saved", exc_info=True)
         return "Plan mode could not be turned on (its state could not be saved); nothing was planned."
-    return TurnRewrite(prompt=build_prompt(task, path), path=str(path),
+    return TurnRewrite(prompt=build_prompt(task, path), path=str(path), task=task,
                        reply=f"Plan mode on; planning{': ' + task if task else ''} → {path}")
 
 
@@ -148,6 +163,39 @@ def begin_plan_turn(session_id: str, path: str) -> None:
     """Mark the running turn as the plan turn (the orchestrator, when it continues one)."""
     if session_id and path:
         _plan_turn.set(_PlanTurn(str(session_id), str(path)))
+
+
+def without_end_notes(reply: str) -> str:
+    """*reply* without the notes for the hub an agent may end it with; they are no part of the answer or the plan."""
+    text = reply.strip()
+    while text.endswith("]"):
+        start = max(text.rfind("[learn:"), text.rfind("[handoff:"))
+        if start < 0 or not _one_note(text[start:]):
+            break
+        text = text[:start].rstrip()
+    return text
+
+
+def _one_note(text: str) -> bool:
+    """*text* is one bracket that closes at its end; there may be others inside it."""
+    depth = 0
+    for at, char in enumerate(text):
+        depth += (char == "[") - (char == "]")
+        if depth == 0:
+            return at == len(text) - 1
+    return False
+
+
+def take_plan_turn() -> _PlanTurn | None:
+    """The running turn's plan mark, taken off it: its reply is saved after the turn (H426), and
+    the next turn of the same context must not find the mark still set."""
+    marked = _plan_turn.get()
+    _plan_turn.set(None)
+    return marked
+
+
+def give_plan_turn(marked: _PlanTurn | None) -> None:
+    _plan_turn.set(marked)
 
 
 async def finish_plan_turn(session_id: str, reply: str, *, failed: bool = False) -> str | None:
@@ -166,7 +214,7 @@ async def finish_plan_turn(session_id: str, reply: str, *, failed: bool = False)
     store = default_store()
     if not store.is_active(marked.session_id):
         return None
-    text = str(reply or "").strip()
+    text = without_end_notes(str(reply or ""))
     if not text:
         return None
     root = plans_dir().resolve()

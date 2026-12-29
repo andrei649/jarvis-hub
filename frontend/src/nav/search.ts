@@ -21,7 +21,8 @@ export function fold(value: unknown): string {
     .toLowerCase();
 }
 
-const NOT_WORD = /[^a-z0-9]+/;
+/** Letters of every script: a saved session can be named in any of them. */
+const NOT_WORD = /[^\p{L}\p{N}]+/u;
 
 /** The words of a text, folded. */
 export function wordsOf(value: unknown): string[] {

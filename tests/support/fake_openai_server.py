@@ -387,7 +387,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": {"message": "simulated model failure",
                                             "type": "server_error"}})
             return
-        reply = "" if EMPTY_TRIGGER in prompt else compose_reply(system, prompt)
+        reply = "" if EMPTY_TRIGGER in prompt else owner.reply(system, prompt)
         model = str(payload.get("model") or owner.model)
         if payload.get("stream"):
             self._stream(reply, model, prompt)
@@ -469,6 +469,9 @@ class FakeOpenAIServer:
 
     def tool_choice(self, payload: dict) -> dict | None:
         return None
+
+    def reply(self, system: str, prompt: str) -> str:
+        return compose_reply(system, prompt)
 
     def stream_chunks(self, prompt: str, reply: str, model: str, completion_id: str) -> Iterator[dict]:
         return _stream_chunks(reply, model, completion_id)

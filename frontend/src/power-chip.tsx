@@ -8,6 +8,7 @@ import React, { useEffect, useState } from 'react';
 import { apiGet } from './api/client';
 import { appUrl } from './base-path';
 import { LABEL } from './theme/type';
+import { showHour } from './clock';
 
 export interface KeepAwakeState {
   enabled: boolean;
@@ -56,10 +57,7 @@ export function readPower(raw: unknown): PowerState {
   };
 }
 
-function clock(epochSeconds: number): string {
-  const d = new Date(epochSeconds * 1000);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
+const clock = (epochSeconds: number): string => showHour(epochSeconds * 1000);
 
 /** What the chip says, piece by piece; empty when there is nothing to say. */
 export function powerLabels(s: PowerState): string[] {

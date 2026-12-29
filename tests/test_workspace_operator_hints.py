@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import ast
 import logging
+import re
 from pathlib import Path
 
 import pytest
 
-from agents.core.workspace import audit, cli, scheduler
+from agents.core.workspace import audit, cli, extract, ocr_check, ocr_parts, scheduler
 from agents.core.workspace import db as workspace_db
 from tests.support.workspace_fixtures import db, ws  # noqa: F401  (ws is a fixture)
 
@@ -117,3 +118,39 @@ async def test_the_scheduler_pause_names_the_guides_check(ws, monkeypatch, caplo
     with caplog.at_level(logging.WARNING, logger="nerva.workspace.scheduler"):
         await scheduler.WorkspaceScheduler().tick()
     assert f"{GUIDE_FORM} check" in caplog.text and BARE_FORM not in caplog.text
+
+
+def _guide_section(guide: str, heading: str) -> str:
+    body = guide.split(f"\n### {heading}", 1)[1]
+    return re.split(r"\n##+ ", body, maxsplit=1)[0]
+
+
+def test_an_installer_can_turn_ocr_on_from_the_pilot_guide_alone():
+    """The section's commands, settings and limits are the ones the code has."""
+    guide = (REPO / "docs" / "business" / "PILOT_GUIDE.md").read_text(encoding="utf-8")
+    assert "Fără OCR" not in guide and "nici OCR" not in guide and "faceți OCR înainte" not in guide
+    section = _guide_section(guide, "4.1 ")
+    plain = " ".join(section.split())
+    for package in ("tesseract-ocr", "tesseract-ocr-ron", *ocr_parts.PACKAGES):
+        assert re.search(rf"install [^\n]*\b{package}\b", section), package
+    for setting in (f"{ocr_parts.KILLABLE}=1", f"{ocr_parts.OCR}=1", f"{ocr_parts.OCR_LANG}=ron+eng"):
+        # the whole line: systemd takes a comment after a value as part of the value
+        assert re.search(rf"^{re.escape(setting)}$", section, re.M), setting
+    assert f"{extract.MAX_OCR_PAGES} de pagini scanate" in plain
+    assert f"{extract.OCR_PAGE_TIMEOUT_SECONDS:g} s pentru o pagină" in plain
+    assert f"{extract.EXTRACT_TIMEOUT_SECONDS:g} s pentru tot documentul" in plain
+    assert "**Reindexează**" in section and "Verificați cifrele pe pagina originală" in section
+    for name in (ocr_parts.KILLABLE, ocr_parts.OCR, ocr_parts.OCR_LANG):
+        assert f"| `{name}` |" in guide, "the table of settings lists it too"
+    commands = re.findall(rf"^{re.escape(GUIDE_FORM)} (ocr-check.*)$", section, re.M)
+    assert [cli.build_parser().parse_args(line.split()).expect for line in commands] == [
+        None, "/cale/randuri.txt"]
+
+
+def test_the_expected_rows_the_guide_shows_match_the_page_they_describe():
+    guide = (REPO / "docs" / "business" / "PILOT_GUIDE.md").read_text(encoding="utf-8")
+    shown = re.search(r"```text\n(.*?)```", _guide_section(guide, "4.1 "), re.S).group(1)
+    rows = [(number, ocr_check._words(line)) for number, line in enumerate(shown.splitlines(), 1)]
+    page = "SKU-101 Cafea boabe 12 2,35 28,20\nSKU-102 Ceai verde 3 19,90 59,70"
+    assert ocr_check.unmatched(rows, page) == []
+    assert ocr_check.unmatched(rows, page.replace("19,90", "1990")) == [2]

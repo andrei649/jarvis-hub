@@ -33,7 +33,7 @@ def row(model="local-one", origin="http://localhost:1234", provider="lm-studio")
                                       [row(origin="http://example.com")],
                                       [row(provider="openrouter")],
                                       [row(model="openrouter:cloud-model")], [row(model="bad label")],
-                                      [row("x" * 108, provider="ollama")],
+                                      [row("x" * 114, provider="ollama")],
                                       [row("one", provider="ollama"), row("one:latest", provider="ollama")],
                                       [row(model="qwen:cloud")], [row(model="qwen-cloud")],
                                       [row(model="qwen-cloud:local")],

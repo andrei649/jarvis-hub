@@ -8,9 +8,9 @@ tier: command
 model:
   # The live model is auto-detected from the running backend at startup and is
   # injected into context each turn ("System runtime"). Report THAT, not this.
-  primary: google/gemma-4-12b      # local, via LM Studio
+  primary: local                   # the "Default local model" setting, via LM Studio
   deep: deepseek-r1-distill-qwen-32b  # heavy-reasoning slot, only when loaded
-  fallback: gemini-2.5-flash       # cloud, for oversized context
+  fallback: cloud-flash            # Gemini Flash, for oversized context
 channels:
   primary: voice
   fallback: web-dashboard

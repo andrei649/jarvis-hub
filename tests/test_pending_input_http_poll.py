@@ -9,6 +9,9 @@ from agents import web
 from tests.support.waiting import until
 from tests.test_pending_input_web import stream_host
 
+#: Only a hang is a failure here; a busy machine takes seconds where an idle one takes none.
+SOON = 15
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", [{"answer": "2"}, {"other": True, "answer": "Test dataset"}, {"cancel": True}])
@@ -36,7 +39,7 @@ async def test_poll_answers_original_nonstream_model(tmp_path, monkeypatch, answ
             assert (await client.get("/chat/pending", params={"session_id": "different_session"})).json()["questions"] == []
             reply = await client.post(f"/chat/pending/{question['id']}/answer", json=answer)
             assert reply.status_code == 200
-            assert (await asyncio.wait_for(pending, 2)).json()["reply"] == "Finished"
+            assert (await asyncio.wait_for(pending, SOON)).json()["reply"] == "Finished"
             assert cap["calls"] == 1
             assert (await client.get("/chat/pending")).json()["questions"] == []
             if answer.get("cancel"):
@@ -97,11 +100,11 @@ async def test_unpolled_expiry_and_cancelled_request_leave_no_prompt(tmp_path, m
     orch.handle_input = model
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://localhost") as client:
         try:
-            response = await asyncio.wait_for(client.post("/chat", json={"message": "ask"}), 2)
+            response = await asyncio.wait_for(client.post("/chat", json={"message": "ask"}), SOON)
             assert response.status_code == 200
             assert not orch._pending_input_service().inputs._active
             assert (await client.get("/chat/pending")).json()["questions"] == []
-            orch._runtime_settings["agent.clarify_timeout"] = 3600
+            orch._runtime_settings["agents.clarify_timeout_seconds"] = 3600
             pending = asyncio.create_task(client.post("/chat", json={"message": "ask"}))
             await until(lambda: orch._pending_input_service()._offered or pending.done())
             assert not pending.done()
@@ -175,7 +178,7 @@ async def test_revocation_retires_polled_or_unpolled_wait(tmp_path, monkeypatch,
             if discovered:
                 assert (await client.get("/chat/pending", headers={"x-user-token": owner})).json()["questions"]
             store.revoke_all("user")
-            assert (await asyncio.wait_for(pending, 2)).json()["reply"] == "Finished"
+            assert (await asyncio.wait_for(pending, SOON)).json()["reply"] == "Finished"
             assert not runtime.inputs._active and not runtime._offered and not runtime._delivered
             assert results[0]["result"]["ok"] is False
             assert (await client.get("/chat/pending", headers={"x-user-token": owner})).status_code == 401
@@ -210,7 +213,7 @@ async def test_actual_disconnect_event_cancels_owned_nonstream_wait(tmp_path, mo
         await until(lambda: orch._pending_input_service()._offered)
         disconnected.set()
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(pending, 2)
+            await asyncio.wait_for(pending, SOON)
         runtime = orch._pending_input_service()
         assert not runtime.inputs._active and not runtime._offered
         assert not any(t.get_name() == "chat-pending-disconnect" for t in asyncio.all_tasks())
@@ -240,12 +243,12 @@ async def test_parallel_clarify_rejection_cannot_cancel_original_delivery_ack(tm
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url="http://localhost") as client:
         pending = asyncio.create_task(client.post("/chat", json={"message": "ask"}))
         try:
-            await asyncio.wait_for(rejected.wait(), 2)
+            await asyncio.wait_for(rejected.wait(), SOON)
             question = (await client.get("/chat/pending")).json()["questions"][0]
             assert question["question"] == "First"
             answer = await client.post(f"/chat/pending/{question['id']}/answer", json={"answer": "original"})
             assert answer.status_code == 200, "Concurrent rejection cancelled the original response acknowledgement"
-            assert (await asyncio.wait_for(pending, 2)).json()["reply"] == "Finished"
+            assert (await asyncio.wait_for(pending, SOON)).json()["reply"] == "Finished"
             assert results[0]["result"]["user_response"] == "original"
         finally:
             pending.cancel()

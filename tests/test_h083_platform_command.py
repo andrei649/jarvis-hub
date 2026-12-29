@@ -8,12 +8,15 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core.channels.base import ChannelAdapter
+from agents.core.channels.descriptor import SEND_KINDS, ChannelDescriptor
 from agents.core.channels.manager import ChannelManager
 from agents.core.commands import CommandContext, Principal
 from agents.core.platform_commands import platform_command
 
 
 class FakeChannel(ChannelAdapter):
+    descriptor = ChannelDescriptor(send_kinds=SEND_KINDS)
+
     def __init__(self, name="telegram", *, start_gate=None, stop_gate=None):
         super().__init__(name)
         self.starts = self.stops = 0

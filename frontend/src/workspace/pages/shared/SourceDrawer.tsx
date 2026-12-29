@@ -20,6 +20,7 @@ import { Drawer, Icon, Notice } from '../../ui';
 import { ButtonLink, DownloadLink } from './ButtonLink';
 import { CitedMarkdown } from './CitedMarkdown';
 import { excerptMarkdown } from './excerpt';
+import { fromScan } from './sourceLine';
 
 const NO_CITATIONS: Citation[] = [];
 const ignore = () => undefined;
@@ -62,6 +63,7 @@ export function SourceDrawer({ citation, context, onClose }: { citation: Citatio
             <span className="ws-strong">{citation.title}</span>
             {citation.page !== null && citation.page !== undefined && <span className="ws-muted">· {t('source.page', { page: String(citation.page) })}</span>}
           </p>
+          {fromScan(citation) && <Notice tone="warning">{t('source.scan')}</Notice>}
           <figure className="ws-quote">
             <figcaption className="ws-quote__label">{t('source.excerpt')}</figcaption>
             <blockquote className="ws-quote__text ws-quote__text--md">

@@ -96,6 +96,40 @@ describe('Login', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Asistent' })).toBeTruthy();
   });
 
+  it.each(['/workspace/', '/workspace/invite#t=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'])(
+    'asks for no password over plain HTTP from another device (%s)', async (path) => {
+      const mock = mockFetch({
+        'GET /api/workspace/session': { ...SIGNED_OUT, sign_in_available: false, reason: 'https_required' },
+      });
+      renderApp(path);
+      expect(await screen.findByRole('heading', { name: 'Conexiunea nu este securizată' })).toBeTruthy();
+      expect(screen.getByText(/doar prin HTTPS/)).toBeTruthy();
+      expect(document.querySelector('input')).toBeNull();
+      expect(mock.find('POST', '/api/workspace/invites/lookup')).toHaveLength(0);
+    });
+
+  it.each([['https_required', /prin HTTPS, dar serverul nu primește/], ['origin_mismatch', /schimbă adresa/]])(
+    'on an https page blames the proxy, not the connection (%s)', async (reason, text) => {
+      const real = window.location;
+      const page = { protocol: 'https:', hostname: 'nerva.example', origin: 'https://nerva.example' };
+      Object.defineProperty(window, 'location', { configurable: true,
+        value: new Proxy(real, { get: (t, k) => { const v = k in page ? page[k as keyof typeof page] : Reflect.get(t, k, t);
+          return typeof v === 'function' ? v.bind(t) : v; } }) });
+      try {
+        const mock = mockFetch({ 'GET /api/workspace/session': { ...SIGNED_OUT, sign_in_available: false, reason } });
+        renderApp('/workspace/');
+        expect(await screen.findByRole('heading', { name: 'Conectarea nu este posibilă de la această adresă' })).toBeTruthy();
+        expect(screen.getByText(text)).toBeTruthy();
+        const steps = screen.getByText(/X-Forwarded-Proto/).textContent;
+        expect(steps).toContain('JARVIS_TRUSTED_PROXIES');
+        expect(steps).toContain('JARVIS_ALLOWED_HOSTS');
+        expect(document.querySelector('input')).toBeNull();
+        expect(mock.find('GET', '/api/workspace/session')[0].headers['X-Nerva-Page-Origin']).toBe('https://nerva.example');
+      } finally {
+        Object.defineProperty(window, 'location', { configurable: true, value: real });
+      }
+    });
+
   it('shows the disabled screen when the workspace flag is off', async () => {
     mockFetch({ 'GET /api/workspace/session': apiError(404, 'workspace_disabled') });
     renderApp('/workspace/');
@@ -134,6 +168,27 @@ describe('First-run setup', () => {
       setup_code: 'cod-123', org_name: 'Acme SRL', name: 'Ana Pop', email: 'ana@acme.ro', password: 'Munte-Albastru-2026', locale: 'ro', // gitleaks:allow
     });
     expect(window.location.pathname).toBe('/workspace/admin/users');
+  });
+
+  it.each([
+    [['en-US', 'en'], 'Set up Nerva Workspace', 'en'], [['ro-RO', 'en-US'], 'Configurează Nerva Workspace', 'ro'],
+    [['de-DE', 'ro'], 'Configurează Nerva Workspace', 'ro'], [['de-DE'], 'Set up Nerva Workspace', 'en'],
+  ])('opens the setup page in the language of a browser that asks for %s', async (languages, title, locale) => {
+    mockFetch({ 'GET /api/workspace/session': { ...SIGNED_OUT, org: undefined, setup_required: true } });
+    renderApp('/workspace/', languages);
+    expect(await screen.findByRole('heading', { name: title })).toBeTruthy();
+    expect(document.documentElement.lang).toBe(locale);
+    expect((screen.getByLabelText(locale === 'en' ? /^Default language/ : /^Limba implicită/) as HTMLSelectElement).value).toBe(locale);
+  });
+
+  it('keeps the language the reader chose before the one the browser asks for', async () => {
+    mockFetch({ 'GET /api/workspace/session': SIGNED_OUT });
+    const first = renderApp('/workspace/', ['ro-RO']);
+    expect(await screen.findByRole('heading', { name: 'Conectează-te' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'English' }));
+    first.unmount();
+    renderApp('/workspace/', ['ro-RO']);
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeTruthy();
   });
 
   it('marks a wrong setup code on its field', async () => {

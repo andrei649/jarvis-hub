@@ -12,13 +12,29 @@ from fastapi.testclient import TestClient
 from agents import web
 from agents.core.routers import analytics
 
-_ROUTES = {
-    ("POST", "/chat"),
-    ("POST", "/chat/stream"),
-    ("GET", "/sessions"),
-    ("POST", "/sessions/resume"),
-    ("DELETE", "/sessions/{session_id}"),
+_AUTH = {
+    ("POST", "/chat"): "user",
+    ("POST", "/chat/stream"): "user",
+    ("GET", "/sessions"): "user",
+    ("POST", "/sessions/resume"): "user",
+    ("DELETE", "/sessions/{session_id}"): "admin",
+    ("GET", "/v1/toolsets"): "user_or_api_key",
+    ("GET", "/v1/skills"): "user_or_api_key",
+    ("POST", "/v1/runs"): "admin",
+    ("GET", "/v1/runs"): "admin",
+    ("GET", "/v1/runs/{run_id}"): "admin",
+    ("GET", "/v1/runs/{run_id}/events"): "admin",
+    ("POST", "/v1/runs/{run_id}/stop"): "admin",
+    ("POST", "/v1/runs/{run_id}/steer"): "admin",
+    ("POST", "/v1/runs/{run_id}/answer"): "admin",
+    ("POST", "/v1/runs/{run_id}/approval"): "admin",
+    ("GET", "/v1/models"): "api_key",
+    ("POST", "/v1/chat/completions"): "api_key",
+    ("POST", "/v1/responses"): "api_key",
+    ("GET", "/v1/responses/{response_id}"): "api_key",
+    ("DELETE", "/v1/responses/{response_id}"): "api_key",
 }
+_ROUTES = set(_AUTH)
 
 
 def _descriptor():
@@ -34,7 +50,8 @@ def test_descriptor_is_narrow_and_separate_from_readiness(monkeypatch):
     monkeypatch.setattr(analytics, "get_orch", no_orch_probe)
     payload = _descriptor()
     assert payload["descriptor_schema"] == 1
-    assert payload["protocol_version"] is None
+    assert payload["protocol_version"] == 1      # raise it when a published route or field changes or goes
+    assert "ignores what it does not know" in payload["compatibility"]["policy"]
     assert payload["server_version"] == web.app.version
     assert {(row["method"], row["path"]) for row in payload["routes"]} == _ROUTES
     assert payload["readiness"] == {"href": "/api/capabilities", "auth": "user"}
@@ -79,9 +96,10 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
     )
     schemas = payload["components"]["schemas"]
     assert set(schemas) == {
-        "ChatRequest", "ChatAttachment", "ChatResponse", "TurnNotice", "TurnOutcome", "TurnCompletion",
+        "ChatRequest", "ChatAttachment", "ChatResponse", "TurnNotice", "TurnOutcome", "TurnCompletion", "TurnFailure",
         "TurnToolAccounting", "TurnOutputFlow", "TurnFileMutation", "TurnRecall", "TurnUsageDetail", "ModelCall",
         "HistoryReference", "HistoryChoice", "BoardReference", "BoardSource", "WorkshopChatSource",
+        "ReplyAttachment", "TurnVerification", "RunStart", "RunSteer", "RunAnswer", "RunDecision",
     }
     for name, schema in schemas.items():
         assert schema == source["components"]["schemas"][name]
@@ -104,7 +122,8 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
         "input_tokens", "output_tokens", "estimated_cost_usd", "usage_basis", "cost_basis",
     }
     assert detail["usage_basis"]["enum"] == ["provider_complete", "measured_zero", "unknown"]
-    assert detail["cost_basis"]["enum"] == ["price_table", "local_zero", "measured_zero", "unknown"]
+    assert detail["cost_basis"]["enum"] == ["price_table", "owner_price", "local_zero",
+                                               "measured_zero", "unknown"]
     for field in ("input_tokens", "output_tokens"):
         assert detail[field]["anyOf"] == [{"type": "integer"}, {"type": "null"}]
     assert detail["estimated_cost_usd"]["anyOf"] == [{"type": "number"}, {"type": "null"}]
@@ -112,8 +131,10 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
     assert set(schemas["TurnRecall"]["properties"]) == {
         "schema", "provider", "basis", "recalled", "withheld", "untrusted"}
     assert schemas["ChatRequest"]["additionalProperties"] is False
-    assert "model" not in schemas["ChatRequest"]["properties"]
-    assert "provider" not in schemas["ChatRequest"]["properties"]
+    # H364: the model and provider of one message, by name only; whether the caller may choose is the route's to say.
+    for choice in ("model", "provider"):
+        assert schemas["ChatRequest"]["properties"][choice]["anyOf"][0]["pattern"].startswith("^[A-Za-z")
+    assert schemas["ChatRequest"]["required"] == ["message"]
     assert routes[("POST", "/sessions/resume")]["request"]["source"] == "handler"
     assert routes[("POST", "/sessions/resume")]["request"]["required"] is True
     assert routes[("POST", "/sessions/resume")]["request"]["schema"]["required"] == ["session_id"]
@@ -144,10 +165,11 @@ def test_openapi_schemas_media_and_handler_gaps_are_honest():
 def test_per_route_auth_session_and_replay_facts():
     payload = _descriptor()
     routes = {(row["method"], row["path"]): row for row in payload["routes"]}
-    assert {key: row["auth"] for key, row in routes.items()} == {
-        key: "admin" if key == ("DELETE", "/sessions/{session_id}") else "user"
-        for key in _ROUTES
-    }
+    assert {key: row["auth"] for key, row in routes.items()} == _AUTH
+    assert set(_AUTH.values()) == set(payload["auth"])
+    assert routes[("POST", "/v1/runs")]["semantics"] == {"idempotency_header": "Idempotency-Key", "accepted_status": 202}
+    assert routes[("GET", "/v1/runs/{run_id}/events")]["response"]["media_type"] == "text/event-stream"
+    assert routes[("POST", "/v1/responses")]["request"]["schema"]["required"] == ["input"]
     assert routes[("GET", "/sessions")]["semantics"]["limit"] == 20
     assert routes[("GET", "/sessions")]["semantics"]["archived_default"] is False
     assert routes[("POST", "/sessions/resume")]["semantics"]["may_unarchive"] is True
@@ -155,8 +177,10 @@ def test_per_route_auth_session_and_replay_facts():
     assert payload["compatibility"]["session_header"] is None
     assert payload["compatibility"]["chat_session_id"] == "optional JSON body field"
     assert payload["compatibility"]["chat_session_id_returned_in"] == "/chat response body or /chat/stream end event"
-    assert payload["compatibility"]["chat_model_override"] is False
-    assert payload["compatibility"]["chat_provider_override"] is False
+    # H364: a message may name its model and provider; web._message_model takes that from the owner only.
+    assert payload["compatibility"]["chat_model_override"] is True
+    assert payload["compatibility"]["chat_provider_override"] is True
+    assert payload["compatibility"]["chat_model_override_auth"] == "admin"
     assert payload["compatibility"]["chat_message_must_be_nonblank"] is True
     assert payload["compatibility"]["explicit_session_hydrated_before_turn"] is True
     assert payload["compatibility"]["idempotency_key_supported"] is False

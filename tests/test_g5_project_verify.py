@@ -362,7 +362,7 @@ def _edited_session(files: Path) -> Path:
     return root
 
 
-def test_verify_on_stop_is_off_by_default_and_nudges_when_on(_isolated):
+def test_an_edit_that_nothing_checked_is_not_nudged_as_shipped_and_is_when_on(_isolated):
     _edited_session(_isolated)
     assert stop.turn_end_nudge("s1", frozenset({"terminal_run"})) is None
     config.save("verify_on_stop", "on")
@@ -628,7 +628,7 @@ def test_git_config_overflow_refuses_instead_of_accepting_prefix(_isolated, monk
     root.mkdir()
     _git_repo(root)
     _run_git(root, "config", "branch.main.description", "x" * 5000)
-    monkeypatch.setattr(workspace, "MAX_OUTPUT", 1024)
+    monkeypatch.setattr(workspace, "MAX_CONFIG", 1024)
     assert workspace.git(root, "config", "--list", "--show-scope", "-z") is not None
     assert workspace.config_refusal(root) == "its git config could not be read"
 
@@ -748,6 +748,26 @@ def test_verify_command_status_detect_save_and_settings(_isolated, tmp_path):
     assert config.verify_on_stop() is True and audit.list(1)[0]["action"] == "verify.setting"
     assert asyncio.run(verify_command(_ctx("coding sideways"))).startswith("Usage")
     assert "No project found" in asyncio.run(verify_command(_ctx(f"status {tmp_path}")))
+
+
+@pytest.mark.parametrize("name, content, kind", [
+    ("package.json", '{"scripts": {"dev": 5, "build": {"run": "tsc"}, "lint": ["eslint"], "test": "jest"}}', "node"),
+    ("package.json", '{"scripts": ' + "[" * 100_000 + "}", "python"),
+    ("requirements.txt", "fastapi  # caf\u00e9\n".encode("latin-1"), "fastapi"),
+], ids=["scripts that are not text", "nested without end", "not UTF-8"])
+def test_verify_reads_a_project_whose_files_are_not_as_expected(_isolated, name, content, kind):
+    from agents.core.verify.command import verify_command
+
+    root = _isolated / "odd"
+    _write(root, "pyproject.toml", "[project]\nname='x'\n")
+    (root / name).write_bytes(content if isinstance(content, bytes) else content.encode())
+    said = {verb: asyncio.run(verify_command(_ctx(f"{verb} {root}"))) for verb in ("status", "detect", "save")}
+    assert f"Project: {root}" in said["status"] and f'"kind": "{kind}"' in said["detect"]
+    assert said["save"].startswith("Saved the recipe")
+    if kind == "node":
+        recipe = project.load_recipe(root)[0]
+        assert (recipe.test, recipe.build, recipe.start) == (["npm run test"], [], None)
+        assert project.facts_for(root, _scope(_isolated)).verify_commands == ["npm run test"]
 
 
 def test_verify_command_run_goes_through_the_tool_server_and_the_ledger_reads_back(_isolated, tmp_path):

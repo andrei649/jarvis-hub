@@ -47,6 +47,9 @@ class PluginManifest:
     #: rail whatever the plugin's network or data scope says; a plugin that does not
     #: declare this gets a refusal, not a route. No shipped plugin declares it yet.
     llm_access: bool = False
+    #: H414: what the plugin hears of the answers in the chats (``stream_observers.py``): "" nothing,
+    #: "counts" when they begin, go on and end, "text" the words too, for a plugin without a network.
+    stream_access: str = ""
 
 
 # Built-in plugin manifests
@@ -147,6 +150,25 @@ BUILTIN_PLUGINS = {
         description="One approved DeepInfra video job and a capped download from api.deepinfra.com",
         network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.TRANSMITTED,
         allowed_domains=["api.deepinfra.com"], agents_served=["jarvis"], enabled=False,
+    ),
+    # H517: the search and video programs the owner registered as data (media_backend_catalog). Its
+    # hosts are those of the registered searches; a video goes to one exact loopback address.
+    "own-media-backend": PluginManifest(
+        id="own-media-backend", name="Your own media backends", version="0.1.0",
+        description="Searches and videos asked of a backend the owner registered, at its own address only",
+        network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.PROCESSED,
+        allowed_domains=[], agents_served=["all"],
+    ),
+    # H008: the owner's own "do my keys work?" (llm/key_checks.py). A separate identity, so
+    # that a key check never needs a generating plugin switched on, and its failures never
+    # open the breaker of the search a turn depends on.
+    "provider-key-check": PluginManifest(
+        id="provider-key-check", name="Provider key check", version="0.1.0",
+        description="One free request per saved service key, only when the owner asks whether the keys work",
+        network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.PROCESSED,
+        allowed_domains=["api.tavily.com", "api.exa.ai", "api.search.brave.com", "api.parallel.ai",
+                         "api.fal.ai", "api.krea.ai", "api.elevenlabs.io", "api.fish.audio", "chatgpt.com"],
+        agents_served=["jarvis"],
     ),
     "cloud-llm": PluginManifest(
         id="cloud-llm",
@@ -296,6 +318,15 @@ BUILTIN_PLUGINS = {
                          "api.exa.ai", "api.search.brave.com", "api.parallel.ai"],
         agents_served=["all"],
     ),
+    # H041: web search and page reading through the owner's Nous Portal account, each off until he
+    # turns it on (llm/nous_gateway.py). An address of his own (JARVIS_NOUS_TOOL_GATEWAY_URL) is
+    # registered dynamically.
+    "nous-gateway": PluginManifest(
+        id="nous-gateway", name="Nous Portal tool gateway", version="0.1.0",
+        description="Web searches and page reading through the owner's Nous Portal account, only for a tool he turned on",
+        network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.PROCESSED,
+        allowed_domains=["firecrawl-gateway.nousresearch.com"], agents_served=["all"],
+    ),
     # Hermes absorption 5a: the page reader (``web_extract``) gets its own egress
     # identity. No allowlist can describe "the public web", so the declaration is
     # FULL and honest rather than a RESTRICTED manifest that would refuse every real
@@ -317,6 +348,17 @@ BUILTIN_PLUGINS = {
         network_access=NetworkAccess.FULL,
         data_scope=DataScope.PROCESSED,
         agents_served=["all"],
+    ),
+    # H414 — how quickly each model answers: it hears when answers begin and end, never the words.
+    "reply-pace": PluginManifest(
+        id="reply-pace",
+        name="Reply pace",
+        version="0.1.0",
+        description="How long each model takes to begin and how fast it writes, from the answers in your chats",
+        network_access=NetworkAccess.NONE,
+        data_scope=DataScope.LOCAL_ONLY,
+        agents_served=["all"],
+        stream_access="counts",
     ),
     # G14 — the adopted Hermes A2A client tools call the owner's configured peers. The
     # allowlist is empty here and filled at call time with the configured peers' hosts
@@ -341,6 +383,43 @@ BUILTIN_PLUGINS = {
         name="Room Peers (remote room members)",
         version="0.1.0",
         description="Call the target hubs of this hub's remote room memberships (signed, pinned keys)",
+        network_access=NetworkAccess.RESTRICTED,
+        data_scope=DataScope.TRANSMITTED,
+        allowed_domains=[],
+        agents_served=["all"],
+    ),
+    # H409 - lifecycle events to the webhooks the owner registered. Only the hosts of those
+    # that are on are reachable; on the LAN by an address, not a name.
+    "outbound-webhooks": PluginManifest(
+        id="outbound-webhooks",
+        name="Outbound webhooks",
+        version="0.1.0",
+        description="Send signed lifecycle events (names, states and ids) to the addresses the owner registered",
+        network_access=NetworkAccess.RESTRICTED,
+        data_scope=DataScope.TRANSMITTED,
+        allowed_domains=[],
+        agents_served=["all"],
+    ),
+    # H091 - the messengers of channel packages the owner turned on. Only their declared hosts are
+    # reachable, and only while they are on (``channels/packages.py`` fills the list).
+    "packaged-channels": PluginManifest(
+        id="packaged-channels",
+        name="Messengers added by packages",
+        version="0.1.0",
+        description="Fetch messages from, and send answers to, the messengers the owner added as packages",
+        network_access=NetworkAccess.RESTRICTED,
+        data_scope=DataScope.TRANSMITTED,
+        allowed_domains=[],
+        agents_served=["all"],
+    ),
+    # H345 - the owner's other hubs and an organisation's skill mirror. Only their hosts are
+    # reachable (filled from the configured list); on the LAN by an address, not a name. What
+    # crosses is ciphertext, plus that hub's own user token to that hub.
+    "e2e-sync": PluginManifest(
+        id="e2e-sync",
+        name="Encrypted Sync (own hubs, skill mirror)",
+        version="0.1.0",
+        description="Exchange encrypted settings and shared skills with the hubs the owner configured",
         network_access=NetworkAccess.RESTRICTED,
         data_scope=DataScope.TRANSMITTED,
         allowed_domains=[],
@@ -636,6 +715,12 @@ class PermissionGate:
             least_privilege_from_env() if least_privilege is None else bool(least_privilege)
         )
         self._grants: dict[str, set[str]] = grants_from_env()
+        # H610: what an update added and the owner has not reviewed (``plugin_permissions``), by plugin,
+        # and the manifests as they came, for the plugins of which less is in force.
+        self.waiting: dict = {}
+        self._as_shipped: dict[str, PluginManifest] = {}
+        #: "" when the record of the reviews is fine, else "unreadable" or "unwritable".
+        self.review_store = ""
         self._load_builtins()
         self.apply_load_set()
 
@@ -667,6 +752,57 @@ class PermissionGate:
     def register(self, manifest: PluginManifest):
         self.plugins[manifest.id] = manifest
         logger.info(f"Registered plugin: {manifest.id} ({manifest.network_access.value})")
+
+    # ── H610: what an update added waits for the owner ────────────────────────
+    def hold(self, plugin_id: str, waiting, narrowed: PluginManifest) -> None:
+        """Put *narrowed* in force in place of the plugin's manifest until :meth:`release`."""
+        self._as_shipped[plugin_id] = self.plugins[plugin_id]
+        self.waiting[plugin_id] = waiting
+        self.plugins[plugin_id] = narrowed
+
+    def release(self, plugin_id: str) -> None:
+        """The owner reviewed all that the plugin asks for. One he switched off stays off."""
+        if plugin_id not in self.waiting:
+            return
+        enabled = self.wanted(plugin_id)
+        del self.waiting[plugin_id]
+        self.plugins[plugin_id] = dataclasses.replace(self._as_shipped.pop(plugin_id), enabled=enabled)
+
+    def declared(self, plugin_id: str) -> "PluginManifest | None":
+        """The manifest as it came with this version, with what still waits."""
+        return self._as_shipped.get(plugin_id) or self.plugins.get(plugin_id)
+
+    def held(self, plugin_id: str) -> bool:
+        """Whether nothing of the plugin is in force until the owner has reviewed it."""
+        return bool(getattr(self.waiting.get(plugin_id), "whole", False))
+
+    def wanted(self, plugin_id: str) -> bool:
+        """Whether the plugin is on as far as the owner is concerned, whatever waits for his review."""
+        from agents.core import load_set, safe_mode
+
+        if not self.held(plugin_id):
+            return bool(getattr(self.plugins.get(plugin_id), "enabled", False))
+        shipped = BUILTIN_PLUGINS.get(plugin_id) or self._as_shipped[plugin_id]
+        return shipped.enabled and not safe_mode.enabled() and load_set.permits("plugins", plugin_id)
+
+    def refusal(self, plugin_id: str) -> str:
+        """Why nothing of the plugin may reach the network now, and what to do; "" when it may."""
+        from agents.core import safe_mode
+
+        manifest = self.plugins.get(plugin_id)
+        if manifest is None or manifest.enabled:
+            return ""
+        if safe_mode.enabled():
+            return f"the plugin '{plugin_id}' is off, as all plugins are in safe mode"
+        if self.held(plugin_id):
+            return (f"the plugin '{plugin_id}' asks for permissions that you have not reviewed; look at them "
+                    f"under Build, Extensions, or with: nerva plugins review {plugin_id}")
+        return f"the plugin '{plugin_id}' is switched off; see Build, Extensions, or: nerva plugins on {plugin_id}"
+
+    def waits_note(self, plugin_id: str) -> str:
+        """What to add to a refusal of a plugin that asks for more than is in force."""
+        return ("" if plugin_id not in self.waiting else
+                f"; an update gave it more, which waits for your review: nerva plugins review {plugin_id}")
 
     # ── CDX-11: per-agent grants + least-privilege identity check ─────────────
     def add_grant(self, plugin_id: str, agent_id: str) -> None:
@@ -747,7 +883,7 @@ class PermissionGate:
 
     def enable(self, plugin_id: str):
         manifest = self.plugins.get(plugin_id)
-        if manifest:
+        if manifest and not self.held(plugin_id):      # H610
             manifest.enabled = True
 
     def disable(self, plugin_id: str):

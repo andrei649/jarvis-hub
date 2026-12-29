@@ -1,7 +1,8 @@
 /* Typed translations and locale-aware formatting for the Workspace.
 
    Romanian is the default; English mirrors every key (enforced by the type of `defineMessages`
-   and by i18n.test.ts). Copy lives in ./messages, one namespace per area. `t` interpolates
+   and by i18n.test.ts); a text that Romanian lacks is shown in English.
+   Copy lives in ./messages, one namespace per area. `t` interpolates
    `{name}` placeholders (numbers are formatted for the locale); `tn` picks the plural form from
    Intl.PluralRules — Romanian has three (`one`, `few`, `other`: „1 utilizator", „3 utilizatori",
    „20 de utilizatori"), English uses `one`/`other` and repeats `other` for `few`. Dates and
@@ -33,13 +34,13 @@ function interpolate(template: string, vars: Vars | undefined, locale: Locale): 
 
 /** Outside React (document titles, tests): the same lookup the hook uses. */
 export function translate(locale: Locale, key: MessageKey, vars?: Vars): string {
-  return interpolate(DICTIONARIES[locale][key] ?? DICTIONARIES.ro[key] ?? key, vars, locale);
+  return interpolate(DICTIONARIES[locale]?.[key] ?? DICTIONARIES.en[key] ?? DICTIONARIES.ro[key] ?? key, vars, locale);
 }
 
 export function translatePlural(locale: Locale, key: PluralKey, count: number, vars?: Vars): string {
   const category = new Intl.PluralRules(languageTag(locale)).select(count);
-  const dictionary = DICTIONARIES[locale] as Record<string, string>;
-  const template = dictionary[`${key}.${category}`] ?? dictionary[`${key}.other`];
+  const dictionary = (DICTIONARIES[locale] ?? DICTIONARIES.en) as Record<string, string>;
+  const template = dictionary[`${key}.${category}`] ?? dictionary[`${key}.other`] ?? key;
   return interpolate(template, { count, ...vars }, locale);
 }
 
@@ -131,7 +132,7 @@ export function I18nProvider({ initialLocale = 'ro', children }: { initialLocale
     setLocale,
     t: (key, vars) => translate(locale, key, vars),
     tn: (key, count, vars) => translatePlural(locale, key, count, vars),
-    has: (key): key is MessageKey => key in DICTIONARIES[locale],
+    has: (key): key is MessageKey => key in (DICTIONARIES[locale] ?? DICTIONARIES.en),
     fmt: makeFormatters(locale),
   }), [locale, setLocale]);
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

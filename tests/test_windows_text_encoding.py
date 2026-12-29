@@ -27,6 +27,8 @@ import pytest
 
 _SHIPPED_ROOTS = ("agents", "scripts")
 _TEXT_IO_METHODS = frozenset({"read_text", "write_text"})
+#: ``importlib.metadata``'s own ``read_text(name)`` takes no encoding and always reads UTF-8.
+_FILES_OF_A_PACKAGE = frozenset({"RECORD", "METADATA", "WHEEL", "INSTALLER", "direct_url.json", "entry_points.txt"})
 
 
 def _unencoded_text_io():
@@ -47,6 +49,8 @@ def _unencoded_text_io():
                     continue
 
                 name = getattr(node.func, "attr", None)
+                if name == "read_text" and node.args and getattr(node.args[0], "value", None) in _FILES_OF_A_PACKAGE:
+                    continue
                 if name in _TEXT_IO_METHODS:
                     offenders.append((path.as_posix(), node.lineno, f"{name}()"))
                     continue

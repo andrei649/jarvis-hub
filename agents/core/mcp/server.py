@@ -27,6 +27,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
+from agents.core.mcp import scopes as token_scopes
+from agents.core.mcp.protocol import HANDSHAKE_VERSIONS
 from agents.core.mcp.route_tools import (
     ROUTE_TOOL_PREFIX,
     MutatingIdentityError,
@@ -36,9 +38,9 @@ from agents.core.mcp.route_tools import (
 )
 
 if TYPE_CHECKING:
-    from agents.core.mcp.inbox_tools import InboxTools
+    from agents.core.mcp.inbox_tools import InboxTools, RefusalLog
 
-PROTOCOL_VERSION = "2025-11-25"
+PROTOCOL_VERSION = HANDSHAKE_VERSIONS[-1]
 SERVER_NAME = "jarvis-hub"
 SERVER_VERSION = "1.0"
 
@@ -70,6 +72,8 @@ class VerifiedMCPIdentity:
 
     subject: str
     mechanism: str = "oauth2.1"
+    #: What the token may do (``scopes.py``): from its signed claims, never from a header.
+    scopes: tuple[str, ...] = (token_scopes.MCP,)
 
 
 _agent_request_authorized: ContextVar[bool] = ContextVar(
@@ -121,6 +125,7 @@ class JarvisMCPServer:
         inbox_tools: Optional[InboxTools] = None,
         write_quota: object | None = None,
         ask_quota: object | None = None,
+        refusals: RefusalLog | None = None,
     ) -> None:
         """
         Parameters
@@ -142,7 +147,9 @@ class JarvisMCPServer:
         inbox_tools: G10 / H559 — the owner's conversations and approval cards
             (``agents/core/mcp/inbox_tools.py``). Every one of them needs the
             transport's owner verdict; ``None`` → not offered.
+        refusals: where a call outside a token's scopes is written down (H558).
         """
+        self.refusals = refusals
         self.runner = runner
         self.agents = agents
         self.allowed = set(allowed_agents if allowed_agents is not None else agents.keys())
@@ -188,8 +195,29 @@ class JarvisMCPServer:
     def _exposed(self) -> list[str]:
         return [a for a in self.agents if a in self.allowed]
 
-    def list_tools(self, *, owner_tools: bool = True) -> list[dict]:
-        """MCP tool descriptors: one per exposed agent, plus allow-listed routes.
+    def _kind(self, name: str) -> str | None:
+        """The row of ``scopes.OPENS`` a tool belongs to; None for a name this server has not."""
+        from agents.core.mcp.inbox_tools import EVENT_TOOL_NAMES
+
+        if self.inbox_tools is not None and self.inbox_tools.handles(name):
+            return "event" if name in EVENT_TOOL_NAMES else "owner"
+        if name.startswith(ROUTE_TOOL_PREFIX):
+            return ("read_route" if name in self.route_tools
+                    else "write_route" if name in self.mutating_route_tools else None)
+        return "agent" if name.startswith("ask_") and name[len("ask_"):] in self.agents else None
+
+    def _opens(self, name: str, identity: object | None, owner: bool) -> bool:
+        """Whether this caller may use the tool. ``tools/list`` and ``tools/call`` both ask here."""
+        kind = self._kind(name)
+        if kind in ("owner", "event") and owner:
+            return True
+        if isinstance(identity, VerifiedMCPIdentity):
+            return kind is not None and token_scopes.opens(kind, identity.scopes)
+        return kind in ("agent", "read_route", "write_route")     # no token of its own: no scopes
+
+    def list_tools(self, *, owner_tools: bool = True, identity: object | None = None) -> list[dict]:
+        """MCP tool descriptors: one per exposed agent, plus allow-listed routes, as far as
+        the caller may use them (:meth:`_opens`).
 
         Route tools are appended only when this server was built with them (the
         ``JARVIS_MCP_ROUTE_TOOLS`` kill-switch is owned by the caller). With the
@@ -214,10 +242,10 @@ class JarvisMCPServer:
         # at build time; each descriptor is marked ``"mutating": True``.
         for mt in self.mutating_route_tools.values():
             tools.append(mt.descriptor())
-        # G10 review nit: a caller who is not the owner is not shown the owner tools.
-        if self.inbox_tools is not None and owner_tools:
+        if self.inbox_tools is not None:
             tools.extend(self.inbox_tools.descriptors())
-        return tools
+        # G10 review nit: a caller who is not the owner is not shown the owner tools.
+        return [tool for tool in tools if self._opens(tool["name"], identity, owner_tools)]
 
     async def call_tool(
         self,
@@ -240,6 +268,12 @@ class JarvisMCPServer:
         inbox/approval tools refuse every other caller.
         """
         arguments = arguments or {}
+        if (isinstance(identity, VerifiedMCPIdentity) and self._kind(name) in ("agent", "read_route", "write_route")
+                and not self._opens(name, identity, False)):
+            if self.refusals is not None:
+                self.refusals.refused(_caller_key(identity), name, "refused-scope")
+            return self._tool_error(f"{name} is outside what this token was made for "
+                                    f"({', '.join(identity.scopes) or 'nothing'}); nothing was run")
         if self.inbox_tools is not None and self.inbox_tools.handles(name):
             from agents.core.mcp.inbox_tools import APPROVAL_RESPOND, current_transport_owner
 
@@ -252,7 +286,7 @@ class JarvisMCPServer:
                     self.inbox_tools._refused(_caller_key(identity), name, "refused-rate")
                     return self._tool_error(_rate_limited(wait))
             return await self._call_inbox_tool(
-                name, arguments, owner=owner is True or current_transport_owner(),
+                name, arguments, owner=self._opens(name, identity, is_owner),
                 caller=_caller_key(identity))
         if name.startswith(ROUTE_TOOL_PREFIX):
             return await self._call_route_tool(name, arguments, identity)
@@ -385,14 +419,28 @@ class JarvisMCPServer:
         ``call_tool`` and enforced by mutating route tools and any hidden
         lifecycle intent inside an agent request. ``owner`` is the transport's
         verdict that the caller is the owner (G10 inbox/approval tools).
+
+        H435: the caller is bound around all of it, so whatever a tool reaches (an agent's
+        turn, a route's handler) is asked for by the same person.
         """
+        from agents.core.mcp.inbox_tools import MCP_CALLER
+
+        caller = MCP_CALLER.set(_caller_key(identity))
+        try:
+            return await self._dispatch(message, identity, owner)
+        finally:
+            MCP_CALLER.reset(caller)
+
+    async def _dispatch(self, message: dict, identity: object | None, owner: bool) -> Optional[dict]:
         msg_id = message.get("id")
         method = message.get("method", "")
         params = message.get("params") or {}
 
         if method == "initialize":
             return self._ok(msg_id, {
-                "protocolVersion": PROTOCOL_VERSION,
+                # H618: the revision the client asked for when this server speaks it.
+                "protocolVersion": asked if (asked := params.get("protocolVersion")) in HANDSHAKE_VERSIONS
+                else PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             })
@@ -402,7 +450,7 @@ class JarvisMCPServer:
             from agents.core.mcp.inbox_tools import current_transport_owner
 
             return self._ok(msg_id, {"tools": self.list_tools(
-                owner_tools=owner is True or current_transport_owner())})
+                owner_tools=owner is True or current_transport_owner(), identity=identity)})
         if method == "tools/call":
             name = params.get("name", "")
             result = await self.call_tool(name, params.get("arguments"), identity=identity,
@@ -410,6 +458,8 @@ class JarvisMCPServer:
             return self._ok(msg_id, result)
         if method == "ping":
             return self._ok(msg_id, {})
+        if "id" not in message and str(method).startswith("notifications/"):
+            return None                     # one this server has no use for is still no question
         return self._err(msg_id, METHOD_NOT_FOUND, f"method not found: {method}")
 
     @staticmethod
@@ -621,21 +671,96 @@ async def run_stdio_loop(
     * a handler exception → ``-32603`` with the exception *type* only — never a
       stack trace to an external client;
     * an over-long line (beyond the reader limit / *max_line_bytes*) is refused
-      with ``-32600`` and the loop ends, because the framing cannot be resynced.
+      with ``-32600`` and the loop ends, because the framing cannot be resynced;
+    * a frame with an ``events_wait`` call (H559) is answered when it is ready, beside the frames
+      after it, up to :data:`MAX_STDIO_WAITS` at once. ``notifications/cancelled`` ends one, and
+      so does the end of the input. Every other frame is answered in its turn.
 
     Returns the number of JSON-RPC messages dispatched to *handler*.
     """
+    waits: dict[asyncio.Task, set] = {}
+    try:
+        return await _pump(handler, reader, _OneFrameAtATime(writer), max_line_bytes, waits)
+    finally:
+        for task in waits:
+            task.cancel()
+        await asyncio.gather(*waits, return_exceptions=True)
+
+
+#: Frames with a waiting call that one stdio client may have open. More than the hub leaves
+#: open for one client (``event_waits.PER_CALLER``), so that it is the hub that ends the oldest.
+MAX_STDIO_WAITS = 8
+
+
+def is_wait(message: object) -> bool:
+    """Whether *message* is a call that is meant to take long: ``events_wait``."""
+    from agents.core.mcp.inbox_tools import EVENTS_WAIT
+
+    params = message.get("params") if isinstance(message, dict) and message.get("method") == "tools/call" else None
+    return isinstance(params, dict) and params.get("name") == EVENTS_WAIT
+
+
+class _OneFrameAtATime:
+    """Two answers that are ready together are written one after the other, whole."""
+
+    def __init__(self, writer) -> None:
+        self._writer, self._lock = writer, asyncio.Lock()
+
+    async def frame(self, message: object) -> None:
+        async with self._lock:
+            await _write_frame(self._writer, message)
+
+
+def _wait_over(waits: dict[asyncio.Task, set], task: asyncio.Task) -> None:
+    waits.pop(task, None)
+    if not task.cancelled() and task.exception() is not None:       # the client's end of the pipe is gone
+        logger.warning("MCP stdio answer not written (type=%s)", type(task.exception()).__name__)
+
+
+def _cancel_wait(message: dict, waits: dict[asyncio.Task, set]) -> None:
+    if message.get("method") != "notifications/cancelled":
+        return
+    params = message.get("params")
+    asked = params.get("requestId") if isinstance(params, dict) else None
+    for task, ids in waits.items():
+        if isinstance(asked, (str, int)) and asked in ids:
+            task.cancel()
+
+
+async def _answer_frame(handler: MessageHandler, items: list, writer: _OneFrameAtATime, *, is_batch: bool) -> None:
+    responses: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            responses.append(_rpc_error(None, INVALID_REQUEST, "expected a JSON-RPC object"))
+            continue
+        try:
+            response = await handler(item)
+        except Exception as exc:  # never leak a stack trace to an external client
+            logger.warning("MCP stdio handler failed (type=%s)", type(exc).__name__)
+            response = _rpc_error(item.get("id"), INTERNAL_ERROR, f"internal error: {type(exc).__name__}")
+        if response is not None:
+            responses.append(response)
+    if is_batch:
+        if responses:
+            await writer.frame(responses)
+    else:
+        for response in responses:
+            await writer.frame(response)
+
+
+async def _pump(handler: MessageHandler, reader, writer: _OneFrameAtATime, max_line_bytes: int,
+                waits: dict[asyncio.Task, set]) -> int:
     handled = 0
     while True:
         try:
             raw = await reader.readline()
         except (asyncio.LimitOverrunError, ValueError):
-            await _write_frame(writer, _rpc_error(None, INVALID_REQUEST, "frame too long"))
+            await writer.frame(_rpc_error(None, INVALID_REQUEST, "frame too long"))
             return handled
         if not raw:
             return handled
         if len(raw) > max_line_bytes:
-            await _write_frame(writer, _rpc_error(None, INVALID_REQUEST, "frame too long"))
+            await writer.frame(_rpc_error(None, INVALID_REQUEST, "frame too long"))
             return handled
         line = raw.strip()
         if not line:
@@ -643,32 +768,28 @@ async def run_stdio_loop(
         try:
             parsed = json.loads(line)
         except (UnicodeDecodeError, json.JSONDecodeError):
-            await _write_frame(writer, _rpc_error(None, PARSE_ERROR, "parse error"))
+            await writer.frame(_rpc_error(None, PARSE_ERROR, "parse error"))
             continue
         is_batch = isinstance(parsed, list)
         items = parsed if is_batch else [parsed]
         if is_batch and not items:
-            await _write_frame(writer, _rpc_error(None, INVALID_REQUEST, "empty batch"))
+            await writer.frame(_rpc_error(None, INVALID_REQUEST, "empty batch"))
             continue
-        responses: list[dict] = []
-        for item in items:
-            if not isinstance(item, dict):
-                responses.append(_rpc_error(None, INVALID_REQUEST, "expected a JSON-RPC object"))
+        messages = [item for item in items if isinstance(item, dict)]
+        handled += len(messages)
+        for message in messages:
+            _cancel_wait(message, waits)
+        if any(map(is_wait, messages)):
+            ids = {message["id"] for message in messages if isinstance(message.get("id"), (str, int))}
+            if len(waits) >= MAX_STDIO_WAITS:
+                for one in ids:
+                    await writer.frame(_rpc_error(one, INVALID_REQUEST, "too many calls wait already"))
                 continue
-            handled += 1
-            try:
-                response = await handler(item)
-            except Exception as exc:  # never leak a stack trace to an external client
-                logger.warning("MCP stdio handler failed (type=%s)", type(exc).__name__)
-                response = _rpc_error(item.get("id"), INTERNAL_ERROR, f"internal error: {type(exc).__name__}")
-            if response is not None:
-                responses.append(response)
-        if is_batch:
-            if responses:
-                await _write_frame(writer, responses)
-        else:
-            for response in responses:
-                await _write_frame(writer, response)
+            task = asyncio.create_task(_answer_frame(handler, items, writer, is_batch=is_batch), name="mcp-stdio-wait")
+            waits[task] = ids
+            task.add_done_callback(lambda done: _wait_over(waits, done))
+            continue
+        await _answer_frame(handler, items, writer, is_batch=is_batch)
 
 
 class _ThreadLineReader:

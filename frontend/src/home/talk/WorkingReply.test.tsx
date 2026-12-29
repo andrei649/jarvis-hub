@@ -34,6 +34,15 @@ describe('steps from the stamps', () => {
     expect(status()).toBe('Started — waiting for the first words…');
   });
 
+  it('shows what the hub says it does before the first words, and a running tool before that (H412)', () => {
+    const line = 'A model is writing the summary of about 9,000 tokens of older messages';
+    draw(reply({ _startedAt: asked + 1_000, _status: line }));
+    expect(status()).toBe(line);
+    cleanup();
+    draw(reply({ _startedAt: asked + 1_000, _status: line, tools: [{ key: 'c1', tool: 'web_search', state: 'running', event: 'tool_started' }] }));
+    expect(status()).toBe('Running web_search…');
+  });
+
   it('counts the words once the first token arrived', () => {
     draw(reply({ _startedAt: asked + 1_000, _firstTokenAt: asked + 2_000, text: 'Trei proiecte au termene' }));
     expect(steps()).toEqual(['sent:done', 'started:done', 'writing:now']);

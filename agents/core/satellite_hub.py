@@ -19,6 +19,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Optional
 
+from agents.core.security.auth_audit import submit_auth_event
+
 logger = logging.getLogger("jarvis.satellite_hub")
 
 _MAX_ID = 80
@@ -274,6 +276,26 @@ class SatelliteHub:
         transport: object,
     ) -> dict:
         """Validate one local pairing claim and mint a room-bound principal."""
+        result = self._authenticate(satellite_id=satellite_id, credential=credential, nonce=nonce,
+                                    timestamp=timestamp, peer=peer, transport=transport)
+        # H512: who a satellite is, or why it was refused; ``invalid`` when its secret was wrong.
+        reason = {"credential_refused": "invalid", "malformed_claim": "malformed"}.get(
+            result.get("reason", ""), "refused")
+        submit_auth_event("auth_success" if result["ok"] else "auth_failure", tier="service",
+                          reason="credential" if result["ok"] else reason, client=peer,
+                          surface="satellite", merge=not result["ok"])
+        return result
+
+    def _authenticate(
+        self,
+        *,
+        satellite_id: object,
+        credential: object,
+        nonce: object,
+        timestamp: object,
+        peer: object,
+        transport: object,
+    ) -> dict:
         try:
             claim = _normalized_claim(
                 satellite_id=satellite_id,

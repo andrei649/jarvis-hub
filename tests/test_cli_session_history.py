@@ -525,3 +525,35 @@ def test_real_route_late_failure_never_claims_exhaustion(backend, monkeypatch, f
     code, out, err = run(backend, "--limit", "2", "--query", "saved-00", "--json")
     assert code == EXIT_FAILED and not out and err and SECRET not in err
     assert len(backend.calls) == 2 and len(calls) == 2
+
+
+def test_real_route_finds_and_hides_telegram_chats_past_the_first_page(backend):
+    chat = "ch_telegram_sender_" + "0f" * 10
+    backend.cp.create_session_record(chat)
+    with backend.cp._lock, backend.cp._conn as db:
+        db.execute("UPDATE sessions SET started_at='2019-01-01T00:00:00+00:00' WHERE id=?", (chat,))
+    code, out, err = run(backend, "--limit", "1", "--max-pages", "1", "--telegram", "only", "--json")
+    assert code == EXIT_OK and not err
+    body = json.loads(out)
+    assert [(r["id"], r["delivery_channel"]) for r in body["sessions"]] == [(chat, "telegram")]
+    assert body["filters"]["telegram"] == "only" and body["stop_reason"] == "exhausted"
+    code, out, err = run(backend, "--telegram", "only")
+    assert code == EXIT_OK and chat in out and out.rstrip().endswith("[telegram]")
+    code, out, err = run(backend, "--limit", "2", "--telegram", "hide", "--json")
+    first = json.loads(out)
+    assert first["has_more"] and {r["delivery_channel"] for r in first["sessions"]} == {"unknown"}
+    code, out, err = run(backend, "--telegram", "hide", "--cursor", first["next_cursor"], "--json")
+    rest = json.loads(out)
+    assert not rest["has_more"] and chat not in {r["id"] for r in first["sessions"] + rest["sessions"]}
+    # The cursor belongs to the filter it was made for.
+    code, out, err = run(backend, "--telegram", "only", "--cursor", first["next_cursor"], "--json")
+    assert code == EXIT_FAILED and not out
+
+
+def test_a_hub_that_ignores_the_telegram_filter_is_refused_with_the_reason(hub):
+    code, out, err = run(hub, "--telegram", "only", "--json")
+    assert code == EXIT_FAILED and not out and "cannot filter by Telegram" in err
+    hub.calls.clear()
+    hub.pages = [{**page(row(delivery_channel="telegram")), "telegram": "hide"}]
+    code, out, err = run(hub, "--telegram", "hide", "--json")
+    assert code == EXIT_FAILED and not out

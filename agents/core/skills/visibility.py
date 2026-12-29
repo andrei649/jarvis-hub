@@ -55,7 +55,7 @@ ENV_OVERRIDE = "JARVIS_SKILL_ENVIRONMENTS"
 TOOLSETS: dict[str, tuple[str, ...]] = {
     "web": ("web_search", "web_extract"),
     "search": ("web_search",),
-    "terminal": ("terminal_run",),
+    "terminal": ("terminal_run", "process"),
     "file": ("file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete"),
     "files": ("file_read", "file_list", "file_search", "file_write", "file_patch", "file_delete"),
     "code_execution": ("execute_code",),
@@ -63,9 +63,10 @@ TOOLSETS: dict[str, tuple[str, ...]] = {
     "computer_use": ("desktop_run",),
     "browser": ("browser_run",),
     "image_gen": ("image_generate",),
+    "vision": ("vision_analyze",),
     "memory": ("memory", "search_memory"),
     "todo": ("todo",),
-    "tts": ("speak",),
+    "tts": ("text_to_speech", "speak"),
     "session_search": ("session_search",),
     "skills": ("skills_list", "skill_view", "skill_propose"),
     "desktop": ("desktop_plan", "desktop_run"),
@@ -84,11 +85,12 @@ TOOLSETS: dict[str, tuple[str, ...]] = {
 #: an agent's ``tools:`` list (``tool_profiles``) or a job's ``enabled_toolsets``
 #: (``job_toolsets``) — so the posture is read off the offer itself (:func:`coding_posture`):
 #: it holds a coding tool (the ``coding`` toolset above) and nothing outside these job
-#: toolset groups, the browser and the owner's MCP tools. The full owner offer always
-#: holds more (``canvas_point`` is registered on every hub), so it stays general: the
-#: index changes only where the owner chose a coding-only offer, never as a surprise.
+#: toolset groups, the browser, a question to the owner, looking at a picture and the owner's MCP
+#: tools; an editor's conversation (H542, ``tool_profiles.DEFAULT_EDITOR_TOOLS``) is such an
+#: offer. The full owner offer always holds more (``canvas_point`` is registered on every hub),
+#: so it stays general: the index changes only where the offer is a coding one.
 CODING_POSTURE_TOOLSETS = ("basic", "files", "terminal", "code", "web", "recall", "skills", "notes", "checklist")
-CODING_POSTURE_TOOLS = ("browser_run",)
+CODING_POSTURE_TOOLS = ("browser_run", "clarify", "vision_analyze")
 #: Hermes ``_NON_CODING_SKILL_CATEGORIES`` (a deny-list: a category not named here — the
 #: default ``general``, any custom one — keeps its full rows under the coding posture).
 NON_CODING_CATEGORIES = frozenset({

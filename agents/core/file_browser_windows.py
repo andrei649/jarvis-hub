@@ -583,7 +583,8 @@ def _exists_in_dir(dfd: int, name: str) -> bool:
 class WinUploadBackend:
     """Handle-pinned Windows temporary upload published without overwriting."""
 
-    def __init__(self, root_path: Path, parts: tuple[str, ...], name: str, upload_prefix: str) -> None:
+    def __init__(self, root_path: Path, parts: tuple[str, ...], name: str, upload_prefix: str,
+                 *, replaces: bool = False) -> None:
         from agents.core.file_browser import FileBrowserError
 
         self._api = _api()
@@ -593,7 +594,7 @@ class WinUploadBackend:
         self._handle: int | None = None
         self._committed = False
         try:
-            if _exists_in_dir(self._dfd, name):
+            if not replaces and _exists_in_dir(self._dfd, name):
                 raise FileBrowserError("exists")
             self._handle = self._api.nt_open(
                 self._dfd, self._tmp,
@@ -618,6 +619,16 @@ class WinUploadBackend:
             raise FileBrowserError("unwritable")
         try:
             self._api.write_all(self._handle, data)
+        except OSError:
+            raise FileBrowserError("unwritable") from None
+
+    def flush(self) -> None:
+        from agents.core.file_browser import FileBrowserError
+
+        try:
+            if self._handle is None:
+                raise OSError("closed")
+            self._api.flush(self._handle)
         except OSError:
             raise FileBrowserError("unwritable") from None
 
@@ -668,7 +679,7 @@ def _dir_empty_win(dfd: int, name: str) -> bool:
 
 
 def target_identity_win(root_path: Path, parts: tuple[str, ...], *, check_empty_dir: bool = False) -> dict[str, Any]:
-    from agents.core.file_browser import FileBrowserError
+    from agents.core.file_browser import FileBrowserError, card_id
 
     if not parts:
         raise FileBrowserError("bad_path")
@@ -693,7 +704,7 @@ def target_identity_win(root_path: Path, parts: tuple[str, ...], *, check_empty_
             raise FileBrowserError("not_empty")
         return {
             "ino": st["ino"],
-            "dev": st["dev"],
+            "dev": card_id(st["dev"]),
             "size": st["size"],
             "mtime_ns": st["mtime_ns"],
             "kind": st["kind"],
@@ -706,9 +717,51 @@ def target_identity_win(root_path: Path, parts: tuple[str, ...], *, check_empty_
         api.close(dfd)
 
 
+def folder_identity_win(root_path: Path, parts: tuple[str, ...]) -> dict[str, Any]:
+    """The identity of the folder at ``root/parts…`` (``()`` is the approved folder itself)."""
+    from agents.core.file_browser import card_id
+
+    api = _api()
+    dfd, _ = open_dir_win(root_path, parts)
+    try:
+        st = api.stamp(dfd)
+        return {"ino": st["ino"], "dev": card_id(st["dev"]), "size": st["size"], "mtime_ns": st["mtime_ns"],
+                "kind": st["kind"]}
+    finally:
+        api.close(dfd)
+
+
+def move_win(root_path: Path, parts: tuple[str, ...], dest_path: Path, dest_parts: tuple[str, ...], name: str,
+             expected: dict[str, Any]) -> None:
+    """Rename a checked file or folder into another folder of the same volume; never over anything."""
+    from agents.core.file_browser import FileBrowserError, card_id
+
+    api = _api()
+    dfd, _ = open_dir_win(root_path, parts[:-1])
+    try:
+        to, _vol = open_dir_win(dest_path, dest_parts)
+        try:
+            handle = api.nt_open(dfd, parts[-1], access=0x10000 | 0x80 | 0x100000, share=api._SHARE_ALL,
+                                 disposition=1, options=0)
+            try:
+                st = api.stamp(handle)
+                keys = ("ino", "dev", "kind", "mtime_ns") + (("size",) if st["kind"] == "file" else ())
+                if not all(card_id(st[k]) == card_id(expected.get(k)) for k in keys):
+                    raise FileBrowserError("changed_since_request")
+                if _exists_in_dir(to, name):
+                    raise FileBrowserError("exists")
+                api.rename_in_dir(handle, to, name)
+            finally:
+                api.close(handle)
+        finally:
+            api.close(to)
+    finally:
+        api.close(dfd)
+
+
 def check_not_exists_in_parent_win(root_path: Path, parts: tuple[str, ...], new_name: str) -> dict[str, Any]:
     """Verify target metadata and ensure *new_name* does not exist in the same parent folder."""
-    from agents.core.file_browser import FileBrowserError
+    from agents.core.file_browser import FileBrowserError, card_id
 
     if not parts:
         raise FileBrowserError("bad_path")
@@ -733,7 +786,7 @@ def check_not_exists_in_parent_win(root_path: Path, parts: tuple[str, ...], new_
             raise FileBrowserError("exists")
         return {
             "ino": st["ino"],
-            "dev": st["dev"],
+            "dev": card_id(st["dev"]),
             "size": st["size"],
             "mtime_ns": st["mtime_ns"],
             "kind": st["kind"],
@@ -751,7 +804,7 @@ def apply_payload_win(
     expected_target: dict[str, Any],
     new_name: str | None,
 ) -> dict[str, Any]:
-    from agents.core.file_browser import FileBrowserError, _refused
+    from agents.core.file_browser import FileBrowserError, _refused, card_id
 
     api = _api()
     try:
@@ -775,7 +828,7 @@ def apply_payload_win(
         try:
             st = api.stamp(h)
             keys = ("ino", "dev", "kind", "mtime_ns") + (("size",) if st["kind"] == "file" else ())
-            if not all(st[k] == expected_target.get(k) for k in keys):
+            if not all(card_id(st[k]) == card_id(expected_target.get(k)) for k in keys):
                 return _refused("changed_since_request")
             if op == "delete":
                 if st["kind"] == "dir" and not _dir_empty_win(dfd, parts[-1]):

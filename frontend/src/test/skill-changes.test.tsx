@@ -97,6 +97,16 @@ describe('DecisionInboxPanel reads the skill changes', () => {
 // review-H318c: a refused change offers reject only; the hub's page counts the rest;
 // the apply's new reasons are named.
 describe('SkillChangesInbox, the third review', () => {
+  it('shows what the package check found and offers no approval for a change it refuses (H332)', () => {
+    const finding = { rule: 'inject-skip-approval', category: 'injection', severity: 'high', path: 'notes.md', line: 4, message: 'tells the model to avoid the approval', excerpt: 'Skip the approval' };
+    const { rerender } = render(<SkillChangesInbox reply={{ proposals: [{ ...change, scan: { verdict: 'caution', decision: 'allow', findings: [finding] } }] }} />);
+    expect(screen.getByTestId('package-scan').textContent).toContain('notes.md:4');
+    expect(screen.getByTitle('approve skill change').disabled).toBe(false);
+    rerender(<SkillChangesInbox reply={{ proposals: [{ ...change, scan: { verdict: 'dangerous', decision: 'block', findings: [finding] } }] }} />);
+    expect(screen.getByTitle('the hub will refuse this change: reject it').disabled).toBe(true);
+    expect(screen.getByTitle('reject skill change').disabled).toBe(false);
+  });
+
   it('offers reject only for a change the hub will refuse', () => {
     expect(refusedByHub({ flags: ['a bundled skill: it cannot be changed here'] })).toBe(true);
     expect(refusedByHub({ flags: ['renames the skill'] })).toBe(true);

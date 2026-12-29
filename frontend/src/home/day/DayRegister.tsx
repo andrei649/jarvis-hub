@@ -13,6 +13,7 @@ import { TodayList } from './TodayList';
 import { Verdict } from './Verdict';
 import { useDay } from './useDay';
 import './day.css';
+import { onOwnerClock, show, two } from '../../clock';
 
 export interface DayProps {
   hub: HubSnapshot;
@@ -26,17 +27,14 @@ export interface DayProps {
 
 /** "Monday, 23 November" in the language. */
 export function dayTitle(clock: Date, lang: Lang): string {
-  try {
-    return new Intl.DateTimeFormat(lang === 'ro' ? 'ro-RO' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long' }).format(clock);
-  } catch {
-    return clock.toDateString();
-  }
+  return show(clock, { weekday: 'long', day: 'numeric', month: 'long' }, lang);
 }
 
 export function DayRegister({ hub, clock, lang, demo, navigate }: DayProps) {
   const day = useDay(hub, lang, clock, demo);
   const showDemo = demo || hub.demo;
-  const iso = `${clock.getFullYear()}-${String(clock.getMonth() + 1).padStart(2, '0')}-${String(clock.getDate()).padStart(2, '0')}T${clockTime(clock)}`;
+  const p = onOwnerClock(clock);
+  const iso = `${p.year}-${two(p.month)}-${two(p.day)}T${clockTime(clock)}`;
   return (
     <Register
       register="day"

@@ -29,6 +29,7 @@
    and `groupLabel`, the armed group's accessible name where a page has its own words (the
    default stays `confirming <name>`). */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { pageIsRomanian } from './page-lang';
 
 export const RISK_TIER = { READ_ONLY: 0, REVERSIBLE: 1, EXTERNAL: 2, IRREVERSIBLE_OR_MONEY: 3 } as const;
 export type ConfirmStyle = 'click' | 'two-step' | 'typed';
@@ -50,7 +51,8 @@ type Props = {
   onArm?: () => void;
   /** The phrase a typed confirmation needs, exactly (tiers 2 and 3). */
   phrase?: string;
-  /** Text of the confirming button; default `confirm <label>`. */
+  /** Text of the confirming button; default `confirm <label>`. The default words of the cancel button and of
+   *  the line before the phrase box follow the page's language; the phrase itself is the same in both. */
   armedLabel?: React.ReactNode;
   cancelLabel?: React.ReactNode;
   /** Line shown before the phrase box; default `type <phrase> to confirm`. For a
@@ -102,7 +104,7 @@ type Props = {
 
 const DANGER: React.CSSProperties = { color: 'var(--red)' };
 
-export function ConfirmAction({ tier, label, onConfirm, onArm, phrase = 'CONFIRM', armedLabel, cancelLabel = 'cancel', prompt,
+export function ConfirmAction({ tier, label, onConfirm, onArm, phrase = 'CONFIRM', armedLabel, cancelLabel = pageIsRomanian() ? 'renunță' : 'cancel', prompt,
   extra, block = false, open = false, armed: armedProp, onCancel, inputLabel, confirmAriaLabel, confirmClassName, cancelAriaLabel,
   placeholder, disabled = false, busy: busyProp = false, title, ariaLabel, className = 'tool-btn', style,
   enterConfirms = true, repeatConfirms = true, plain = false, inputClassName, groupClassName, groupLabel }: Props) {
@@ -188,7 +190,7 @@ export function ConfirmAction({ tier, label, onConfirm, onArm, phrase = 'CONFIRM
   return (
     <Group {...groupProps}>
       {extra}
-      <span style={plain ? undefined : { fontSize: 'var(--n-fs-meta)', ...DANGER }}>{prompt || <>type {phrase} to confirm</>}</span>
+      <span style={plain ? undefined : { fontSize: 'var(--n-fs-meta)', ...DANGER }}>{prompt || (pageIsRomanian() ? <>scrie {phrase} ca să confirmi</> : <>type {phrase} to confirm</>)}</span>
       <input ref={refs.input} value={typed} placeholder={placeholder ?? phrase} aria-label={inputLabel || `type ${phrase} to confirm ${name}`}
         className={inputClassName}
         onChange={(ev) => setTyped(ev.target.value)}

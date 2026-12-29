@@ -61,6 +61,17 @@ CAPABILITY_REGISTRY: dict[str, Capability] = {
         "block, change or approve anything.",
         "observer bus with fixed fields; delivery script reads only the exit code",
     ),
+    "channels": Capability(
+        "channels",
+        "Add a messenger",
+        "People you let in will be able to write to the assistant through this messenger, "
+        "and the answers go to the service named below, which can read them. The extension's "
+        "code says which request to make and reads what came back; Nerva makes the request, "
+        "to that one address only, and the code never sees your key. The messenger stays off "
+        "until you turn it on in Channels, and nobody can approve anything through it.",
+        "off until the owner enables it; one https host, no redirects; the pairing gate; "
+        "the channel.send contract; same sealed sandbox",
+    ),
 }
 
 EVENT_RISKS: dict[str, str] = {
@@ -120,11 +131,20 @@ def consent_screen(manifest: ExtensionManifest, decision: dict | None = None, *,
         "events": list(manifest.events),
         "event_risks": [{"event": name, "risk": EVENT_RISKS[name]}
                         for name in manifest.events if name in EVENT_RISKS],
+        "channels": [_channel_line(name, channel) for name, channel in
+                     zip(manifest.qualified_channels, manifest.channels, strict=True)],
         "added_declarations": list(decision.get("added_declarations") or ()),
         "removed_declarations": list(decision.get("removed_declarations") or ()),
         "declined": [name for name in manifest.capabilities if name in declined],
         "granted_before": None if granted_before is None else list(granted_before),
     }
+
+
+def _channel_line(name: str, channel) -> str:
+    keys = "; ".join(f"{item.label}{'' if item.required else ' (optional)'}" for item in channel.secrets) or "none"
+    return (f"{name} ({channel.label}): talks to https://{channel.api_host} and asks there for messages every "
+            f"{channel.poll_seconds} seconds while it is on; sends under {', '.join(channel.send_kinds)}; "
+            f"keys it asks you for: {keys}")
 
 
 def render_screen(screen: dict) -> list[str]:
@@ -137,6 +157,7 @@ def render_screen(screen: dict) -> list[str]:
     for label, key in (("Tools", "tools"), ("Commands", "commands"), ("Events", "events")):
         if screen[key]:
             lines.append(f"  {label}: {', '.join(screen[key])}")
+    lines.extend(f"  Channel: {line}" for line in screen.get("channels") or ())
     for row in screen["event_risks"]:
         lines.append(f"  ! {row['event']}: {row['risk']}")
     if screen["state"] == "changed":

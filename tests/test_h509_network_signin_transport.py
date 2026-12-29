@@ -29,6 +29,7 @@ them, while any other client relayed that way is still treated as on this machin
 The admin header keeps working on every way in, so the transport rule never locks the
 owner out: a token typed into the HUD still authenticates each request.
 """
+import functools
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -137,8 +138,9 @@ def _isolated(tmp_path, monkeypatch):
     store.close()
 
 
+@functools.cache   # it keeps no state of its own: every store and setting is read per request
 def _probe_app() -> FastAPI:
-    """The sign-in router and an owner-only probe behind the hub's real guards, with the
+    """The sign-in router, an owner-only and a guest probe behind the hub's real guards, with the
     hub's own forwarded-scheme layer (a listed proxy's X-Forwarded-Proto counts)."""
     app = FastAPI()
     app.add_middleware(web._ForwardedProtoMiddleware)
@@ -150,6 +152,10 @@ def _probe_app() -> FastAPI:
 
     @app.post("/probe/admin", dependencies=[Depends(web._admin_guard)])
     async def admin_write():
+        return {"ok": True}
+
+    @app.get("/probe/user", dependencies=[Depends(web._user_guard)])
+    async def user_read():
         return {"ok": True}
 
     return app
@@ -164,6 +170,13 @@ def _browser(arrival: Arrival, app=None, client=None) -> TestClient:
 def _login(c: TestClient, arrival: Arrival, secret: str = OWNER):
     return c.post("/api/auth/login", json={"secret": secret},
                   headers={"Origin": arrival.origin, "Content-Type": "application/json"})
+
+
+def _signed_out(can_sign_in: bool) -> dict:
+    """What an anonymous browser is shown where it can, or cannot, sign in as the owner."""
+    shown = {"signed_in": False, "sign_in_available": can_sign_in, "guest_token_available": False,
+             "capabilities": {"password": can_sign_in, "token": True, "session": can_sign_in}}
+    return shown if can_sign_in else {**shown, "reason": "https_required"}
 
 
 def _set_cookie(resp) -> str:
@@ -184,11 +197,11 @@ def test_each_way_in_is_shown_the_sign_in_it_gets(arrival, opt_in, monkeypatch):
     flags = c.get("/api/auth/session").json()
     login = _login(c, arrival)
     if allowed:
-        assert flags == {"signed_in": False, "sign_in_available": True}
+        assert flags == _signed_out(True)
         assert login.status_code == 200, login.text
         assert login.json()["signed_in"] is True and _set_cookie(login)
     else:
-        assert flags == {"signed_in": False, "sign_in_available": False, "reason": "https_required"}
+        assert flags == _signed_out(False)
         assert login.status_code == 403 and login.json()["error"] == "https_required"
         assert not _set_cookie(login)
     assert c.get("/probe/admin", headers={"X-Admin-Token": OWNER}).status_code == 200
@@ -220,10 +233,23 @@ def test_a_session_cookie_does_not_count_through_a_local_forwarder(monkeypatch):
     relayed.cookies.set(bs.SESSION_COOKIE, cookie)
     assert relayed.get("/probe/admin").status_code == 401
     flags = relayed.get("/api/auth/session").json()
-    assert flags == {"signed_in": False, "sign_in_available": False, "reason": "https_required"}
+    assert flags == _signed_out(False)
     local = _browser(THIS_MACHINE)
     local.cookies.set(bs.SESSION_COOKIE, cookie)
     assert local.get("/probe/admin").status_code == 200
+
+
+@pytest.mark.parametrize("body", ["{", '{"secret": "  "}', '{"secret": "' + "x" * 9000 + '"}',
+                                  '{"secret": "' + OWNER + '"}'],
+                         ids=("not JSON", "blank", "too large", "the right secret"))
+def test_plain_network_http_is_refused_whatever_the_body_holds(body):
+    """The refusal comes before the body is read, so it is the same for every body and it
+    is the reason the browser was shown."""
+    c = _browser(LAN_HTTP)
+    refused = c.post("/api/auth/login", content=body,
+                     headers={"Origin": LAN_HTTP.origin, "Content-Type": "application/json"})
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["error"] == "https_required" and not _set_cookie(refused)
 
 
 def test_failures_through_a_local_forwarder_count_hub_wide_and_never_lock_the_owner_out(monkeypatch):
@@ -263,8 +289,7 @@ def test_the_mounted_hub_keeps_a_network_peer_sending_a_loopback_name_on_the_net
     address like any network browser's: the 6th within the window is refused before the
     secret is checked, even the right one, while another address still signs in."""
     c = _browser(arrival, app=web.app)
-    assert c.get("/api/auth/session").json() == {
-        "signed_in": False, "sign_in_available": False, "reason": "https_required"}
+    assert c.get("/api/auth/session").json() == _signed_out(False)
     refused = _login(c, arrival)
     assert refused.status_code == 403 and refused.json()["error"] == "https_required"
     assert not _set_cookie(refused)
@@ -292,8 +317,7 @@ def test_a_session_cookie_does_not_count_for_a_network_peer_sending_a_loopback_n
         claimed = _browser(arrival)
         claimed.cookies.set(bs.SESSION_COOKIE, cookie)
         assert claimed.get("/probe/admin").status_code == 401, arrival.name
-        assert claimed.get("/api/auth/session").json() == {
-            "signed_in": False, "sign_in_available": False, "reason": "https_required"}, arrival.name
+        assert claimed.get("/api/auth/session").json() == _signed_out(False), arrival.name
         monkeypatch.setenv(bs.INSECURE_SIGNIN_ENV, "1")
         assert claimed.get("/probe/admin").status_code == 200, arrival.name
 
@@ -308,7 +332,7 @@ def test_each_browser_session_is_shown_only_its_own_flags_and_csrf():
     csrf_phone = _login(phone, LAN_HTTPS).json()["csrf"]
     csrf_laptop = _login(laptop, LAN_HTTPS).json()["csrf"]
     assert csrf_phone != csrf_laptop
-    assert stranger.get("/api/auth/session").json() == {"signed_in": False, "sign_in_available": True}
+    assert stranger.get("/api/auth/session").json() == _signed_out(True)
     assert phone.get("/api/auth/session").json()["csrf"] == csrf_phone
     assert laptop.get("/api/auth/session").json()["csrf"] == csrf_laptop
 

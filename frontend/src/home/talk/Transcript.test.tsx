@@ -183,7 +183,7 @@ describe('replies in flight', () => {
 
   it('waits honestly for a turn without a reply bubble (a vision analysis) and offers the stop', () => {
     const stop = vi.fn();
-    draw(base, { thinking: { label: 'Vision analysis', route: null }, onStop: stop });
+    draw(base, { thinking: { label: 'Vision analysis', vision: true, route: null }, onStop: stop });
     const pending = document.querySelector('[data-pending]') as HTMLElement;
     expect(pending.querySelector('.n-turn__who')?.textContent).toBe('Vision');
     expect(pending.querySelector('.n-turn__who')?.getAttribute('title')).toBe('Vision analysis');

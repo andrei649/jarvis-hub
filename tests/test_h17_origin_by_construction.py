@@ -49,8 +49,10 @@ def test_public_turn_entrypoints_bind_origin_at_the_chokepoint():
     stream_src = inspect.getsource(Orchestrator.handle_input_stream)
 
     for source in (handle_src, stream_src):
-        assert "bind_turn_action_origin(channel)" in source
-        assert "reset_action_origin(origin_token)" in source
+        assert "Orchestrator._run_turn(" in source
+    source = inspect.getsource(Orchestrator._run_turn)
+    assert "bind_turn_action_origin(channel)" in source
+    assert "reset_action_origin(origin_token)" in source
 
 
 def test_handle_input_binds_direct_external_channel_and_resets():

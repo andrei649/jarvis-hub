@@ -97,7 +97,7 @@ def test_session_delete_and_retention_erase_the_words(root, tmp_path):
         def session_rows_for_backup(self, sid):
             return {"session": {"id": sid}}
 
-        def delete_session_rows(self, sid):
+        def delete_session_rows(self, sid, **conditions):
             return {"sessions": 1}
 
     result = asyncio.run(session_archive.delete_session(

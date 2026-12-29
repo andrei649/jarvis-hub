@@ -31,7 +31,7 @@ def store(tmp_path):
 def test_the_anchors_and_bounds():
     assert cv.POINTER_ANCHORS[:3] == ("mode.cockpit", "mode.chat", "mode.projects")
     assert cv.POINTER_ANCHORS[-3:] == ("composer", "decisions", "console")
-    assert len(cv.POINTER_ANCHORS) == len(set(cv.POINTER_ANCHORS)) == 19
+    assert len(cv.POINTER_ANCHORS) == len(set(cv.POINTER_ANCHORS)) == 20 and "preview" in cv.POINTER_ANCHORS
     assert (cv.MAX_TOUR_STEPS, cv.MAX_CAPTION) == (8, 160)
     assert cv.ALLOWED_TYPES[-2:] == ("tip", "tour")
     assert not any(re.search(r"approv|reject|deny|decide|accept", a) for a in cv.POINTER_ANCHORS)

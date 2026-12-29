@@ -7,6 +7,9 @@ whose branch is merged, after archiving its untracked files. It never loses one:
 never replaces an earlier archive, an untracked nested repository keeps its tree, and so
 does a file that changes after it was archived or any change made after the tree was
 checked (a new untracked or git-ignored file, an edit, a commit).
+
+D23: the preview names the conversation that holds a tree and reports the tree of a deleted
+one as abandoned; the automatic reclaim keeps every dirty, shared, held or hand-made tree.
 """
 
 from __future__ import annotations
@@ -308,3 +311,412 @@ def test_a_change_after_the_tree_was_checked_keeps_the_tree(owned, monkeypatch, 
     assert (tree / changed).is_file() and "nerva/late" in _branches(repo)
     if late != "commit":
         assert (tree / changed).read_bytes() == b"written after the tree was checked\n"
+
+
+# ── D23: a tree is tied to the conversation that holds it ─────────────────────────
+
+@pytest.fixture
+def chats(owned, monkeypatch):
+    """A hub's own conversation store, and how the owner deletes a chat for good."""
+    from agents.core.checkpoint import CheckpointManager
+    from agents.core.memory import conversation, persistence
+    from agents.core.session_archive import delete_session
+
+    memory = owned / "memory"
+    memory.mkdir()
+    (owned / "state").mkdir()
+    monkeypatch.setattr(persistence, "MEMORY_DIR", memory)
+    monkeypatch.setattr(conversation, "MEMORY_DIR", memory)
+    store = CheckpointManager(str(owned / "state" / "checkpoints.db"))
+    store.initialize()
+
+    async def delete(session_id: str) -> None:
+        await delete_session(session_id, checkpoints=store, backup_root=owned / "backups",
+                             archive_root=owned / "transcripts")
+
+    yield SimpleNamespace(store=store, delete=delete)
+    store.close()
+
+
+def _hub(repo: Path, store, session: str = "chat-now", **settings) -> SimpleNamespace:
+    values = {"llm.project_dir": str(repo), **{k.replace("__", "."): v for k, v in settings.items()}}
+    return SimpleNamespace(session_id=session, checkpoints=store,
+                           get_setting=lambda key, default=None: values.get(key, default))
+
+
+async def _in_chat(hub: SimpleNamespace, session: str, args: str) -> str:
+    hub.session_id = session
+    return await worktree_commands.worktree_command(SimpleNamespace(orch=hub, args=args))
+
+
+def _tree_line(reply: str, name: str) -> str:
+    return next(line for line in reply.splitlines() if f"[nerva/{name}]" in line)
+
+
+@pytest.fixture
+def tick(monkeypatch):
+    """The opt-in automatic reclaim, run as the autonomy tick runs it, on trees old enough."""
+    from agents.core.autonomy import mode
+
+    monkeypatch.setattr(mode, "describe", lambda orch, agent=None: {"effective": "ask"})
+    monkeypatch.setattr(worktrees.time, "time", lambda: 10**10)
+
+    async def run(hub) -> dict[str, dict]:
+        report = await worktree_commands.opportunistic_reclaim(hub, force=True)
+        assert report is not None
+        return _rows(report)
+
+    return run
+
+
+async def test_the_automatic_reclaim_never_removes_a_dirty_shared_or_held_tree(owned, chats, tick):
+    from agents.core.autonomy.queue import TaskQueue
+
+    repo = _repo(owned)
+    hub = _hub(repo, chats.store, autonomy__worktree_auto_reclaim=True)
+    hub.autonomy_queue = TaskQueue(str(owned / "state" / "queue.db")).initialize()
+    made = {}
+
+    def tree(name: str, branch: str | None = None, folder: Path | None = None) -> Path:
+        made[name] = Path(worktrees.create(repo, (folder or repo / ".worktrees") / name, branch or f"nerva/{name}").path)
+        return made[name]
+
+    tree("spare")                                                     # the control: nobody's, clean, merged
+    (tree("edited") / "app.py").write_bytes(b"print('changed')\n")
+    (tree("scratch") / "notes.txt").write_bytes(b"only copy\n")
+    for name, sessions in {"held": ["open"], "put-away": ["archived"], "shared": ["deleted", "open"],
+                           "abandoned": ["deleted"]}.items():
+        tree(name)
+        for kind in sessions:
+            session = f"{kind}-{name}"
+            chats.store.create_session_record(session)
+            worktrees.set_session_tree(session, {"path": str(made[name])})
+            if kind == "deleted":
+                await chats.delete(session)
+            elif kind == "archived":
+                chats.store.set_archived(session, True)
+    waiting = tree("waiting")
+    hub.autonomy_queue.enqueue("jarvis", "toolrpc.file_write", "an edit the owner has not answered",
+                               payload={"tool": "file_write", "args": {"path": str(waiting / "a.py"),
+                                                                       "tree": str(waiting)}})
+    running = tree("running", "sub/running")
+    hub.autonomy_queue.delegation_start({
+        "delegation_id": "d1", "spawn_id": "sub-1", "boot_id": "another-process", "kind": "delegate",
+        "parent": "jarvis", "agent": "sub", "parent_session": "open-held", "child_session": "session::sub-1",
+        "goal": "work", "background": True, "created_at": 1.0, "worktree": {"path": str(running)}})
+    # H491: its request is settled, but no pass has continued the sub-agent in its tree yet.
+    asked = tree("to-go-on", "sub/to-go-on")
+    hub.autonomy_queue.delegation_start({
+        "delegation_id": "d2", "spawn_id": "sub-2", "boot_id": "another-process", "kind": "delegate",
+        "parent": "jarvis", "agent": "sub", "parent_session": "open-held", "child_session": "session::sub-2",
+        "goal": "work", "background": True, "created_at": 2.0, "worktree": {"path": str(asked)}})
+    assert hub.autonomy_queue.delegation_wait("d2", {"tasks": []}, {"status": "waiting"})
+    tree("by-hand", "feature/by-hand")                                # the owner's own branch
+    tree("elsewhere", folder=repo / "trees")                          # and the owner's own place
+
+    rows = await tick(hub)
+    assert rows["spare"]["removed"] is True and not made.pop("spare").exists()
+    assert {name: rows[name]["reason"] for name in made} == {
+        "edited": "uncommitted_changes", "scratch": "untracked_files", "held": "in_use", "put-away": "in_use",
+        "shared": "in_use", "abandoned": "abandoned", "waiting": "waiting_for_approval", "running": "in_use",
+        "to-go-on": "waiting_for_approval",
+        "by-hand": "owner_tree", "elsewhere": "owner_tree"}
+    assert all(path.is_dir() and not rows[name]["removed"] for name, path in made.items())
+    assert (made["scratch"] / "notes.txt").read_bytes() == b"only copy\n"
+    assert not (owned / "archive").exists()
+
+
+async def test_the_dry_run_names_the_holding_conversation_and_reports_a_deleted_ones_tree_as_abandoned(owned, chats):
+    repo = _repo(owned)
+    hub = _hub(repo, chats.store)
+    for session in ("open", "archived", "deleted", "deleted-dirty", "looking"):
+        chats.store.create_session_record(session)
+        if session != "looking":
+            assert "now works in its own tree" in await _in_chat(hub, session, f"new t-{session}")
+    trees = {name: repo / ".worktrees" / f"t-{name}" for name in ("open", "archived", "deleted", "deleted-dirty")}
+    (trees["deleted-dirty"] / "app.py").write_bytes(b"print('not saved anywhere else')\n")
+    chats.store.set_archived("archived", True)
+    assert "keep (in_use)" in _tree_line(await _in_chat(hub, "looking", "prune"), "t-deleted")   # before the delete
+    await chats.delete("deleted")
+    await chats.delete("deleted-dirty")
+    before = _snapshot(repo)
+
+    reply = await _in_chat(hub, "looking", "prune")
+    assert "nothing was removed" in reply and _snapshot(repo) == before
+    assert "keep (in_use) — held by conversation open" in _tree_line(reply, "t-open")
+    assert "keep (in_use) — held by conversation archived (archived)" in _tree_line(reply, "t-archived")
+    assert "removable (clean_and_pushed) — abandoned: conversation deleted no longer exists" in _tree_line(
+        reply, "t-deleted")
+    dirty = _tree_line(reply, "t-deleted-dirty")
+    assert "keep (uncommitted_changes) — abandoned: conversation deleted-dirty no longer exists" in dirty
+
+    # Only the owner's --apply removes it, and only because it is clean and pushed.
+    reply = await _in_chat(hub, "looking", "prune --apply")
+    assert "Reclaimed 1 tree" in reply and not trees["deleted"].exists()
+    assert (trees["deleted-dirty"] / "app.py").read_bytes() == b"print('not saved anywhere else')\n"
+    assert trees["open"].is_dir() and trees["archived"].is_dir()
+    assert worktrees.session_tree("deleted") is None                  # a restored chat never lands in a reused folder
+    assert worktrees.session_tree("deleted-dirty") is not None        # its tree is still there to go back to
+
+
+async def test_a_chat_that_was_never_saved_or_cannot_be_read_still_holds_its_tree(owned, chats):
+    repo = _repo(owned)
+    hub = _hub(repo, None)
+    await _in_chat(hub, "unsaved", "new fresh")
+    hub.checkpoints = chats.store
+    assert "keep (in_use)" in _tree_line(await _in_chat(hub, "looking", "prune --apply"), "fresh")
+    await _in_chat(hub, "saved", "new kept")
+    assert chats.store.session_row("saved")                           # taking a tree saves a brand-new chat
+    chats.store.close()                                               # the conversation store is not readable
+    hub.checkpoints = SimpleNamespace(session_row=lambda _sid: (_ for _ in ()).throw(OSError("disk")))
+    assert "keep (in_use)" in _tree_line(await _in_chat(hub, "looking", "prune --apply"), "kept")
+    (owned / "state" / "sessions.json").write_text("{half a file", encoding="utf-8")
+    reply = await _in_chat(hub, "looking", "prune --apply")
+    assert "keep (holders_unreadable)" in _tree_line(reply, "kept") and "Reclaimed 0" in reply
+    assert (repo / ".worktrees" / "kept").is_dir() and (repo / ".worktrees" / "fresh").is_dir()
+
+
+async def test_the_checkout_the_owner_works_in_is_never_reclaimed(owned, chats, tick):
+    repo = _repo(owned)
+    mine = Path(worktrees.create(repo, repo / ".worktrees" / "mine", "nerva/mine").path)
+    hub = _hub(mine, chats.store, autonomy__worktree_auto_reclaim=True)      # llm.project_dir is that tree
+    assert (await tick(hub))["mine"]["reason"] == "project_folder"
+    assert "keep (project_folder)" in _tree_line(await _in_chat(hub, "looking", "prune --apply"), "mine")
+    assert mine.is_dir()
+
+
+def test_a_childs_tree_with_new_files_or_an_unanswered_edit_is_kept_when_the_child_ends(owned):
+    repo = _repo(owned)
+    wrote = worktrees.create_child_tree(repo, "wrote")
+    (Path(wrote.path) / "new.py").write_bytes(b"new = 1\n")
+    report = worktrees.finish_child_tree(wrote)
+    assert (report["kept"], report["reason"], report["changed_files"]) == (True, "has_changes", ["new.py"])
+    assert (Path(wrote.path) / "new.py").read_bytes() == b"new = 1\n" and not (owned / "archive").exists()
+    asked = worktrees.create_child_tree(repo, "asked")
+    report = worktrees.finish_child_tree(asked, waiting={Path(asked.path) / "later.py"})
+    assert (report["kept"], report["reason"]) == (True, "waiting_for_approval") and Path(asked.path).is_dir()
+
+
+def test_a_file_that_appears_while_a_childs_tree_is_being_closed_keeps_the_tree(owned, monkeypatch):
+    child = worktrees.create_child_tree(_repo(owned), "late")
+    late = Path(child.path) / "late.txt"
+    monkeypatch.setattr(worktrees, "waits_for", lambda *_a: late.write_bytes(b"only copy") == 0)   # after the check
+    report = worktrees.finish_child_tree(child)
+    assert (report["kept"], report["reason"]) == (True, "untracked_files") and late.read_bytes() == b"only copy"
+
+
+# ── merged, in every way a branch gets merged ────────────────────────────────────
+
+def _with_remote(root: Path) -> tuple[Path, Path]:
+    """A project with a remote of its own: a bare repository beside it."""
+    repo, remote = _repo(root), root / "origin.git"
+    _git(root, "init", "-q", "--bare", "-b", "main", str(remote))
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "-q", "-u", "origin", "main")
+    _git(repo, "remote", "set-head", "origin", "main")
+    return repo, remote
+
+
+def _tree(repo: Path, name: str) -> Path:
+    return Path(worktrees.create(repo, repo / ".worktrees" / name, f"nerva/{name}").path)
+
+
+async def _prune(repo: Path, args: str = "prune") -> str:
+    settings = {"llm.project_dir": str(repo)}
+    orch = SimpleNamespace(session_id="conv-h053", get_setting=lambda k, d=None: settings.get(k, d))
+    return await worktree_commands.worktree_command(SimpleNamespace(orch=orch, args=args))
+
+
+async def test_a_tree_merged_into_local_main_is_pruned_although_the_repository_has_a_remote(owned):
+    repo, _ = _with_remote(owned)
+    tree = _tree(repo, "done")
+    _commit(tree, "feature.py", b"feature = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", "merge feature", "nerva/done")     # never pushed
+    (tree / "notes.txt").write_bytes(b"my untracked notes\n")
+    before = _snapshot(owned)
+    line = _tree_line(await _prune(repo), "done")
+    assert "removable (scratch_only)" in line and "merged into main" in line
+    assert "1 untracked file(s) would be archived first" in line
+    assert _snapshot(owned) == before, "the preview wrote nothing, no git object either"
+
+    assert "Reclaimed 1 tree" in await _prune(repo, "prune --apply")
+    assert not tree.exists() and "nerva/done" not in _branches(repo)
+    (archive,) = (owned / "archive").iterdir()
+    with tarfile.open(archive) as bundle:
+        assert bundle.extractfile("notes.txt").read() == b"my untracked notes\n"
+
+
+async def test_a_branch_merged_as_one_commit_is_recognised_and_its_commits_stay_on_the_branch(owned):
+    repo, remote = _with_remote(owned)
+    tree = _tree(repo, "squashed")
+    _commit(tree, "feature.py", b"feature = 1\n")
+    _commit(tree, "feature.py", b"feature = 2\n")
+    _git(tree, "rm", "-q", "app.py")
+    _git(tree, *IDENTITY, "commit", "-q", "-m", "drop app")
+    _git(tree, "push", "-q", "-u", "origin", "nerva/squashed")
+    _commit(repo, "other.py", b"other = 1\n")                        # main moved on meanwhile
+    _git(repo, *IDENTITY, "merge", "-q", "--squash", "nerva/squashed")
+    _git(repo, *IDENTITY, "commit", "-q", "-m", "feature (#12)")
+    _commit(repo, "feature.py", b"feature = 3\n")                    # and again after the merge
+    _git(repo, "push", "-q", "origin", "main")
+    _git(repo, "push", "-q", "origin", "--delete", "nerva/squashed")
+    _git(repo, "fetch", "-q", "--prune", "origin")
+    before = _snapshot(owned)
+    line = _tree_line(await _prune(repo), "squashed")
+    assert "removable (squash_merged)" in line and "merged into main as one commit" in line
+    assert _snapshot(owned) == before
+
+    line = _tree_line(await _prune(repo, "prune --apply"), "squashed")
+    assert "removed" in line and "the branch nerva/squashed is kept" in line
+    assert not tree.exists() and "nerva/squashed" in _branches(repo), "git deletes only a merged branch"
+
+
+async def test_work_added_after_the_merge_keeps_the_tree(owned, monkeypatch):
+    repo, _ = _with_remote(owned)
+    squashed, merged = _tree(repo, "squashed"), _tree(repo, "merged")
+    _commit(squashed, "feature.py", b"feature = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--squash", "nerva/squashed")
+    _git(repo, *IDENTITY, "commit", "-q", "-m", "feature (#12)")
+    _commit(merged, "more.py", b"more = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", "merge more", "nerva/merged")
+    assert {name: row["reason"] for name, row in _rows(worktrees.prune(repo, min_age_seconds=0)).items()
+            if name != "repo"} == {"squashed": "squash_merged", "merged": "merged"}
+    _commit(squashed, "feature.py", b"feature = 2\n")
+    _commit(merged, "more.py", b"more = 2\n")
+    for reply in (await _prune(repo), await _prune(repo, "prune --apply")):
+        for name in ("squashed", "merged"):
+            line = _tree_line(reply, name)
+            assert "keep (unpushed_commits)" in line and "not merged into main" in line
+    assert squashed.is_dir() and merged.is_dir()
+
+    # and work that appears between the check and the removal keeps it too
+    late = _tree(repo, "late")
+    _commit(late, "late.py", b"late = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", "merge late", "nerva/late")
+    real = worktrees.classify
+
+    def classify(*args, **kwargs):
+        row = real(*args, **kwargs)
+        if row["branch"] == "nerva/late" and row["verdict"] == "removable" and not (late / "x.py").exists():
+            _commit(late, "x.py", b"x = 1\n")
+        return row
+
+    monkeypatch.setattr(worktrees, "classify", classify)
+    out = worktrees.reclaim(repo, late, min_age_seconds=0)
+    assert out["removed"] is False and out["reason"] == "changed_since_classified" and late.is_dir()
+
+
+async def test_a_pushed_branch_that_is_not_merged_says_so(owned):
+    repo, remote = _with_remote(owned)
+    tree = _tree(repo, "pushed")
+    _commit(tree, "wip.py", b"wip = 1\n")
+    _git(tree, "push", "-q", "-u", "origin", "nerva/pushed")
+    line = _tree_line(await _prune(repo), "pushed")
+    assert "removable (clean_and_pushed)" in line and "not merged into main; its commits are on the remote" in line
+    await _prune(repo, "prune --apply")
+    assert not tree.exists() and "nerva/pushed" in _branches(remote)
+
+
+@pytest.mark.parametrize("doubt", ["too_many_files", "unreadable_name", "git_fails"])
+def test_what_cannot_be_compared_is_never_called_merged(owned, monkeypatch, doubt):
+    repo, _ = _with_remote(owned)
+    tree = _tree(repo, "doubt")
+    _commit(tree, "feature.py", b"feature = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--squash", "nerva/doubt")
+    _git(repo, *IDENTITY, "commit", "-q", "-m", "feature (#12)")
+    assert worktrees.merge_state(tree) == ("squash_merged", "main")
+    if doubt == "too_many_files":
+        monkeypatch.setattr(worktrees, "SQUASH_FILES", 0)
+    else:
+        real = worktrees.run_git
+
+        def run_git(cwd, *args, **kwargs):
+            result = real(cwd, *args, **kwargs)
+            if "--name-only" in args and doubt == "unreadable_name":
+                result.stdout = "feature\ufffd.py\0"
+            if "merge-base" in args and doubt == "git_fails":
+                result.returncode = 128
+            return result
+
+        monkeypatch.setattr(worktrees, "run_git", run_git)
+    assert worktrees.merge_state(tree)[0] in ("not_merged", "unknown")
+    assert _rows(worktrees.prune(repo, min_age_seconds=0, apply=True))["doubt"]["verdict"] == "keep" and tree.is_dir()
+
+
+async def test_merged_branches_without_a_tree_go_only_when_asked_and_only_when_merged(owned):
+    repo = _repo(owned)
+    for name in ("nerva/old", "nerva/open", "sub/child", "wt/card", "mine"):
+        _git(repo, "checkout", "-q", "-b", name, "main")
+        _commit(repo, name.replace("/", "-") + ".txt", b"x\n")
+        _git(repo, "checkout", "-q", "main")
+        if name != "nerva/open":
+            _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", f"merge {name}", name)
+    before = _snapshot(owned)
+    assert "branch" not in (await _prune(repo)).split("\n", 1)[1], "said only when asked"
+    reply = await _prune(repo, "prune --branches")
+    assert _snapshot(owned) == before
+    assert "- branch nerva/old: removable — merged into main" in reply and "- branch sub/child: removable" in reply
+    assert "- branch nerva/open: keep — not merged into main" in reply
+    assert "wt/card" not in reply and "mine" not in reply, "a card's and the owner's own branches are not listed"
+    reply = await _prune(repo, "prune --branches --apply")
+    assert "- branch nerva/old: removable — merged into main — removed" in reply
+    assert _branches(repo) == {"main", "nerva/open", "wt/card", "mine"}
+
+
+# ── what git does not mention is not lost either ─────────────────────────────────
+
+@pytest.mark.parametrize("hidden", ["assume-unchanged", "skip-worktree", "submodule"])
+async def test_files_that_git_status_does_not_mention_keep_a_merged_tree(owned, hidden):
+    repo = _repo(owned)
+    if hidden == "submodule":                    # a submodule nobody fetched: an empty folder to git
+        head = _git(repo, "rev-parse", "HEAD")
+        _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},lib")
+        _git(repo, *IDENTITY, "commit", "-q", "-m", "a submodule")
+    tree = _tree(repo, "quiet")
+    _commit(tree, "feature.py", b"feature = 1\n")
+    _git(repo, *IDENTITY, "merge", "-q", "--no-ff", "-m", "merge feature", "nerva/quiet")
+    assert "removable (" in _tree_line(await _prune(repo), "quiet")
+    if hidden == "submodule":
+        (tree / "lib").mkdir(exist_ok=True)
+        mine = tree / "lib" / "mine.txt"
+    else:
+        _git(tree, "update-index", f"--{hidden}", "app.py")
+        mine = tree / "app.py"
+    mine.write_bytes(b"my own words\n")
+    (tree / "notes.txt").write_bytes(b"a note\n")
+    status = _git(tree, "status", "--porcelain")
+    assert "mine" not in status and "app.py" not in status, "git says nothing about it"
+    for args in ("prune", "prune --apply"):
+        assert "keep (files_hidden_from_git)" in _tree_line(await _prune(repo, args), "quiet")
+    assert mine.read_bytes() == b"my own words\n" and (tree / "notes.txt").is_file()
+    assert not (owned / "archive").exists()
+
+
+async def test_a_marked_file_whose_name_git_cannot_print_back_keeps_the_tree(owned, monkeypatch):
+    """A name that is not UTF-8 cannot be looked up on disk, so the file counts as one that is there."""
+    repo = _repo(owned)
+    tree = _tree(repo, "quiet")
+    _git(tree, "update-index", "--assume-unchanged", "app.py")
+    (tree / "app.py").write_bytes(b"my own words\n")
+    real = worktrees.run_git
+
+    def unprintable(path, *args, **kwargs):
+        result = real(path, *args, **kwargs)
+        if args[0] == "ls-files":
+            result.stdout = result.stdout.replace("app.py", "app\ufffd.py")
+        return result
+
+    monkeypatch.setattr(worktrees, "run_git", unprintable)
+    assert "keep (files_hidden_from_git)" in _tree_line(await _prune(repo, "prune --apply"), "quiet")
+    assert (tree / "app.py").read_bytes() == b"my own words\n"
+
+
+async def test_a_branch_whose_remote_copy_is_gone_unnoticed_is_never_deleted_with_its_tree(owned):
+    repo, remote = _with_remote(owned)
+    tree = _tree(repo, "pushed")
+    _commit(tree, "wip.py", b"wip = 1\n")
+    _git(tree, "push", "-q", "-u", "origin", "nerva/pushed")
+    _git(remote, "branch", "-q", "-D", "nerva/pushed")               # and nobody has fetched since
+    line = _tree_line(await _prune(repo, "prune --apply"), "pushed")
+    assert "removed" in line and "the branch nerva/pushed is kept" in line and not tree.exists()
+    assert _git(repo, "show", "nerva/pushed:wip.py") == "wip = 1"

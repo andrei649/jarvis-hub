@@ -221,7 +221,7 @@ it('sends a reviewed history reference as a top-level owner request with a plain
   vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => {
     if (path === '/sessions/search') return Response.json({ hits: [{ session_id: 'past', turn: 2, role: 'assistant',
       timestamp: '2026-10-01', agent_id: 'frigga', snippet: 'old task' }], truncated: false, stopped_by: null });
-    if (path === '/sessions/past/transcript?references=true') return Response.json({ schema_version: 1, session_id: 'past',
+    if (path.startsWith('/sessions/past/transcript?references=true&from_turn=')) return Response.json({ schema_version: 1, session_id: 'past',
       scope: 'retained_current_history', redacted: true, turns: [{ turn: 2, role: 'assistant',
         timestamp: '2026-10-01', agent_id: 'frigga', content: 'The old task was approved.', reference_revision: 'a'.repeat(64) }] });
     if (path === '/chat/stream') {

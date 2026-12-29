@@ -150,6 +150,15 @@ def strip_format_chars(text: str) -> str:
     return _FORMAT_CHARS_RE.sub("", text)
 
 
+def unseen_characters(text: str) -> set[str]:
+    """The characters of *text* that a screen does not draw, for a review that has to spell them out.
+
+    Newline and tab are left out, and U+FE0F, which ordinary emoji carry.
+    """
+    used = set(text) - {"\n", "\t", "\ufe0f"}
+    return {ch for ch in used if unicodedata.category(ch)[0] == "C" or ch in "\u2028\u2029" or not strip_format_chars(ch)}
+
+
 def blank_format_chars(text: str) -> str:
     """Every invisible character `strip_format_chars` deletes, as a space instead — for
     SCANNING, not for display.

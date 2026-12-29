@@ -95,7 +95,7 @@ describe('selection guards — H378', () => {
     render(<SettingsPanel />);
     fireEvent.change(await screen.findByDisplayValue('claude-sonnet-4-6'), { target: { value: FABLE } });
     fireEvent.click(screen.getByText(/save 1 change/));
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/invalid settings/));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/claude_model: expected text/));
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
@@ -111,7 +111,8 @@ describe('selection guards — H378', () => {
     expect(confirm.disabled).toBe(false);
     await act(async () => { fireEvent.click(confirm); });
     const posts = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/jobs');
-    expect(posts()).toHaveLength(2);
+    // The creation is hashed first, off the main thread, so one flush may end before it is sent.
+    await waitFor(() => expect(posts()).toHaveLength(2));
     expect(posts()[1].body.confirm_expensive).toBe(true);
     expect(posts()[1].body.options).toEqual({ model: FABLE });
     expect(posts()[1].body.blueprint).toBe('digest');

@@ -2,7 +2,8 @@
 
 Mirrors the forget/export invariant (``data_purge.py``): a forget erases everything an
 export can reveal about the user's *content*; this module removes everything
-``install.sh``/``INSTALL.bat`` put on disk for the *software* — the Python environment — while leaving the data root
+``install.sh``/``INSTALL.bat`` put on disk for the *software* — the Python environment, and any
+damaged one that a repair kept beside it — while leaving the data root
 (``memory_logs/`` or ``$JARVIS_HOME``) alone **by construction**. That matches the promise
 ``paths.py`` already documents for a packaged install ("Uninstall: delete the app install
 directory; this folder is yours and is never touched by an uninstall").
@@ -55,6 +56,7 @@ it is gone. ``nerva uninstall`` (``agents/cli/nerva.py``) delegates here.
 ``UNINSTALL_TARGETS`` is the single source of truth for what counts as installer residue
 — both shell wrappers (``uninstall.sh``/``UNINSTALL.bat``) and this module read the same
 list, and ``tests/test_uninstall.py`` cross-checks it against ``install.sh``/``INSTALL.bat``
+(an environment that a repair set aside is one of them, found by :func:`program_targets`),
 so a target this module claims to remove but neither installer creates anymore (or vice
 versa, for a target already tracked here) cannot silently drift. That test is a *drift
 guard for the targets already named here*, not proof that no new installer-created
@@ -67,6 +69,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 from collections.abc import Callable, Mapping
@@ -83,6 +86,11 @@ logger = logging.getLogger("jarvis.uninstall")
 UNINSTALL_TARGETS: tuple[str, ...] = (
     ".venv",
 )
+
+# A ``.venv`` whose Python no longer started, as scripts/bootstrap.py and scripts/update_repair.py
+# name it when they keep it and make a new one. Only that exact shape: a folder of the owner's own
+# with a name like it is not ours to delete.
+_KEPT_ASIDE = re.compile(r"\.venv\.damaged-\d{8}-\d{6}")
 
 # The Tauri desktop shell's identity (desktop/src-tauri/tauri.conf.json + Cargo.toml);
 # tests/test_uninstall.py pins these against the config so a rename cannot drift.
@@ -114,11 +122,31 @@ def _kind(p: Path) -> str:
     return "dir" if p.is_dir() and not p.is_symlink() else ("file" if exists else "absent")
 
 
+def program_targets(base: Path) -> list[str]:
+    """:data:`UNINSTALL_TARGETS`, and the environments that repairs kept aside under *base*."""
+    try:
+        aside = sorted(p.name for p in Path(base).iterdir() if _KEPT_ASIDE.fullmatch(p.name))
+    except OSError:
+        aside = []
+    return [*UNINSTALL_TARGETS, *aside]
+
+
+# "nerva" is a word other programs may use too, so only the exact shapes count: the bundler's
+# ``Nerva_<version>_<arch>.AppImage`` and the launcher and icons an AppImage helper makes of it.
+_APPIMAGE = re.compile(r"nerva_\d[^/]*\.appimage")
+_APPIMAGE_LAUNCHER = re.compile(r"appimagekit_[0-9a-f]+[-_]nerva\.[a-z]+")
+
+
 def _ours(name: str) -> bool:
     """A launcher/icon file name that belongs to the desktop shell (AppImage integration
     names them ``appimagekit_<hash>-jarvis-hub.desktop`` / ``..._jarvis-hub.png``)."""
     n = name.lower().replace(" ", "-")
-    return DESKTOP_PACKAGE in n or DESKTOP_IDENTIFIER in n
+    return DESKTOP_PACKAGE in n or DESKTOP_IDENTIFIER in n or bool(_APPIMAGE_LAUNCHER.fullmatch(n))
+
+
+def _our_appimage(name: str) -> bool:
+    n = name.lower().replace(" ", "-")
+    return n.startswith(DESKTOP_PACKAGE) or bool(_APPIMAGE.fullmatch(n))
 
 
 def desktop_app_targets(*, platform: str | None = None, home: Path | None = None,
@@ -177,7 +205,8 @@ def desktop_app_targets(*, platform: str | None = None, home: Path | None = None
                   for name in DESKTOP_PRODUCT_NAMES]
     else:
         cands.append((sysroot / "usr" / "bin" / DESKTOP_BINARY, "manual",
-                      f"sudo apt remove {DESKTOP_PACKAGE}  (or: sudo dnf remove {DESKTOP_PACKAGE})", "app"))
+                      "sudo apt remove nerva  (or: sudo dnf remove nerva; a copy from before the rename: "
+                      f"sudo apt remove {DESKTOP_PACKAGE})", "app"))
         xdg_data = Path(env.get("XDG_DATA_HOME") or h / ".local" / "share")
         xdg_cache = Path(env.get("XDG_CACHE_HOME") or h / ".cache")
         xdg_config = Path(env.get("XDG_CONFIG_HOME") or h / ".config")
@@ -187,7 +216,7 @@ def desktop_app_targets(*, platform: str | None = None, home: Path | None = None
         for folder in (h / "Applications", h / ".local" / "bin"):
             if folder.is_dir():
                 cands += [(p, "remove", None, "app") for p in sorted(folder.glob("*.AppImage"))
-                          if p.name.lower().replace(" ", "-").startswith(DESKTOP_PACKAGE)]
+                          if _our_appimage(p.name)]
         # AppImage desktop integration (appimaged / AppImageLauncher) writes a per-user
         # launcher and icons; a package-managed copy's live under /usr/share and are its own.
         apps_dir = xdg_data / "applications"
@@ -393,7 +422,7 @@ def plan_uninstall(root: Path | None = None, *, purge_data: bool = False, gui: b
         plan["gui_only"] = True
     else:
         targets = []
-        for rel in UNINSTALL_TARGETS:
+        for rel in program_targets(base):
             kind = _kind(base / rel)
             targets.append({"path": rel, "exists": kind != "absent", "kind": kind})
         plan["targets"] = targets
@@ -490,7 +519,7 @@ def run_uninstall(root: Path | None = None, *, purge_data: bool = False,
                   desktop: dict | None = None,
                   runner: Callable[[list[str]], int] | None = None,
                   keep_venv: bool = False) -> dict:
-    """Remove every existing entry in :data:`UNINSTALL_TARGETS` under *root*.
+    """Remove every existing entry of :func:`program_targets` under *root*.
 
     Best-effort per target, like ``data_purge.purge_data``: a target that exists but
     cannot be removed is reported under ``not_removed`` rather than silently skipped, and
@@ -536,7 +565,7 @@ def run_uninstall(root: Path | None = None, *, purge_data: bool = False,
         removed: list[str] = []
         already_absent: list[str] = []
 
-        for rel in UNINSTALL_TARGETS:
+        for rel in program_targets(base):
             p = base / rel
             if not (p.exists() or p.is_symlink()):
                 already_absent.append(rel)
@@ -671,10 +700,10 @@ def _main(argv=None, *, out=None, inp=None) -> int:
     inp = inp if inp is not None else sys.stdin
     ap = argparse.ArgumentParser(
         prog="python -m agents.core.uninstall",
-        description="Remove Nerva's installer-created .venv. Your data is never touched unless --purge-data is also given.",
+        description="Remove Nerva's installer-created .venv, and any damaged one a repair kept beside it. Your data is never touched unless --purge-data is also given.",
     )
     ap.add_argument("--confirm", action="store_true",
-                    help='required: acknowledge this removes the installer-created .venv')
+                    help='required: acknowledge this removes what --dry-run lists')
     ap.add_argument("--dry-run", action="store_true",
                     help="print what would be removed (and whether data would be purged); "
                          "remove nothing")
@@ -736,7 +765,7 @@ def _main(argv=None, *, out=None, inp=None) -> int:
         return 0
 
     if not args.confirm:
-        out.write('refusing to uninstall without --confirm (this removes the installer-created .venv)\n')
+        out.write('refusing to uninstall without --confirm (this removes what --dry-run lists)\n')
         return 2
 
     keep_venv = _keep_venv(args, root)

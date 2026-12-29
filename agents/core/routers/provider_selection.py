@@ -57,7 +57,7 @@ async def _call(request, method, kwargs):
     from agents.core.llm.providers.packages import ProviderPackageError
     from agents.core.llm.providers.selection_gates import SelectionBusy, SelectionUnavailable
 
-    from .models_llm import _provider_install_worker
+    from .models_llm import _provider_install_refusal, _provider_install_worker
 
     if method in {'select_provider', 'clear_selection'}:
         from agents.core.managed_scope import check_llm_write
@@ -98,21 +98,21 @@ async def _call(request, method, kwargs):
         if any(flag != selection_guards.ACKNOWLEDGE_TRAINING for flag in exc.missing):
             needs.append('additional_guard')
         return nocache_json({'error': 'selection_guard', 'needs': needs}, status_code=409)
-    except (ProviderPackageError, SelectionInvalid, ValueError, TypeError, KeyError, OSError):
-        return nocache_json({'error': 'provider_selection_refused'}, status_code=409)
+    except (ProviderPackageError, SelectionInvalid, ValueError, TypeError, KeyError, OSError) as exc:
+        return _provider_install_refusal(exc, 'provider_selection_refused', field='error')
 
 
-@router.get('/api/admin/llm/provider-selection', dependencies=[Depends(admin_guard)])
+@router.get("/api/admin/llm/provider-selection", dependencies=[Depends(admin_guard)])
 async def selection_status(request: Request, choices: bool = False):
     return await _call(request, 'selection_choices' if choices else 'selection_status', {})
 
 
-@router.put('/api/admin/llm/provider-selection', dependencies=[Depends(admin_guard)])
+@router.put("/api/admin/llm/provider-selection", dependencies=[Depends(admin_guard)])
 async def select_provider(body: SelectBody, request: Request):
     return await _call(request, 'select_provider', {
         **body.model_dump(exclude={'provider'}), 'provider_id': body.provider})
 
 
-@router.delete('/api/admin/llm/provider-selection', dependencies=[Depends(admin_guard)])
+@router.delete("/api/admin/llm/provider-selection", dependencies=[Depends(admin_guard)])
 async def clear_selection(body: ClearBody, request: Request):
     return await _call(request, 'clear_selection', body.model_dump())

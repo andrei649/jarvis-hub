@@ -51,6 +51,10 @@ def current_observer():
     return _observer.get()
 
 
+def current_publisher():
+    return _publisher.get()
+
+
 def text_usage_scope(sink):
     """Enable only the legacy generation branch; inherited tasks expire on exit."""
     return _scope(_publisher, sink)

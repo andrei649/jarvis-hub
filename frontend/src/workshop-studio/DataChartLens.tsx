@@ -107,9 +107,9 @@ export function DataChartLens({ source, lang }: DataChartLensProps) {
   return (
     <div className="n-ws-datalens">
       <details><summary>{lang === 'ro' ? 'Formule și unități' : 'Formulas and units'}</summary>
-        <p>{lang === 'ro' ? 'În sursa cardului, pune unitatea în antet. Calculează cu referințe A1, +, −, *, /, SUM sau AVERAGE.'
-          : 'Put units in column headers. In the card source, calculate with A1 references, +, -, *, /, SUM or AVERAGE.'}
-          {' '}<code>=B2*C2</code> · <code>=SUM(D2:D3)</code></p></details>
+        <p>{lang === 'ro' ? 'În sursa cardului, pune unitatea în antet. Calculează cu referințe A1, +, −, *, /, ^, paranteze și funcții precum SUM, AVERAGE, MEDIAN sau RANK.'
+          : 'Put units in column headers. In the card source, calculate with A1 references, +, -, *, /, ^, brackets, and functions such as SUM, AVERAGE, MEDIAN or RANK.'}
+          {' '}<code>=B2*C2</code> · <code>=SUM(D2:D3)</code> · <code>=RANK(D2,D$2:D$3)</code></p></details>
       <div className="n-ws-datalens__bar">
         <small>{lang === 'ro' ? 'Interval sursă' : 'Source range'} {data.range}</small>
         <div className="n-seg" role="tablist">

@@ -35,13 +35,14 @@ import { copyText } from '../../app/hooks';
 import { readPref, writePref } from '../../app/storage';
 import { useSession, useUser } from '../../app/session';
 import { useWorkspace } from '../../app/workspace';
-import { useI18n } from '../../i18n';
+import { useI18n, type I18n } from '../../i18n';
 import { navigate, useLocation } from '../../router';
 import { modelState, useModelReason } from '../../shell/ModelChip';
 import { Button, Dialog, EmptyState, LoadingBlock, Notice, TextArea, useToast } from '../../ui';
 import { EmailRequestDialog } from '../shared/ApprovalDialogs';
 import { ButtonLink } from '../shared/ButtonLink';
 import { SourceDrawer } from '../shared/SourceDrawer';
+import { scanLines, sourceLine } from '../shared/sourceLine';
 import { useApprovalReadiness } from '../shared/useApprovalReadiness';
 import { ReportForm } from '../reports/ReportForm';
 import { Composer, MAX_QUESTION } from './Composer';
@@ -63,10 +64,10 @@ function draft(key: string, role: ChatMessage['role'], content: string, id: numb
 }
 
 /** The answer as plain Markdown for an email, with its sources listed (the chips do not travel). */
-function emailBody(message: LocalMessage, sourcesHeading: string, pageLabel: (page: number) => string): string {
+function emailBody(message: LocalMessage, i18n: Pick<I18n, 't'>): string {
   if (message.citations.length === 0) return message.content;
-  const lines = message.citations.map((c) => `${c.n}. ${c.title}${c.page !== null && c.page !== undefined ? `, ${pageLabel(c.page)}` : ''}`);
-  return `${message.content}\n\n**${sourcesHeading}**\n\n${lines.join('\n')}`;
+  const lines = message.citations.map((c) => `${c.n}. ${sourceLine(i18n, c)}`);
+  return `${message.content}\n\n**${i18n.t('chat.sources')}**\n\n${lines.join('\n')}`;
 }
 
 function FeedbackNoteDialog({ message, onClose, onSaved }: { message: LocalMessage; onClose: () => void; onSaved: (saved: ChatMessage) => void }) {
@@ -145,6 +146,8 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
   const [reportOpenFor, setReportOpenFor] = useState<number | null>(null);
   const [selectedRun, setSelectedRun] = useState<{ key: string; id: number; name: string } | null>(null);
   const [selectionError, setSelectionError] = useState(false);
+  const [selectionUnread, setSelectionUnread] = useState<unknown>(null);   // no answer about it: ask again
+  const [selectionTick, setSelectionTick] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
   const [question, setQuestion] = useState('');
   const [composerError, setComposerError] = useState<string | null>(null);
@@ -192,6 +195,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
   useEffect(() => {
     setSelectedRun(null);
     setSelectionError(false);
+    setSelectionUnread(null);
     if (!sourceRequested || !conversationId || loadState !== 'ready' || conversation?.id !== conversationId || conversation.report_linked) return;
     if (!sourceParam || !/^[1-9]\d*$/.test(sourceParam) || !Number.isSafeInteger(Number(sourceParam))) {
       setSelectionError(true);
@@ -207,9 +211,13 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
         return;
       }
       setSelectedRun({ key: sourceKey, id: run.id, name: run.report?.name ?? run.report_name ?? t('chat.connectedReportFallback') });
-    }).catch(() => { if (alive) setSelectionError(true); });
+    }).catch((err) => {
+      if (!alive) return;
+      if (errorCode(err) === 'timeout' || errorCode(err) === 'network_error') setSelectionUnread(err);
+      else setSelectionError(true);
+    });
     return () => { alive = false; };
-  }, [sourceKey, loadState, conversation, conversationId]);
+  }, [sourceKey, loadState, conversation, conversationId, selectionTick]);
 
   // Each conversation (and each department's new chat) has its own unsent draft.
   useEffect(() => {
@@ -399,7 +407,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
   };
 
   const copy = async (message: LocalMessage) => {
-    if (await copyText(message.content)) toast.success(t('chat.copied'));
+    if (await copyText([message.content, ...scanLines({ t }, message.citations)].join('\n\n'))) toast.success(t('chat.copied'));
     else toast.info(t('chat.copyFailed'));
   };
 
@@ -492,6 +500,11 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
             </ButtonLink>{' '}
             <Button size="sm" variant="ghost" onClick={clearSource}>{t('chat.clearReport')}</Button>
           </div>
+        ) : selectionUnread ? (
+          <Notice tone="warning" action={<>
+            <Button size="sm" icon="refresh" onClick={() => setSelectionTick((n) => n + 1)}>{t('common.retry')}</Button>{' '}
+            <Button size="sm" variant="ghost" onClick={clearSource}>{t('chat.clearReport')}</Button>
+          </>}>{describeError(i18n, selectionUnread)}</Notice>
         ) : selectionError ? (
           <Notice tone="warning" action={<Button size="sm" onClick={clearSource}>{t('chat.clearReport')}</Button>}>{t('chat.reportSelectionUnavailable')}</Notice>
         ) : <LoadingBlock label={t('common.loading')} lines={1} />)}
@@ -527,7 +540,7 @@ export function ChatPane({ conversationId, department, posture, header, onCreate
           onClose={() => setEmailFor(null)} departmentId={departmentId} departmentName={department.name}
           source={{ type: 'message', id: emailFor.id }}
           defaultSubject={t('chat.email.subject', { title: questionBefore(emailFor).replace(/\s+/g, ' ').slice(0, 120) })}
-          defaultBody={emailBody(emailFor, t('chat.sources'), (page) => t('source.page', { page: String(page) }))}
+          defaultBody={emailBody(emailFor, { t })}
         />
       )}
       {noteFor && <FeedbackNoteDialog message={noteFor} onClose={() => setNoteFor(null)} onSaved={replace} />}

@@ -59,7 +59,7 @@ async def install_native(orch, gateway, ready, pairing, *, receipt=701, fallback
 def tap(data, *, uid=42, chat=123, topic=8, message_id=701, callback_id="tap"):
     return {"id": callback_id, "data": data, "from": {"id": uid},
             "message": {"message_id": message_id, "chat": {"id": chat, "type": "private"},
-                        "message_thread_id": topic}}
+                        "message_thread_id": topic, "is_topic_message": True}}
 
 
 def keyboard(requests):

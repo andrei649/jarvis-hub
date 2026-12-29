@@ -333,7 +333,10 @@ def _spawn_owned(kind: str, seconds: float, env: dict[str, str]) -> subprocess.P
     # _owned_command supplies the current Python executable and fixed module;
     # kind/deadline are separate argv elements, with owned cwd/env and no shell.
     # Each native math thread reserves address space inside the child's 512 MiB limit.
-    child_env = dict(env, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    # Tesseract asks OpenMP for its own number of threads, which only OMP_THREAD_LIMIT
+    # holds: on a busy computer those threads wait for each other in a loop, and a page
+    # that takes a second ran into the 20 s page clock.
+    child_env = dict(env, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", OMP_THREAD_LIMIT="1")
     return subprocess.Popen(  # nosec B603
         [*_owned_command(), kind, str(seconds), "--owned-ocr"],
         cwd=_REPO, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -691,10 +694,11 @@ async def _extract_windows_ocr(data: bytes, kind: str, *, timeout: float, api=No
                     _SLOTS.release()
 
 
-async def extract_in_child(data: bytes, kind: str, *, timeout: float) -> Extracted:
+async def extract_in_child(data: bytes, kind: str, *, timeout: float, ocr: bool = True) -> Extracted:
+    """Extract in an owned child. With *ocr* off, scanned pages stay unread whatever the settings."""
     from agents.core.workspace.extract import ERROR_CODES, Extracted, ExtractionError, Segment
 
-    if kind == "pdf" and env_flag("NERVA_WORKSPACE_OCR", False):
+    if ocr and kind == "pdf" and env_flag("NERVA_WORKSPACE_OCR", False):
         if sys.platform != "win32":
             return await _extract_owned_ocr(data, kind, timeout=timeout)
         if _WINDOWS_OCR_NATIVE_ACCEPTED:

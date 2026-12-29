@@ -36,6 +36,8 @@ Then use the product’s own controls to inspect the change, export the result a
 
 The [trial register](../research/2026-12-03-peer-trials.csv) maps each observed action to the [40-workflow matrix](../research/2026-12-02-ai-app-capabilities.csv). Count a product and workflow once, even when several clients ran it. Of 240 pairs, 44 have a trial in the named product, 17 have only a related interface or harness trial, and 179 have no mapped local trial. A trial can fail or cover only part of a workflow.
 
+Those counts are from December 3. `python scripts/peer_trials.py status` prints the current ones. For another trial of this task, `kit <folder>` writes the input files, the two prompts, the expected values and an answer sheet, `check <answer sheet>` verifies the filled-in sheet and `add` appends it to the register. A wrong total is recorded as a failed step.
+
 Here, OpenCode and OpenClaw include their own CLI and web clients. Claude Code is separate from the hosted Claude app. The Antigravity SDK, the Nerva ChatGPT connector and the harness driving individual Hermes tools also count as related. Read the entry point and observation before inferring what a person can complete.
 
 The [40-workflow register](../research/2026-12-02-ai-app-capabilities.csv) lists documented behavior for every product. In the table below, an ID means the fixture exercised the action described in that cell. Every other ID for that entry point retains **no direct trial**. An SDK or CLI result applies only to that interface.
@@ -830,6 +832,27 @@ Linux now recognizes that a return can split the apparent column. Two aligned re
 The missing signed quantity on the first return remained unreadable. Sixteen further full-page readings and sixteen quantity or row crops did not supply that signed token. No fallback infers it from the amount. The previous upload and search checks below describe the earlier run. Broader scan quality and native macOS verification remain open.
 
 On both systems, uploading without OCR produced no searchable text. Reindexing each file with OCR made both pages searchable. Paper rolls resolved to page one and Thermal ribbon to page two. A second department could neither find nor download the documents. Authorized downloads matched the original bytes. These are four variants of one layout. Native macOS remains untested.
+
+**What the 20/32 stands for.** That score was measured on December 4. The Windows reader changed twice afterwards. [#1519](https://github.com/andrei649/jarvis-hub/pull/1519) accepted Unicode minus signs and whole-number discounts. [#1527](https://github.com/andrei649/jarvis-hub/pull/1527) added recovery of codes, words and separators. Neither recorded a new native score, so 20/32 does not describe today's code.
+
+**Unread quantities are now marked.** When the Windows engine returns nothing where the other rows have their quantity, the indexed row says so: `| Returned binder | [quantity not read] | 7,00 | 0 | -7,00 |`. A quantity that contradicts its own row, such as `1` beside `-7,00`, reads `1 [quantity and amount do not match]`. The value itself is never calculated. If the columns cannot be aligned, the engine's word order stays and the mark follows the last word before the gap. This was checked with word positions taken from the recipe above, including both extra readings without the quantity, on Linux. It has not been checked with the native engine.
+
+The mark needs evidence of a gap. A row with a single surviving figure stays unmarked. So can a gap on a page where the quantity heading is lost, or cut off from the rows by a damaged row, and several other figures are missing too: without the heading, a column counts as quantities only when one of its numbers multiplies the price beside it to an amount in its row. A wrong digit stays unmarked when fewer than two other rows show that amounts follow from quantity and price. Total and tax rows with common English or Romanian labels are left alone. Any other row printed without a quantity, such as a delivery charge, is marked like one whose quantity was not read. The Tesseract readings carry no marks.
+
+To repeat the trial on Windows, in PowerShell from the hub's folder with its Python environment active:
+
+```powershell
+$env:NERVA_WORKSPACE_KILLABLE_EXTRACTION = "1"
+$env:NERVA_WORKSPACE_OCR = "1"
+$env:NERVA_WORKSPACE_OCR_LANG = "eng"
+python scripts/ocr_returns_trial.py --out "$env:TEMP\returns" --score
+```
+
+It draws the four PDFs from the recipe, reads them as an upload is read, then prints the exact rows out of 32 and the rows with a missing or wrong quantity and no mark. The recipe above does not name every description, so the new files differ from those of December 4 and the two scores are not strictly comparable.
+
+**On GitHub's machines.** The `workspace-ocr-native.yml` workflow starts by hand and on pull requests that touch the OCR files. On `windows-latest` it checks that Windows has an English OCR language, reads a generated scan, then runs the trial above. It fails when the language is missing, when Windows does not list its languages, or when a quantity is missing or wrong without a mark. On `macos-latest` it installs Tesseract, runs `ocr-check` and takes the two-page 300 dpi comma scan through Workspace: upload, search, download of the original and reindex. It runs the trial there too, as a measurement that fails nothing. Each job writes what it printed to its run summary. No run is recorded here yet. Record each one with its date, system, engine version and the printed row counts.
+
+**Linux with today's code, December 28.** The script scored 0/32 with Tesseract 5.3.4, pypdfium2 5.15.2 and pytesseract 0.3.13, on scans drawn in Liberation Sans because Arial was absent. Tesseract's default layout read each column on its own, so no value stood beside its description. On the 300 dpi comma scan it dropped the whole quantity column, and the row recovery did not start. Tesseract's `--psm 4` and `--psm 6` layouts read all four rows of its first page correctly. Search, page numbers, the original and reindexing worked on that same scan. The 8 of 8 in the table above was measured on the files of December 4 and does not hold for these. The Tesseract reading carries no mark, so compare every table with its page.
 
 ## Tool access after reopening
 

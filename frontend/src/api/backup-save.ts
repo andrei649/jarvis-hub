@@ -55,3 +55,47 @@ export function saveBackup(worker: ServiceWorker, response: Response, filename: 
     catch { port2.close(); finish(false); }
   });
 }
+
+const TICKET_WAIT_MS = 3000;
+const TICKET_FRAME_MS = 10 * 60 * 1000;
+
+/** Post a one-use ticket in a form and let the browser save the answer itself. The ticket goes
+ *  in the body, never in the address. An attachment never loads a page into the frame, so a page
+ *  that does load there is the hub's refusal. One that comes within three seconds rejects; a
+ *  later one, from a busy hub, goes to `onRefused`. The frame stays long enough for the answer:
+ *  taking it away ends a request that is still waiting. */
+export function saveBackupWithTicket(ticket: string, onRefused?: (error: Error) => void): Promise<void> {
+  const frame = document.createElement('iframe');
+  frame.hidden = true;
+  frame.name = 'backup-ticket-' + Date.now().toString(36);
+  const form = document.createElement('form');
+  form.method = 'post';
+  form.action = appUrl('/api/backup/download');
+  form.target = frame.name;
+  const field = document.createElement('input');
+  field.type = 'hidden';
+  field.name = 'ticket';
+  field.value = ticket;
+  form.append(field);
+  document.body.append(frame, form);
+  return new Promise<void>((resolve, reject) => {
+    let waiting = true;
+    const asked = setTimeout(() => { waiting = false; resolve(); }, TICKET_WAIT_MS);
+    const gone = setTimeout(() => frame.remove(), TICKET_FRAME_MS);
+    frame.addEventListener('load', () => {
+      if (frame.contentDocument?.URL === 'about:blank') return;   // the empty frame itself
+      clearTimeout(asked);
+      clearTimeout(gone);
+      let why = '';
+      try {
+        const said = JSON.parse(frame.contentDocument?.body?.textContent || '');
+        why = [said.error, said.detail].find((text) => typeof text === 'string') || '';
+      } catch { /* not the hub's JSON */ }
+      frame.remove();
+      const refusal = Object.assign(new Error('download_refused'), {body:{error: why ||
+        'The hub did not start this download. Retry, or copy the archive from the backups folder.'}});
+      if (waiting) reject(refusal); else onRefused?.(refusal);
+    });
+    try { form.submit(); } finally { form.remove(); }
+  });
+}

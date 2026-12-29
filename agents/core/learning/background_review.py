@@ -42,6 +42,8 @@ from collections.abc import Awaitable, Callable
 from datetime import date
 from pathlib import Path
 
+from .review_policy import LEG_TOOLS
+
 logger = logging.getLogger("jarvis.learning.review")
 
 # ── the review prompt (adapted from hermes-agent, structured-output form) ─────
@@ -99,19 +101,12 @@ REFINE_FOCUS_CHARS = 200
 REFINE_TIMEOUT_S = 150.0
 
 
-def conversation_snapshot(turns, limit: int = REFINE_SNAPSHOT_CHARS,
-                          per_turn: int = REFINE_TURN_CHARS) -> str:
-    """A conversation as ``role: content`` lines for an on-demand review (H465).
-
-    The newest turns are kept first, each cut at ``per_turn`` characters, until the next
-    one would pass ``limit``; they are returned oldest first, contiguous (a turn too long
-    for what is left ends the snapshot rather than being skipped). Slash commands and the
-    hub's replies to them are not conversation, so neither is kept: ``/refine`` on a chat
-    of commands only has nothing to review. A copy: the session is only read, never
-    changed."""
+def _snapshot(turns, limit: int, per_turn: int) -> tuple[list[str], list[dict]]:
+    """The lines of :func:`conversation_snapshot`, oldest first, and the turns they are."""
     from ..commands import CommandRegistry
 
     lines: list[str] = []
+    kept: list[dict] = []
     used = 0
     for turn in reversed(list(turns or [])):
         if not isinstance(turn, dict):
@@ -127,8 +122,38 @@ def conversation_snapshot(turns, limit: int = REFINE_SNAPSHOT_CHARS,
         if used + sep + len(line) > limit:
             break
         lines.append(line)
+        kept.append(turn)
         used += sep + len(line)
-    return "\n".join(reversed(lines))
+    return lines[::-1], kept[::-1]
+
+
+def conversation_snapshot(turns, limit: int = REFINE_SNAPSHOT_CHARS,
+                          per_turn: int = REFINE_TURN_CHARS) -> str:
+    """A conversation as ``role: content`` lines for an on-demand review (H465).
+
+    The newest turns are kept first, each cut at ``per_turn`` characters, until the next
+    one would pass ``limit``; they are returned oldest first, contiguous (a turn too long
+    for what is left ends the snapshot rather than being skipped). Slash commands and the
+    hub's replies to them are not conversation, so neither is kept: ``/refine`` on a chat
+    of commands only has nothing to review. A copy: the session is only read, never
+    changed."""
+    return "\n".join(_snapshot(turns, limit, per_turn)[0])
+
+
+def snapshot_agents(turns, configured, limit: int = REFINE_SNAPSHOT_CHARS,
+                    per_turn: int = REFINE_TURN_CHARS) -> tuple[str, ...]:
+    """H675: the agents that answered the turns :func:`conversation_snapshot` keeps, which
+    bound what a review of them may do. A reply that does not say who took part (an older
+    one, or one whose agent is no longer in *configured*) may be any configured agent's,
+    so it stands for all of them."""
+    names: list[str] = []
+    for turn in _snapshot(turns, limit, per_turn)[1]:
+        if turn.get("role") == "user":
+            continue
+        took_part = turn.get("contributors")
+        known = isinstance(took_part, list) and took_part and all(name in configured for name in took_part)
+        names.extend(took_part if known else configured)
+    return tuple(dict.fromkeys(names))
 
 
 def _focus_line(focus: str) -> str:
@@ -235,6 +260,18 @@ def parse_review_json(raw: str) -> dict:
     }
 
 
+#: The cadence knob says "not at this turn": the loop is waiting, nothing went wrong.
+_NOT_YET = frozenset({"cadence_n", "cadence_idle"})
+
+
+def _kept(counts: object) -> int:
+    """How many facts, corrections and skill changes a pass kept or put up for approval."""
+    if not isinstance(counts, dict):
+        return 0
+    return sum(int(counts.get(key) or 0)
+               for key in ("facts", "corrections", "skills_new", "skill_patches", "proposed"))
+
+
 class BackgroundReviewer:
     """Per-turn learning distiller — cadence-gated, budgeted, fail-quiet.
 
@@ -291,6 +328,38 @@ class BackgroundReviewer:
         self._quiet_day = ""          # the day a per-turn cut-off was last logged
         self._day_cut_offs = 0        # today's per-turn passes the model cut off
         self._demand_unit_day: str | None = None
+        #: What became of the last turn that was due a review, for the learning screens:
+        #: ``{ran, reason, trigger, kept, ts}``. Unlike ``last_result`` it also names a turn
+        #: that never got as far as a pass (the day's limit, a switch). No fact text.
+        self.last_outcome: dict | None = None
+        self.last_review_at: float | None = None
+
+    def note_skip(self, reason: str) -> None:
+        """The hub did not send an owner's turn to a review, and why."""
+        self._note({"ran": False, "reason": reason})
+
+    def _note(self, result: dict, trigger: str = "turn") -> None:
+        ran = bool(result.get("ran"))
+        reason = "" if ran else str(result.get("reason") or "")
+        if reason in _NOT_YET:
+            return
+        if reason == "daily_budget":
+            reason = self._limit_reason(self._budget())
+        at = time.time()
+        self.last_outcome = {"ran": ran, "reason": reason, "trigger": trigger,
+                             "kept": _kept(result.get("counts")), "ts": at}
+        if ran:
+            self.last_review_at = at
+
+    def _limit_reason(self, budget: int) -> str:
+        """Which limit stopped a review, when the day's count has reached *budget*."""
+        if budget == 0:
+            return "reviews_off"
+        # When per-turn passes the model cut off spent most of the day, the budget is
+        # not what to raise: the reply names the token cap (review-H465d m-1). One
+        # cut-off among real reviews is not that (review-H465e m-1).
+        cut = self._day_cut_offs
+        return "daily_budget_cut_off" if cut and 2 * cut >= self._day_count else "daily_budget"
 
     def _budget(self) -> int:
         """The day's review budget. 0 means no reviews. A value that is not a number, or
@@ -340,6 +409,7 @@ class BackgroundReviewer:
             return False, "on_demand"
         self._roll_day()
         if self._day_count >= self._budget():
+            self.note_skip("daily_budget")
             return False, "daily_budget"
         return (False, refused) if (refused := self._cadence_refusal()) else (True, "ok")
 
@@ -374,15 +444,8 @@ class BackgroundReviewer:
             return {"ran": False, "reason": "busy", "actions": []}
         self._roll_day()
         budget = self._budget()
-        if budget == 0:
-            return {"ran": False, "reason": "reviews_off", "actions": []}
         if self._day_count >= budget:
-            # When per-turn passes the model cut off spent most of the day, the budget is
-            # not what to raise: the reply names the token cap (review-H465d m-1). One
-            # cut-off among real reviews is not that (review-H465e m-1).
-            cut = self._day_cut_offs
-            reason = "daily_budget_cut_off" if cut and 2 * cut >= self._day_count else "daily_budget"
-            return {"ran": False, "reason": reason, "actions": []}
+            return {"ran": False, "reason": self._limit_reason(budget), "actions": []}
         self._on_demand = True
         self._demand_unit_day = None      # set by _run on the day it spends the unit
         try:
@@ -396,6 +459,7 @@ class BackgroundReviewer:
             self._refund_demand_unit()                              # no review was had
             result = {"ran": False, "reason": "llm_timeout", "actions": []}
             self.last_result = result
+            self._note(result, "refine")
             return result
         except asyncio.CancelledError:
             self._refund_demand_unit()                              # review-H465b nit 6
@@ -417,7 +481,9 @@ class BackgroundReviewer:
         model call, no budget spent)."""
         if scope is None:
             return "no_scope" if self._require_scope else ""
-        return "" if getattr(scope, "admitted", False) is True else "not_owner"
+        if getattr(scope, "admitted", False) is not True:
+            return "not_owner"
+        return "" if scope.granted else "no_tools"               # H675: nothing it may use
 
     async def run(self, user_text: str, assistant_text: str, history: str = "", *,
                   focus: str = "", context_chars: int = 6000, cadence: bool = True,
@@ -433,9 +499,11 @@ class BackgroundReviewer:
             return {"ran": False, "reason": "on_demand", "actions": []}
         self._in_flight += 1
         try:
-            return await self._run(user_text, assistant_text, history, focus=focus,
-                                   context_chars=context_chars, cadence=cadence, on_demand=on_demand,
-                                   scope=scope)
+            result = await self._run(user_text, assistant_text, history, focus=focus,
+                                     context_chars=context_chars, cadence=cadence, on_demand=on_demand,
+                                     scope=scope)
+            self._note(result, "refine" if on_demand else "turn")
+            return result
         finally:
             self._in_flight -= 1
 
@@ -480,8 +548,10 @@ class BackgroundReviewer:
             # so the model is free for the reply. No review was had: the unit goes back,
             # on the day it was spent. A /refine cut short is refunded by run_on_demand
             # (its wait_for cancels this coroutine too): one refund, not two.
-            if not on_demand and self._day == spent_day:
-                self._day_count = max(0, self._day_count - 1)
+            if not on_demand:
+                if self._day == spent_day:
+                    self._day_count = max(0, self._day_count - 1)
+                self.note_skip("superseded")
             raise
         except Exception as e:
             logger.debug("background review LLM call failed: %s", e)
@@ -545,17 +615,23 @@ class BackgroundReviewer:
                 await asyncio.to_thread(self._put_facts, facts, store, ring_label, actions, counts,
                                         label, on_demand, details, target)
         elif disposition == "stage":
-            await asyncio.to_thread(self._stage_facts, rings, scope, why_held, label, actions, counts, details)
+            await asyncio.to_thread(self._stage_facts, rings, scope, why_held, label, actions, counts, details,
+                                    review["corrections"][:MAX_CORRECTIONS] if self._learning is not None else ())
         else:
-            dropped = sum(len(facts) for _target, facts, _store, _label in rings)
+            dropped = sum(len(facts) for _target, facts, _store, _label in rings) + len(
+                review["corrections"][:MAX_CORRECTIONS])
             if dropped:
-                details["skipped"].append({"count": dropped, "why": "the turn is not the owner's"})
+                why = scope.refusal("memory") if why_held == "review_tools" else "the turn is not the owner's"
+                details["skipped"].append({"count": dropped, "why": why})
+                if on_demand and living is not None:
+                    actions.append(f"{dropped} fact(s) or correction(s) found but not kept: {why}")
 
         if not max_facts and on_demand:
             found = sum(1 for fact in review["user_facts"] + review["agent_facts"] if not self._detect(fact))
             if found:
                 actions.append(f"{found} fact(s) found but not kept: learning.review_max_facts is 0")
-        for corr in review["corrections"][:MAX_CORRECTIONS]:
+        # H443: a correction is held with the facts (above), or dropped with them.
+        for corr in review["corrections"][:MAX_CORRECTIONS] if disposition == "write" else ():
             if self._detect(f"{corr['original']} {corr['corrected']}"):
                 counts["blocked"] += 1          # an injected "correction" is no correction
                 continue
@@ -572,22 +648,29 @@ class BackgroundReviewer:
             details["skipped"].append({"count": counts["blocked"], "why": "flagged as a prompt injection"})
 
         skill_updates = review["skill_updates"][:2]
-        if scope is not None and getattr(scope, "skills_offered", False) is not True:
+        granted = scope is None or LEG_TOOLS["skills"] in scope.granted
+        if scope is not None and not (granted and getattr(scope, "skills_offered", False) is True):
             # H443: the turn's posture was not offered the skill tools, so its review
-            # proposes no skill either.
+            # proposes no skill either. H675: nor one the owner did not grant the review.
             if skill_updates:
                 details["skipped"].append({"count": len(skill_updates),
-                                           "why": "the turn was not offered the skill tools"})
+                                           "why": ("the turn was not offered the skill tools" if granted
+                                                   else scope.refusal("skills"))})
+                if on_demand:          # the owner asked: said, not dropped silently
+                    actions.append(f"{len(skill_updates)} skill change(s) found but not proposed: "
+                                   + (scope.refusal("skills") or "the turn was not offered the skill tools"))
             skill_updates = []
         # H443: a skill change proposed from a conversation that is not clean says so
         # where the owner decides it (it is quarantined or waits for approval either way).
         unclean = scope is not None and getattr(scope, "tainted", True) is not False
         for update in skill_updates:
+            # H332: in a thread, because the text is scored before anything is written or queued.
             if update["kind"] == "new":
-                if self._dispatch_new_skill(update, actions, label, unclean):
+                # H346: the skill's folder is recorded with it, which can wait for another change.
+                if await asyncio.to_thread(self._dispatch_new_skill, update, actions, label, unclean):
                     counts["skills_new"] += 1
             else:
-                if self._dispatch_patch(update, actions, label, unclean):
+                if await asyncio.to_thread(self._dispatch_patch, update, actions, label, unclean):
                     counts["skill_patches"] += 1
 
         result = {"ran": True, "nothing": review["nothing"] and not actions,
@@ -654,12 +737,16 @@ class BackgroundReviewer:
             gate = True
         return memory_disposition(scope, write_approval=gate)
 
-    def _stage_facts(self, rings, scope, why: str, actor: str, actions, counts, details) -> None:
-        """H443 — hold this pass's facts for the owner instead of writing them: one
-        proposal, one approval card. Checked before it is staged as a write is before it
+    def _stage_facts(self, rings, scope, why: str, actor: str, actions, counts, details,
+                     corrections=()) -> None:
+        """H443 — hold this pass's facts and corrections for the owner instead of writing
+        them: one proposal (more when they do not fit in one), an approval card each. Checked before it is staged as a write is before it
         lands (the injection scan, the fact's length, a fact the ring already holds or
         that already waits), so the owner is not asked about a write that would be
-        refused. Blocking: run off the event loop. Nothing is written to a ring here."""
+        refused. The per-turn pass does not ask again about what the owner rejected;
+        /refine is the owner's own request and does. Blocking: run off the event loop.
+        Nothing is written to a ring here."""
+        from .held_writes import CORRECTION, row
         from .memory_proposals import TARGET_LABELS
         from .review_policy import STAGE_REASONS
 
@@ -668,6 +755,8 @@ class BackgroundReviewer:
         skipped = {"memory_off": 0, "too_long": 0}
         try:
             waiting = store.pending_texts() if store is not None else set()
+            if store is not None and actor != "refine":
+                waiting |= store.rejected_texts()
         except Exception:
             waiting = set()
         for target, facts, ring, _label in rings:
@@ -692,6 +781,15 @@ class BackgroundReviewer:
                 except Exception:
                     logger.debug("review: a ring could not be listed before staging", exc_info=True)
                 operations.append({"target": target, "text": text})
+        for corr in corrections:
+            if self._detect(f"{corr['original']} {corr['corrected']}"):
+                counts["blocked"] += 1
+                continue
+            held_row = row(CORRECTION, corr)
+            if held_row is None:
+                skipped["too_long"] += 1
+            elif (CORRECTION, held_row["text"]) not in waiting:
+                operations.append(held_row)
         if skipped["too_long"]:
             details["skipped"].append({"count": skipped["too_long"], "why": "longer than one fact may be"})
         if skipped["memory_off"] and scope is not None:
@@ -705,24 +803,16 @@ class BackgroundReviewer:
             actions.append(f"{len(operations)} fact(s) found but not kept: they need approval and "
                            "the approval queue is not available")
             return
-        try:
-            record = store.propose(operations, origin=actor,
-                                   session_id=str(getattr(scope, "session_id", "") or ""),
-                                   reason=why, tainted=bool(getattr(scope, "tainted", False)))
-        except Exception:
-            logger.warning("review: the held memory write could not be saved; nothing was kept", exc_info=True)
-            record = None
-        if record is None:
-            details["skipped"].append({"count": len(operations), "why": "the approval list is full or unavailable"})
-            actions.append(f"{len(operations)} fact(s) found but not kept: the list of memory writes "
+        records, lost = store.propose_all(operations, queue, origin=actor,
+                                          session_id=str(getattr(scope, "session_id", "") or ""),
+                                          reason=why, tainted=bool(getattr(scope, "tainted", False)))
+        if lost:
+            details["skipped"].append({"count": lost, "why": "the approval list is full or unavailable"})
+            actions.append(f"{lost} fact(s) found but not kept: the list of memory writes "
                            "waiting for approval is full or could not be saved")
+        if not records:
             return
-        try:
-            store.queue_card(record["id"], queue, agent=actor)
-        except Exception:
-            # The proposal is saved; it gets its card at the next settle.
-            logger.warning("review: the approval card for %s could not be queued yet", record["id"], exc_info=True)
-        held = record["operations"]
+        held = [op for record in records for op in record["operations"]]
         counts["proposed"] += len(held)
         for op in held:
             details["proposed"].append({"target": op["target"], "label": TARGET_LABELS.get(op["target"], op["target"]),
@@ -825,6 +915,8 @@ class BackgroundReviewer:
         if self._detect(update["content"]):
             logger.warning("review skill patch blocked (injection-flagged): %s", name)
             return False
+        from ..skills.package_scan import noted, refusal_text
+        from ..skills.proposals import scan_change
         from ..skills.validate import validate_skill_md
 
         problems = validate_skill_md(str(update["content"] or "").strip())
@@ -839,6 +931,12 @@ class BackgroundReviewer:
             logger.debug("could not read current SKILL.md for %s", name, exc_info=True)
             return False
         try:
+            # H332 — the folder as this text would leave it: a dangerous one never gets a card.
+            scan = scan_change(skill.path, update["content"])
+            if scan["decision"] == "block":
+                logger.warning("review skill patch for %s refused by the package check: %s", name, refusal_text(scan))
+                return False
+            found = noted(scan)
             prop = self._proposals.propose(name, current, update["content"],
                                            origin=label)
             if prop is None:
@@ -857,6 +955,7 @@ class BackgroundReviewer:
                         prop["id"], self._approvals, agent=label,
                         summary=(f"/refine proposes a patch to skill '{name}'" if label == "refine"
                                  else f"Background review proposes a patch to skill '{name}'")
+                        + (f" — package check: {found}" if found else "")
                         + (_UNCLEAN if unclean else ""))
                 except Exception:
                     logger.debug("approval request for patch skipped", exc_info=True)
@@ -872,8 +971,13 @@ class BackgroundReviewer:
         last = self.last_result
         if isinstance(last, dict) and "details" in last:
             last = {key: value for key, value in last.items() if key != "details"}
+        # The counts roll with the next turn; read before it, yesterday's are not today's.
+        today = self._day == date.today().isoformat()
         return {"available": True, "last_result": last,
-                "reviews_today": self._day_count, "cut_offs_today": self._day_cut_offs, "day": self._day}
+                "last_outcome": dict(self.last_outcome) if self.last_outcome else None,
+                "last_review_at": self.last_review_at, "daily_budget": self._budget(),
+                "reviews_today": self._day_count if today else 0,
+                "cut_offs_today": self._day_cut_offs if today else 0, "day": self._day}
 
 
 def action_summary(result, label: str = "Background review") -> str:

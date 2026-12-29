@@ -23,9 +23,11 @@ from urllib.parse import urljoin, urlparse
 
 from agents.core.grounded_plan import ground_plan
 from agents.core.paths import data_path
+from agents.core.plugins.web_dates import claimed_date
 from agents.core.secrets import SecretStore, SecretStoreError
 from agents.core.security.quarantine import detect_injection
 from agents.core.security.scanner import PIIScanner, SecretScanner
+from agents.core.security.store_seal import open_text, seal_text
 
 from .models import CapabilityRequest
 from .store import CapabilityStoreError
@@ -153,6 +155,8 @@ class ResearchSource:
     taint_source: str = "websearch"
     quarantined: bool = False
     injection_flags: tuple[str, ...] = ()
+    #: H607: the date the search stated for this source; "" when it stated none
+    published: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,6 +311,7 @@ class ResearchStore:
                         taint_source=str(source.get("taint_source", "websearch")),
                         quarantined=bool(source.get("quarantined", False)),
                         injection_flags=tuple(str(flag) for flag in source.get("injection_flags", [])),
+                        published=str(source.get("published", "")),
                     )
                     for source in row["sources"]
                 )
@@ -453,6 +458,7 @@ class GovernedResearch:
                 continue
             url = str(result.get("url", ""))[:2048]
             title = self._pii.redact(self._secrets.redact(str(result.get("title", ""))))[:512]
+            published = claimed_date(result.get("published")) or ""
             raw = await self._await_bounded(
                 self._fetch_bounded(url),
                 operation="research fetch",
@@ -474,6 +480,7 @@ class GovernedResearch:
                         content_hash=content_hash,
                         quarantined=True,
                         injection_flags=flags,
+                        published=published,
                     )
                 )
                 continue
@@ -485,6 +492,7 @@ class GovernedResearch:
                     title=title,
                     extract=extract,
                     content_hash=content_hash,
+                    published=published,
                 )
             )
 
@@ -499,6 +507,7 @@ class GovernedResearch:
                 "content_hash": source.content_hash,
                 "tainted": True,
                 "taint_source": source.taint_source,
+                **({"published": source.published} if source.published else {}),
             }
             for source in usable
         ]
@@ -782,7 +791,7 @@ class DeepResearchReportStore:
                 with suppress(OSError):
                     oldest.unlink(missing_ok=True)
 
-            encoded = (json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            encoded = (seal_text(json.dumps(report, ensure_ascii=False, indent=2)) + "\n").encode("utf-8")      # H495
             tmp_name: str | None = None
             try:
                 with tempfile.NamedTemporaryFile(
@@ -809,7 +818,7 @@ class DeepResearchReportStore:
             if not path.is_file() or path.is_symlink():
                 return None
             try:
-                return json.loads(path.read_text(encoding="utf-8"))
+                return json.loads(open_text(path.read_text(encoding="utf-8")))
             except (OSError, json.JSONDecodeError):
                 return None
 
@@ -822,7 +831,7 @@ class DeepResearchReportStore:
                 if not path.is_file() or path.is_symlink():
                     continue
                 try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
+                    data = json.loads(open_text(path.read_text(encoding="utf-8")))
                 except (OSError, json.JSONDecodeError):
                     continue
                 if isinstance(data, dict) and _REPORT_ID_RE.fullmatch(str(data.get("report_id") or "")):

@@ -30,6 +30,10 @@ describe('SessionsPanel retained conversation preview', () => {
   expect(calls.some(c => c.path === '/sessions/resume')).toBe(false); expect(selected).not.toHaveBeenCalled(); expect(calls.filter(c => c.path.endsWith('/transcript'))).toHaveLength(1);
   window.removeEventListener('nerva:session-selected', selected);
  });
+ it('says under a question that its reply was cut off, with the words that are kept', async () => {
+  const cut = transcript(); cut.turns[0].interrupted_reply = { text: 'Half of', truncated: false }; onTranscript = () => reply(200, cut);
+  render(<SessionsPanel />); await open(); expect(await screen.findByText('The reply was cut off after: Half of')).toBeTruthy();
+ });
  it.each(['close', 'row', 'tab', 'search', 'reload', 'mutation', 'rename'])('discards a pending private response after %s', async action => {
   let release; onTranscript = () => new Promise(resolve => { release = resolve; }); render(<SessionsPanel />); await open(); await waitFor(() => expect(release).toBeDefined());
   if (action === 'close') fireEvent.click(screen.getByLabelText('close retained conversation chat-a'));
@@ -118,5 +122,19 @@ describe('SessionsPanel retained conversation preview', () => {
   if (action === 'rename') fireEvent.click(screen.getByLabelText('rename chat-a'));
   expect(screen.queryByText('Safe answer')).toBeNull();
  });
-
+ it('pages through a long conversation and saves the page on screen (H640)', async () => {
+  const page = (start, count, more) => ({ schema_version: 1, session_id: 'chat-a', scope: 'retained_current_history', redacted: true, turn_count: count,
+   turns: Array.from({ length: count }, (_, i) => ({ turn: start + i, role: 'user', content: `orchard ${start + i}`, agent_id: null, timestamp: '' })),
+   ...(start ? { earlier_turns: start } : {}), ...more });
+  onTranscript = call => reply(200, call.params.get('from_turn') === '0' ? page(0, 100, { next_turn: 100 })
+   : call.params.get('from_turn') === '30' ? page(30, 100, {}) : page(130, 2, {}));
+  localStorage.clear(); const clicked = []; vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { clicked.push(this.getAttribute('href')); });
+  render(<SessionsPanel />); await open(); await screen.findByText('orchard 131');
+  expect(screen.getByText('130 earlier messages not shown')).toBeTruthy(); expect(screen.getByText(/portable file holds only the newest messages/)).toBeTruthy(); expect(screen.queryByLabelText('later messages of chat-a')).toBeNull();
+  fireEvent.click(screen.getByLabelText('earlier messages of chat-a')); await screen.findByText('orchard 30');
+  fireEvent.click(screen.getByLabelText('download retained conversation JSON chat-a')); await screen.findByText('Retained conversation JSON download requested');
+  expect(clicked).toEqual(['/sessions/chat-a/transcript?download=true&from_turn=30']);
+  fireEvent.click(screen.getByLabelText('earlier messages of chat-a')); await screen.findByText('orchard 0');
+  expect(screen.queryByLabelText('earlier messages of chat-a')).toBeNull(); expect(screen.getByLabelText('later messages of chat-a')).toBeTruthy();
+ });
 });

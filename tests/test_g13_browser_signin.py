@@ -457,7 +457,10 @@ def test_loopback_posture_is_unchanged(monkeypatch):
     r = c.post("/api/auth/login", json={"secret": "anything"},
                headers={"Origin": "http://127.0.0.1"})
     assert r.status_code == 409 and r.json()["error"] == "no_owner_credential"
-    assert c.get("/api/auth/session").json() == {"signed_in": False, "sign_in_available": False}
+    assert c.get("/api/auth/session").json() == {
+        "signed_in": False, "sign_in_available": False,
+        "guest_token_available": False, "reason": "no_owner_credential",
+        "capabilities": {"password": False, "token": False, "session": False}}
     # A networked caller on the same box configuration is still refused.
     assert _client().get("/probe/admin").status_code == 403
 
@@ -504,3 +507,33 @@ def test_session_exempts_the_owner_from_the_unauthenticated_rate_limit():
     assert web._request_is_authed(StarletteRequest(scope)) is True
     scope["headers"] = [(b"host", b"testserver")]
     assert web._request_is_authed(StarletteRequest(scope)) is False
+
+
+def test_a_stale_guest_token_does_not_put_the_signed_in_owner_under_the_rate_limit(monkeypatch):
+    """A browser keeps the guest token it once had. The hub refuses that token, and the owner's session counts."""
+    monkeypatch.setattr(web, "RATE_LIMIT_PER_MIN", 3)
+    monkeypatch.setattr(web, "orch", None)
+    web._rate_hits.clear()
+    c = _client(web.app)
+    csrf = _login(c).json()["csrf"]
+    stale = {"X-User-Token": "a-token-from-last-year"}
+    page, write = "/api/auth/session", "/api/memory/provider/gone"
+    try:
+        for _ in range(8):
+            assert c.get(page, headers=stale).status_code == 200
+            done = c.post(write, json={"address": "h:1"}, headers={**stale, "X-CSRF-Token": csrf})
+            assert done.status_code == 503 and done.json()["reason"] == "memory_unavailable"       # past the guard
+        # Nothing else that comes with the session is let past the limit.
+        for refused in ({**stale, "X-Admin-Token": "a guess"}, {**stale, "Sec-Fetch-Site": "cross-site"}):
+            web._rate_hits.clear()
+            assert [c.get(page, headers=refused).status_code for _ in range(5)][-1] == 429, refused
+        web._rate_hits.clear()
+        assert [c.post(write, json={"address": "h:1"}, headers=stale).status_code for _ in range(5)][-1] == 429     # no CSRF
+        web._rate_hits.clear()
+        stranger = _client(web.app)
+        assert [stranger.get(page, headers=stale).status_code for _ in range(5)][-1] == 429
+        web._rate_hits.clear()
+        assert c.post("/api/auth/logout", json={}, headers={"X-CSRF-Token": csrf, "Origin": ORIGIN}).status_code == 200
+        assert [c.get(page, headers=stale).status_code for _ in range(5)][-1] == 429
+    finally:
+        web._rate_hits.clear()

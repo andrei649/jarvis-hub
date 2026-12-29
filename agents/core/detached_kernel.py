@@ -103,7 +103,7 @@ class MailOutput:
     def write(self, text):
         write_packet("response", text.encode("utf-8"))
         while os.path.lexists(ROOT + "/response"):
-            time.sleep(0.01)
+            time.sleep(0.001)
         return len(text)
     def flush(self):
         pass
@@ -111,7 +111,25 @@ sys.stdin, sys.stdout = MailInput(), MailOutput()
 ''' + WORKER_SOURCE
 
 WRITE_REQUEST = MAILBOX_IO + '\nimport sys\nfor _ in range(200):\n    if os.path.lexists(ROOT): break\n    time.sleep(.01)\nwrite_packet("request", sys.stdin.buffer.read(LIMIT + 1))\n'
-READ_RESPONSE = MAILBOX_IO + '\nimport sys\nsys.stdout.buffer.write(read_packet("response") or b"")\n'
+#: Every print is a packet or two, and each start of this helper costs a tenth of a second: one start brings all
+#: that is written while it looks, for a second at most.
+READ_RESPONSE = MAILBOX_IO + r'''
+import sys
+size, begun = 0, time.monotonic()
+last = begun
+while True:
+    packet = read_packet("response")
+    now = time.monotonic()
+    if packet is not None:
+        sys.stdout.buffer.write(packet)
+        size, last = size + len(packet), now
+        if size > LIMIT - 65536 or now - begun > 1:
+            break
+    elif not size or now - last > 0.02:
+        break
+    else:
+        time.sleep(0.001)
+'''
 
 
 @dataclass(slots=True)
@@ -142,9 +160,10 @@ class _MailboxReader:
         return header + sep
 
     async def readexactly(self, size):
-        if len(self.buffer) != size:
+        # Packets come whole, several at a time: a body that is not all here never comes.
+        if len(self.buffer) < size:
             raise KernelRefused(CRASHED)
-        body, self.buffer = self.buffer, b''
+        body, self.buffer = self.buffer[:size], self.buffer[size:]
         return body
 
 

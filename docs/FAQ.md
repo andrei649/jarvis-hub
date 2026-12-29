@@ -4,7 +4,7 @@
 > [PRIVACY](PRIVACY.md), and [SECURITY](../SECURITY.md) for depth.
 
 ### Does my data leave my machine?
-**Not by default.** Jarvis is local-first and binds to loopback; your conversations,
+**Not by default.** Nerva is local-first and binds to loopback; your conversations,
 memory, and knowledge graph stay on your disk. Data only leaves if **you** opt a specific
 agent into a cloud LLM or enable a channel/plugin — and the **network monitor**
 (`/api/admin/network/calls`) lets you *prove* local-only agents make zero outbound calls.
@@ -13,11 +13,12 @@ See [PRIVACY.md](PRIVACY.md).
 ### Is there any telemetry / phone-home?
 **No.** No analytics beacon, no crash reporter, no usage tracker — there's no
 Jarvis-operated server to receive it. The local "analytics" table is first-party and never
-transmitted.
+transmitted. You can have traces of turns sent to a collector that you name yourself; that is off as
+shipped, see [PRIVACY.md](PRIVACY.md).
 
 ### Do I need a GPU?
 For **cloud** LLMs, no. For **local** models, a GPU makes larger models comfortable, but
-small models run on CPU. Jarvis tiers work by complexity to fit your hardware.
+small models run on CPU. Nerva tiers work by complexity to fit your hardware.
 
 ### Which models can I use?
 Local via **LM Studio** or **Ollama**, **OpenRouter** (`openrouter.py` / `/model`), custom
@@ -35,12 +36,14 @@ version diffs (`v1..vN`) with 1-click rollback, inline margin review comments co
 targeted AI revisions, and live `H011` file-checkpoint diff inspection.
 
 ### Windows, macOS, or Linux?
-All three. **Windows is first-class** (one-click `INSTALL.bat` / `START.bat`); Python 3.12+
-is the floor (see [`COMPATIBILITY.md`](COMPATIBILITY.md)).
+All three. **Windows is first-class** (one-click `INSTALL.bat` / `START.bat`; [what works there and in WSL 2](WINDOWS.md)); Python 3.12+
+is the floor (see [`COMPATIBILITY.md`](COMPATIBILITY.md)). **Apple Silicon (M-series)** is
+supported. On macOS, CI runs only the parts that touch the system itself; the rest is
+checked by the community, and a report from a real run on an M-series Mac is still wanted.
 
 ### Is it multi-user?
 **No — single-user per install** (a deliberate 1.x scope, ratified 2026-09-01 — see
-[`decisions/2026-07-11-single-user-1.0.md`](decisions/2026-07-11-single-user-1.0.md)). A second
+[the decision](decisions/2026-07-11-single-user-1.0.md)). A second
 person gets a second install; per-user isolation is post-1.0 and opens only when a design partner
 needs several distinct people on one shared install.
 
@@ -54,15 +57,15 @@ Add its credentials in **Admin → settings** and enable the plugin. Each channe
 an allowlisted egress policy; disable it to stop all data flow to that provider.
 
 ### What does it cost?
-Jarvis itself is **free and self-hosted**. Local models cost nothing to run. If you opt
+Nerva itself is **free and self-hosted**. Local models cost nothing to run. If you opt
 into a cloud provider, you pay that provider directly for usage.
 
 ### How do I update?
-Windows: double-click **`UPDATE.bat`**. Otherwise `git pull` + reinstall + restart. Schema
+Windows: close Nerva and double-click **`UPDATE.bat`**; run it again if it was cut off ([what it repairs](UPGRADE.md#when-an-update-was-cut-off-h624-h695)). Otherwise `git pull` + reinstall + restart. Schema
 migrations apply automatically. Full steps + version notes: [UPGRADE.md](UPGRADE.md).
 
 ### How do I back up, export, or delete my data?
-**Backup:** `POST /api/admin/backup` (optionally encrypted). **Export:** `POST
+**Backup:** `POST /api/admin/backup` (encrypted; keep a copy of the key it names). **Export:** `POST
 /api/admin/export` (portable bundle, secrets stripped). **Delete:** `POST /api/admin/forget`
 (erases memory, transcripts, vectors, and the graph at rest). Retention TTLs can prune
 automatically.

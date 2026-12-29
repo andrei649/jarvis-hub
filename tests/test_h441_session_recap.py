@@ -10,6 +10,7 @@ the recap on the resume route, /recap in every channel, and the HUD showing it.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import json
 from types import SimpleNamespace
@@ -203,8 +204,11 @@ def test_the_manager_passes_the_tools_down(tmp_path, monkeypatch):
         sessions = {}
         instances = {}
 
-        async def add_turn(self, *args, **kwargs):
+        async def append_turn(self, *args, **kwargs):
             calls.append((args, kwargs))
+
+        async def confirm_turn(self, _appended):        # H426: the save's moment, outside the lock
+            return None
 
     manager.conversation = Conv()
     manager._lock = asyncio.Lock()
@@ -319,7 +323,7 @@ def test_the_post_llm_seam_stores_the_turns_tools():
     async def stop(*a, **k):
         raise RuntimeError("stop after the turn is stored")
 
-    orch._maybe_checkpoint = stop
+    orch._maybe_micro_compact = stop      # in the turn, right behind the save
 
     async def run(tools):
         turn_tools.begin()
@@ -331,8 +335,9 @@ def test_the_post_llm_seam_stores_the_turns_tools():
                                           channel="web", action_taken="", t_classify=0, t_route=0,
                                           t_plugin=0, t_synthesize=0)
 
-    asyncio.run(run(["web_search", "web_fetch"]))
-    asyncio.run(run([]))
+    # In a context of its own: what an earlier test of this process left in a turn's variables is not this turn's.
+    contextvars.Context().run(asyncio.run, run(["web_search", "web_fetch"]))
+    contextvars.Context().run(asyncio.run, run([]))
     assert calls[0][1] == {"agent_id": "jarvis", "tools": ["web_search", "web_fetch"]}
     assert calls[1][1] == {"agent_id": "jarvis"}
 

@@ -183,7 +183,7 @@ def _channel(statuses=()):
 async def test_a_long_reply_arrives_as_ordered_html_chunks():
     channel = _channel()
     text = "\n\n".join(f"Part {i}: " + "word " * 300 for i in range(6))
-    assert await channel.send(text, chat_id=42) is True
+    assert bool(await channel.send(text, chat_id=42)) is True
     posts = channel.client.posts
     assert len(posts) >= 2
     for url, body in posts:
@@ -197,7 +197,7 @@ async def test_a_long_reply_arrives_as_ordered_html_chunks():
 @pytest.mark.asyncio
 async def test_markup_telegram_rejects_is_resent_as_plain_text():
     channel = _channel([400, 200])
-    assert await channel.send("**bold** and `code`", chat_id=7) is True
+    assert bool(await channel.send("**bold** and `code`", chat_id=7)) is True
     posts = channel.client.posts
     assert len(posts) == 2
     assert posts[0][1] == {"chat_id": 7, "text": "<b>bold</b> and <code>code</code>", "parse_mode": "HTML"}
@@ -207,15 +207,15 @@ async def test_markup_telegram_rejects_is_resent_as_plain_text():
 @pytest.mark.asyncio
 async def test_other_failures_and_a_missing_chat_are_false():
     channel = _channel([500])
-    assert await channel.send("hi", chat_id=7) is False
+    assert bool(await channel.send("hi", chat_id=7)) is False
     assert len(channel.client.posts) == 1
     channel = _channel()
-    assert await channel.send("hi") is False
+    assert bool(await channel.send("hi")) is False
     assert channel.client.posts == []
     # A failed chunk stops the sequence: nothing after it is sent out of order.
     channel = _channel([200, 500, 200])
     text = "\n\n".join("p " * 1500 for _ in range(3))
-    assert await channel.send(text, chat_id=7) is False
+    assert bool(await channel.send(text, chat_id=7)) is False
     assert len(channel.client.posts) == 2
 
 
@@ -223,7 +223,7 @@ async def test_other_failures_and_a_missing_chat_are_false():
 async def test_decision_cards_are_sent_as_built():
     channel = _channel()
     card = {"text": "*Decide*", "parse_mode": "Markdown", "reply_markup": {"inline_keyboard": []}}
-    assert await channel.send_card(9, card) is True
+    assert bool(await channel.send_card(9, card)) is True
     assert channel.client.posts[0][1] == {"chat_id": 9, **card}
 
 

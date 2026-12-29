@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import subprocess
@@ -16,18 +17,38 @@ import pytest
 from agents.core.workspace import extract
 from tests.fixtures.workspace import samples
 from tests.fixtures.workspace.doc_helpers import docs_client, upload
+from tests.support.smtp_sink import SmtpSink
 from tests.support.workspace_fixtures import (  # noqa: F401 (ws is a fixture)
     authed,
     db,
     login,
+    make_app,
     seed_company,
     ws,
 )
+from tests.test_workspace_assistant_helpers import ask, ask_stream, new_conversation, parse_sse
+from tests.test_workspace_reports_support import configure_smtp, run_now
 
 _FAKE_ENGINE_PATCH = (
     "from tests.support.workspace_ocr_page import fake_engine; "
     "extract._ocr_engine = lambda: fake_engine; "
 )
+
+
+async def _assert_killed(pid: int) -> None:
+    """The native descendant, which would sleep for 120 s, was killed.
+
+    A killed process shows as running until the scheduler lets it die, and only its
+    own parent can wait for that: on a busy computer it takes some milliseconds.
+    """
+    deadline = time.monotonic() + 2
+    while True:
+        status = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                capture_output=True, check=False).stdout.strip()
+        if not status or status.startswith(b"Z"):
+            return
+        assert time.monotonic() < deadline, f"descendant {pid} is still alive: {status!r}"
+        await asyncio.sleep(0.01)
 
 
 def _owned_script(monkeypatch, script: str) -> None:
@@ -102,7 +123,8 @@ def test_owned_child_launch_is_fixed_argv_without_shell(monkeypatch):
     assert argv == [*extract_process._owned_command(), 'pdf', '1.5', '--owned-ocr']
     assert os.path.isabs(argv[0])
     assert kwargs['cwd'] == extract_process._REPO
-    assert kwargs['env'] == {**env, 'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
+    assert kwargs['env'] == {**env, 'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1',
+                             'OMP_THREAD_LIMIT': '1'}
     assert env['OPENBLAS_NUM_THREADS'] == '16'
     assert kwargs['start_new_session'] is True and kwargs['close_fds'] is True
     assert kwargs['shell'] is False
@@ -581,9 +603,7 @@ async def test_owned_cleanup_survives_dual_enumerator_failure(
         assert not os.path.exists(captured["scratch"])
         assert captured["process"].returncode is not None
         grandchild = int(pid_file.read_text())
-        status = subprocess.run(["ps", "-o", "stat=", "-p", str(grandchild)],
-                                capture_output=True, check=False).stdout.strip()
-        assert not status or status.startswith(b"Z")
+        await _assert_killed(grandchild)
         monkeypatch.setattr(extract_process, "_owned_command", command)
         monkeypatch.setattr(extract_process, "_spawn_owned", spawn)
         monkeypatch.setattr(extract_process, "_session_members", real_members)
@@ -640,9 +660,7 @@ async def test_ocr_owned_group_survives_dual_enumerator_failure_until_kill(
         assert caught.value.code == ("timeout" if mode == "hang_descendant" else "invalid_file")
         assert scratch is not None and not os.path.exists(scratch)
         child = int(pid_file.read_text())
-        status = subprocess.run(["ps", "-o", "stat=", "-p", str(child)],
-                                capture_output=True, check=False).stdout.strip()
-        assert not status or status.startswith(b"Z")
+        await _assert_killed(child)
     finally:
         if pid_file.exists():
             with suppress(ProcessLookupError):
@@ -687,9 +705,7 @@ async def test_owned_ocr_reaps_native_descendants_without_enumeration(
                                          else "invalid_file")
         assert not os.path.exists(captured["scratch"])
         child = int(pid_file.read_text())
-        status = subprocess.run(["ps", "-o", "stat=", "-p", str(child)],
-                                capture_output=True, check=False).stdout.strip()
-        assert not status or status.startswith(b"Z")
+        await _assert_killed(child)
     finally:
         if pid_file.exists():
             with suppress(ProcessLookupError):
@@ -732,9 +748,7 @@ async def test_memory_sampler_failure_kills_owned_native_descendant(monkeypatch,
     assert caught.value.code == "invalid_file"
     assert not os.path.exists(captured["scratch"])
     child = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(child)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(child)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX group identity proof")
@@ -793,9 +807,7 @@ async def test_group_is_signaled_while_original_leader_pid_is_reserved(monkeypat
                       ("wait", captured["process"].pid)]
     assert not os.path.exists(captured["scratch"])
     native = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(native)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(native)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX owned launch proof")
@@ -871,9 +883,7 @@ async def test_orphaned_native_child_is_reaped_after_worker_exits(monkeypatch, t
         await extract.extract_document(b"x", "pdf", timeout=0.5)
     assert caught.value.code == "timeout"
     grandchild = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(grandchild)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(grandchild)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX descendant proof")
@@ -894,9 +904,7 @@ async def test_early_worker_failure_reaps_native_descendant_and_scratch(monkeypa
     assert caught.value.code == "invalid_file"
     assert not os.path.exists(captured["scratch"])
     grandchild = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(grandchild)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(grandchild)
     monkeypatch.setattr(extract_process, "_owned_command", command)
     monkeypatch.setattr(extract_process, "_spawn_owned", spawn)
     assert (await extract.extract_document(samples.build_docx(), "docx")).char_count > 0
@@ -925,9 +933,7 @@ async def test_cancellation_reaps_native_descendant(monkeypatch, tmp_path):
         await task
     assert not os.path.exists(captured["scratch"])
     grandchild = int(pid_file.read_text())
-    status = subprocess.run(["ps", "-o", "stat=", "-p", str(grandchild)],
-                            capture_output=True, check=False).stdout.strip()
-    assert not status or status.startswith(b"Z")
+    await _assert_killed(grandchild)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX session accounting proof")
@@ -996,6 +1002,339 @@ def test_scanned_pdf_upload_retrieval_original_and_reindex(ws, monkeypatch):
         assert not conn.execute("SELECT 1 FROM chunks WHERE text = 'stale'").fetchone()
     finally:
         conn.close()
+
+
+@pytest.fixture
+def scans(ws, monkeypatch):
+    """A signed-in member whose scans are read page by page from ``read_as``."""
+    from fastapi.testclient import TestClient
+
+    from agents.core.routers import (
+        workspace_auth,
+        workspace_chat,
+        workspace_documents,
+        workspace_reports,
+    )
+
+    _owned_script(monkeypatch, (
+        "import sys; from agents.core.workspace import extract; " + _FAKE_ENGINE_PATCH +
+        "from agents.core.workspace.extract_process import _worker; _worker()"))
+    conn = db()
+    company = seed_company(conn)
+    client = TestClient(make_app(workspace_auth.router, workspace_documents.router,
+                                 workspace_chat.router, workspace_reports.router))
+    csrf = login(client, company.member_a.email)
+
+    def read_as(*pages: str) -> None:
+        monkeypatch.setenv("NERVA_TEST_OCR_PAGES", json.dumps(pages))
+
+    def cited(question: str) -> tuple[dict, dict]:
+        """Ask in a new conversation; the answer and its citation as a later visit reads them."""
+        conversation = new_conversation(client, csrf, company.dept_a)
+        asked = ask(client, csrf, conversation, question)
+        assert asked.status_code == 201, asked.text
+        read = client.get(f"/api/workspace/conversations/{conversation}").json()["messages"][-1]
+        assert read["citations"] == asked.json()["assistant_message"]["citations"]
+        [citation] = read["citations"]
+        return read, citation
+
+    yield SimpleNamespace(conn=conn, company=company, client=client, csrf=csrf, ws=ws,
+                          read_as=read_as, cited=cited)
+    conn.close()
+
+
+def test_an_answer_from_page_two_of_a_scan_cites_that_page_and_its_original(scans):
+    from agents.core.workspace import retrieval
+
+    first = "Contract de livrare. Partile stabilesc termenul de livrare la zece zile."
+    second = "Penalitatea pentru livrare cu intarziere este de 0,15% pe zi."
+    originals = {}
+    for title, pages in (("Contract scanat", (first, second)),
+                         ("Alt contract scanat", ("Contract de livrare vechi.", "Anexa fara sume."))):
+        scans.read_as(*pages)
+        data = samples.build_blank_pdf(2) + f"\n% {title}\n".encode()
+        response = upload(scans.client, scans.csrf, scans.company.dept_a, "scan.pdf", data, title=title)
+        document = response.json()
+        assert (document["status"], document["page_count"]) == ("ready", 2), response.text
+        originals[document["id"]] = (title, data)
+    contract = next(iter(originals))
+
+    question = "Ce penalitate se plateste pentru livrare cu intarziere?"
+    found = retrieval.search(scans.conn, department_ids=[scans.company.dept_a],
+                             include_company=False, query=question)
+    assert (found[0].document_id, found[0].page, found[0].text) == (contract, 2, second)
+    assert len({(hit.document_id, hit.page) for hit in found}) > 1, "other pages compete"
+
+    answer, citation = scans.cited(question)
+    assert "0,15% pe zi" in answer["content"]
+    assert (citation["document_id"], citation["title"], citation["page"], citation["excerpt"]) == (
+        contract, "Contract scanat", 2, second)
+    assert citation["chunk_id"] == found[0].chunk_id and citation["can_open"] is True
+    download = scans.client.get(f"/api/workspace/documents/{citation['document_id']}/file")
+    assert (download.status_code, download.content) == (200, originals[contract][1])
+    assert download.content != originals[max(originals)][1]
+
+
+def test_a_reindexed_invoice_scan_gives_a_products_amount_its_page_and_its_original(scans):
+    from agents.core.workspace import retrieval
+
+    # What the OCR reader returns for a checked invoice table (see the invoice tests above).
+    table = ("| Produs | Cantitate | Pret | Valoare |\n"
+             "| Hartie copiator | 10 | 25,00 | 250,00 |\n"
+             "| Toner negru | 2 | 180,50 | 361,00 |\n"
+             "Total 611,00")
+    original = samples.build_blank_pdf(2)
+    scans.read_as("Factura 104. Furnizor: Exemplu SRL.", "pagina ilizibila")
+    uploaded = upload(scans.client, scans.csrf, scans.company.dept_a, "factura.pdf", original,
+                      title="Factura 104").json()
+    assert (uploaded["status"], uploaded["page_count"]) == ("ready", 2)
+
+    def search(product: str):
+        return retrieval.search(scans.conn, department_ids=[scans.company.dept_a],
+                                include_company=False, query=product)
+
+    assert search("toner") == []
+    scans.read_as("Factura 104. Furnizor: Exemplu SRL.", table)
+    reindexed = scans.client.post(f"/api/workspace/documents/{uploaded['id']}/reindex",
+                                  headers=authed(scans.client, scans.csrf)).json()
+    assert (reindexed["id"], reindexed["status"], reindexed["page_count"]) == (
+        uploaded["id"], "ready", 2)
+
+    for product, row in (("toner", "| Toner negru | 2 | 180,50 | 361,00 |"),
+                         ("hartie", "| Hartie copiator | 10 | 25,00 | 250,00 |")):
+        [hit] = search(product)
+        assert (hit.document_id, hit.page) == (uploaded["id"], 2)
+        assert row in hit.text.splitlines(), "the amount stays on its product's row"
+
+    _, citation = scans.cited("Care este valoarea pentru toner negru?")
+    assert "| Toner negru | 2 | 180,50 | 361,00 |" in scans.ws.engine.calls[-1]["prompt"]
+    assert (citation["document_id"], citation["title"], citation["page"]) == (
+        uploaded["id"], "Factura 104", 2)
+    assert "| Toner negru | 2 | 180,50 | 361,00 |" in citation["excerpt"]
+    assert citation["can_open"] is True
+    download = scans.client.get(f"/api/workspace/documents/{citation['document_id']}/file")
+    assert (download.status_code, download.content) == (200, original)
+    assert download.headers["content-type"].startswith("application/pdf")
+
+
+# ── "Read from a scan. Check figures against the page." ─────────────────────────────
+
+SCAN_NOTE = {"ro": "Citit dintr-o scanare. Verifică cifrele pe pagină.",
+             "en": "Read from a scan. Check figures against the page."}
+SCANNED_FEE = "Penalitatea pentru intarziere este de 0,15% pe zi."
+TYPED_LEAVE = "Concediul anual este de 21 de zile lucratoare."
+
+
+def _typed_then_scanned_pdf(*lines: str) -> bytes:
+    """One page with a text layer, then one page without."""
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    writer.add_page(PdfReader(io.BytesIO(samples.build_pdf([lines]))).pages[0])
+    writer.add_page(PdfReader(io.BytesIO(samples.build_blank_pdf(1))).pages[0])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def _add(scans, title: str, data: bytes) -> dict:
+    response = upload(scans.client, scans.csrf, scans.company.dept_a, f"{title}.pdf", data, title=title)
+    assert response.status_code == 201 and response.json()["status"] == "ready", response.text
+    return response.json()
+
+
+def _shown(scans, document_id: int) -> dict:
+    """The document as its own page and the list show it (they must agree)."""
+    detail = scans.client.get(f"/api/workspace/documents/{document_id}").json()
+    listed = {d["id"]: d for d in scans.client.get("/api/workspace/documents").json()["documents"]}
+    assert listed[document_id]["ocr"] == detail["ocr"]
+    return detail
+
+
+def _reindex(scans, document_id: int) -> dict:
+    return scans.client.post(f"/api/workspace/documents/{document_id}/reindex",
+                             headers=authed(scans.client, scans.csrf)).json()
+
+
+def test_the_document_api_says_which_documents_were_read_from_a_scan(scans):
+    scans.read_as(SCANNED_FEE)
+    scan = _add(scans, "Contract scanat", samples.build_blank_pdf(1))
+    typed = _add(scans, "Regulament", samples.build_pdf([[TYPED_LEAVE]]))
+    scans.read_as("nefolosit", "Semnaturi si stampile")
+    mixed = _add(scans, "Contract cu anexa", _typed_then_scanned_pdf("Contract nou."))
+    assert (scan["ocr"], typed["ocr"], mixed["ocr"]) == (True, False, True)
+    for document in (scan, typed, mixed):
+        assert _shown(scans, document["id"])["ocr"] is document["ocr"]
+    scans.read_as(SCANNED_FEE)
+    assert _reindex(scans, scan["id"])["ocr"] is True
+    assert _reindex(scans, typed["id"])["ocr"] is False
+
+
+def test_every_reading_of_a_citation_from_a_scan_says_so(scans):
+    scans.read_as(SCANNED_FEE)
+    scan = _add(scans, "Contract scanat", samples.build_blank_pdf(1))
+    _add(scans, "Regulament", samples.build_pdf([[TYPED_LEAVE]]))
+    _, typed = scans.cited("Cate zile are concediul anual?")
+    assert (typed["title"], typed["ocr"]) == ("Regulament", False)
+
+    answer, citation = scans.cited("Ce penalitate se plateste pentru intarziere?")
+    assert (citation["document_id"], citation["ocr"]) == (scan["id"], True)
+    rated = scans.client.post(f"/api/workspace/messages/{answer['id']}/feedback", json={"value": 1},
+                              headers=authed(scans.client, scans.csrf)).json()["message"]
+    assert rated["citations"] == [citation]
+    _, body = ask_stream(scans.client, scans.csrf, new_conversation(
+        scans.client, scans.csrf, scans.company.dept_a), "Ce penalitate se plateste pentru intarziere?")
+    events = dict(parse_sse(body))
+    assert [c["ocr"] for c in events["sources"]["citations"]] == [True]
+    assert [c["ocr"] for c in events["done"]["assistant_message"]["citations"]] == [True]
+
+    # The figure in the answer still came from a scan when its document is unreadable or gone.
+    conversation = f"/api/workspace/conversations/{answer['conversation_id']}"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("NERVA_WORKSPACE_OCR", "0")
+        failed = _reindex(scans, scan["id"])
+    assert (failed["status"], failed["error"], failed["ocr"]) == ("failed", "no_text", False)
+    assert scans.client.get(conversation).json()["messages"][-1]["citations"][0]["ocr"] is True
+    assert scans.client.delete(f"/api/workspace/documents/{scan['id']}",
+                               headers=authed(scans.client, scans.csrf)).status_code == 204
+    [kept] = scans.client.get(conversation).json()["messages"][-1]["citations"]
+    assert (kept["ocr"], kept["can_open"]) == (True, False)
+
+
+def test_a_report_built_on_a_scan_says_so_on_its_page_in_its_files_and_in_its_email(scans):
+    from agents.core.workspace import reports
+
+    member = scans.company.member_a
+    scans.read_as(SCANNED_FEE)
+    _add(scans, "Contract scanat", samples.build_blank_pdf(1))
+    _add(scans, "Regulament", samples.build_pdf([[TYPED_LEAVE]]))
+    scans.ws.engine.reply = lambda *, system, prompt: " ".join(
+        f"{line} [{prompt[:prompt.index(line)].count('<source id=')}]" for line in (SCANNED_FEE, TYPED_LEAVE))
+    report_id = reports.create_report(scans.conn, member, {
+        "department_id": scans.company.dept_a, "name": "Contracte",
+        "instructions": "Rezuma penalitatea pentru intarziere si concediul anual."})
+    with SmtpSink() as sink:
+        configure_smtp(scans.conn, sink.port)
+        scans.conn.execute(
+            "UPDATE reports SET delivery_emails_json = ?, delivery_status = 'approved', "
+            "delivery_approved_json = ? WHERE id = ?", ('["sef@client.ro"]', '["sef@client.ro"]', report_id))
+        run_id = reports.start_manual_run(scans.conn, member, report_id)
+        run_now(run_id)
+        sink.wait_for(1)
+        [mail] = sink.messages
+    run = scans.client.get(f"/api/workspace/report-runs/{run_id}").json()
+    assert {c["title"]: c["ocr"] for c in run["citations"]} == {"Contract scanat": True, "Regulament": False}
+    number = next(c["n"] for c in run["citations"] if c["ocr"])
+
+    for locale, note in SCAN_NOTE.items():
+        scans.conn.execute("UPDATE users SET locale = ? WHERE id = ?", (locale, member.id))
+        for kind in ("md", "html"):
+            text = scans.client.get(f"/api/workspace/report-runs/{run_id}/export?format={kind}").text
+            assert text.count(note) == 1
+            assert f"[{number}] Contract scanat, p. 1. {note}" in text
+    # A request that matches no text is written from the first passages, marked the same way.
+    other = reports.start_manual_run(scans.conn, member, reports.create_report(scans.conn, member, {
+        "department_id": scans.company.dept_a, "name": "Tot", "instructions": "xyzzy"}))
+    run_now(other)
+    opening = scans.client.get(f"/api/workspace/report-runs/{other}").json()["citations"]
+    assert {c["title"]: c["ocr"] for c in opening} == {"Contract scanat": True, "Regulament": False}
+
+    # The email has no list of sources, so it names the scanned ones itself.
+    owner_note = f"[{number}] Contract scanat, p. 1. {SCAN_NOTE['ro']}"
+    assert owner_note in mail.part("plain") and owner_note in mail.part("html")
+    assert "Regulament" not in mail.part("plain")
+
+
+def test_scans_read_before_the_upgrade_are_recognised_after_it(scans, monkeypatch):
+    from agents.core.workspace import db as workspace_db
+    from agents.core.workspace import scheduler
+
+    scans.read_as(SCANNED_FEE)
+    scan = _add(scans, "Contract scanat", samples.build_blank_pdf(1))
+    scans.read_as("nefolosit", "Semnaturi si stampile")
+    mixed = _add(scans, "Contract cu anexa", _typed_then_scanned_pdf("Contract nou."))
+    typed = _add(scans, "Regulament", samples.build_pdf([[TYPED_LEAVE]]))
+    monkeypatch.setenv("NERVA_WORKSPACE_OCR", "0")
+    blank_page = _add(scans, "Pagina goala", _typed_then_scanned_pdf("Anexa fara scanare."))
+    answer, _ = scans.cited("Ce penalitate se plateste pentru intarziere?")
+
+    # Back to what a version 8 database holds: no column, no mark in the stored citation.
+    scans.conn.execute("UPDATE messages SET citations_json = json_remove(citations_json, '$[0].ocr')")
+    scans.conn.execute("ALTER TABLE documents DROP COLUMN ocr")
+    scans.conn.execute("PRAGMA user_version = 8")
+    upgraded = workspace_db.connect()
+    assert upgraded.execute("PRAGMA user_version").fetchone()[0] == workspace_db.schema_version() == 9
+    upgraded.close()
+    monkeypatch.setenv("NERVA_WORKSPACE_OCR", "1")  # looking at an old file must not OCR it
+    before = {row["id"]: row["updated_at"] for row in scans.conn.execute("SELECT * FROM documents")}
+
+    asyncio.run(scheduler.WorkspaceScheduler().tick())
+    assert {d["title"]: _shown(scans, d["id"])["ocr"] for d in (scan, mixed, typed, blank_page)} == {
+        "Contract scanat": True, "Contract cu anexa": True, "Regulament": False, "Pagina goala": False}
+    read = scans.client.get(f"/api/workspace/conversations/{answer['conversation_id']}").json()
+    assert read["messages"][-1]["citations"][0]["ocr"] is True
+    # Only the mark changed, and the next tick has nothing left to read.
+    assert before == {row["id"]: row["updated_at"] for row in scans.conn.execute("SELECT * FROM documents")}
+
+    async def never(*args, **kwargs):
+        pytest.fail("a settled document was read again")
+
+    monkeypatch.setattr(extract, "extract_document", never)
+    asyncio.run(scheduler.WorkspaceScheduler().tick())
+
+
+@pytest.mark.parametrize("change", ["read again without OCR", "deleted"])
+def test_an_older_citation_from_a_scan_keeps_its_mark_when_the_document_changes(scans, monkeypatch, change):
+    from agents.core.workspace import reports
+
+    member = scans.company.member_a
+    scans.read_as("nefolosit", SCANNED_FEE)
+    mixed = _add(scans, "Contract cu anexa", _typed_then_scanned_pdf("Contract nou."))
+    answer, _ = scans.cited("Ce penalitate se plateste pentru intarziere?")
+    run_id = reports.start_manual_run(scans.conn, member, reports.create_report(scans.conn, member, {
+        "department_id": scans.company.dept_a, "name": "Contracte", "instructions": "penalitate intarziere"}))
+    run_now(run_id)
+    # Stored before schema 9: no mark of their own.
+    for table in ("messages", "report_runs"):
+        for row in scans.conn.execute(f"SELECT id, citations_json FROM {table}").fetchall():
+            older = [{k: v for k, v in c.items() if k != "ocr"} for c in json.loads(row["citations_json"])]
+            scans.conn.execute(f"UPDATE {table} SET citations_json = ? WHERE id = ?",
+                               (json.dumps(older, ensure_ascii=False), row["id"]))
+
+    def marks() -> list[bool]:
+        read = scans.client.get(f"/api/workspace/conversations/{answer['conversation_id']}").json()
+        run = scans.client.get(f"/api/workspace/report-runs/{run_id}").json()
+        return [c["ocr"] for c in read["messages"][-1]["citations"] + run["citations"][:1]]
+
+    assert marks() == [True, True]
+    if change == "deleted":
+        assert scans.client.delete(f"/api/workspace/documents/{mixed['id']}",
+                                   headers=authed(scans.client, scans.csrf)).status_code == 204
+    else:
+        monkeypatch.setenv("NERVA_WORKSPACE_OCR", "0")
+        again = _reindex(scans, mixed["id"])
+        assert (again["status"], again["ocr"]) == ("ready", False)
+    assert marks() == [True, True]
+
+
+def test_an_old_document_that_cannot_be_read_again_is_tried_once_and_left_as_it_is(scans, monkeypatch):
+    from agents.core.workspace import documents, scheduler
+
+    scans.read_as(SCANNED_FEE)
+    scan = _add(scans, "Contract scanat", samples.build_blank_pdf(1))
+    scans.conn.execute("UPDATE documents SET ocr = NULL")
+    documents.file_path(scan["id"]).unlink()
+    tries = []
+    read_back = documents._read_again
+    monkeypatch.setattr(documents, "_read_again", lambda row: tries.append(row["id"]) or read_back(row))
+    ticking = scheduler.WorkspaceScheduler()
+    for _ in range(2):
+        asyncio.run(ticking.tick())
+    assert tries == [scan["id"]]
+    shown = _shown(scans, scan["id"])
+    assert (shown["status"], shown["ocr"]) == ("ready", False) and SCANNED_FEE in shown["preview"]
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")

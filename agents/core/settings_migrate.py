@@ -106,8 +106,8 @@ class Change:
         return asdict(self)
 
 
-def _read_store(path) -> tuple[dict[tuple[str, str], Any], set[str], bool] | None:
-    """``(raw values, applied migration names, switches observed)`` from the store at
+def _read_store(path) -> tuple[dict[tuple[str, str], Any], set[str], frozenset[tuple[str, str]]] | None:
+    """``(raw values, applied migration names, switch rows observed)`` from the store at
     *path*, read-only; None when there is no store. Raises ``sqlite3.Error`` when the
     file is not a readable store (the caller names it; nothing is guessed)."""
     from pathlib import Path
@@ -126,7 +126,12 @@ def _read_store(path) -> tuple[dict[tuple[str, str], Any], set[str], bool] | Non
         from agents.core import settings_ladder
 
         applied.add(f"schema_version:{settings_ladder.stamped_version(conn)}")   # H258: read with the rest
-        return values, applied, _SKILL_SWITCH_TABLE in tables
+        observed = _SKILL_SWITCH_ROWS if _SKILL_SWITCH_TABLE in tables else frozenset()
+        from agents.core.skills import switches
+
+        if observed and switches.scopes_watched(conn):      # H204: kept from their first read on
+            observed |= {(switches.CATEGORY, key) for key in switches.SCOPE_KEYS}
+        return values, applied, observed
     finally:
         conn.close()
 
@@ -152,12 +157,14 @@ def plan(path=None, table: tuple[RetiredModel, ...] | None = None) -> list[Chang
         if name in values or name in seen:      # DEFAULTS declares a few keys twice; one row
             continue
         seen.add(name)
-        if switches_observed and name in _SKILL_SWITCH_ROWS:
+        if name in switches_observed:
             changes.append(Change(".".join(name), "kept", None, None,
                                   "a skill switch row the switches have observed is never reseeded "
                                   "(H329: a missing one is reported, see `nerva skills list`)"))
             continue
-        changes.append(Change(".".join(name), "seed", None, spec["value"], "new in this build"))
+        carried = values.get(settings_db.SPLIT_FROM.get(name), _MISSING)
+        changes.append(Change(".".join(name), "seed", None, spec["value"] if carried is _MISSING else carried,
+                              "new in this build"))
     ladder = _ladder_plan(values, applied)
     if any(c.kind == "refused" for c in ladder):
         # review M5: a store the ladder refuses gets no value migration at all
@@ -252,7 +259,7 @@ def _apply_fenced(changes: list[Change]) -> list[Change]:
                     cur = conn.execute(
                         "INSERT OR IGNORE INTO settings (category, key, value, label, kind, opts) "
                         "VALUES (?,?,?,?,?,?)",
-                        (category, key, json.dumps(spec["value"]), spec["label"], spec["kind"],
+                        (category, key, json.dumps(change.after), spec["label"], spec["kind"],
                          json.dumps(spec.get("opts", []))))
                 elif change.kind in ("default", "retired"):
                     cur = conn.execute(

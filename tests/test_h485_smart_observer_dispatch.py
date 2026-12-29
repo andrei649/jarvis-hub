@@ -16,7 +16,7 @@ from agents.core.autonomy.approval_judge import ApprovalJudge
 from agents.core.autonomy.mediation import DetachedHMACSigner
 from agents.core.autonomy.queue import TaskQueue, TaskStatus
 from agents.core.autonomy.task_approval_judge import TaskApprovalJudge
-from agents.core.extensions.events import EXTENSION_EVENTS, ExtensionEventBus
+from agents.core.extensions.events import EXTENSION_EVENTS, SMART_EVENTS, ExtensionEventBus
 from agents.core.llm.base import LMStudioBackend
 from agents.core.llm.egress import llm_async_client
 
@@ -30,6 +30,7 @@ def isolated_settings(monkeypatch, tmp_path):
     monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_PROVIDER", "lm-studio")
     monkeypatch.setenv("JARVIS_ROLE_APPROVAL_JUDGE_BASE_URL", "http://localhost:1234")
     monkeypatch.setenv("JARVIS_SMART_APPROVALS", "1")
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "1")   # without it the guardian approves nothing
     monkeypatch.delenv("JARVIS_SMART_APPROVAL_POLICY", raising=False)
     monkeypatch.delenv("JARVIS_SMART_APPROVAL_DENY", raising=False)
 
@@ -84,10 +85,18 @@ async def _drain(adapter):
         await asyncio.sleep(0)
 
 
+def _of_the_guardian(name: str) -> bool:
+    """Whether the event is one of the pair that these tests follow. The request that the guardian
+    sends to its model is told as well, as ``model.*`` (tests/test_h567_lifecycle_events.py)."""
+    return name in SMART_EVENTS
+
+
 def _events(monkeypatch, on_emit=None):
     seen = []
 
     def emit(name, **fields):
+        if not _of_the_guardian(name):
+            return None
         seen.append((name, dict(fields)))
         if on_emit is not None:
             on_emit(name, fields)
@@ -193,7 +202,8 @@ async def test_observation_failure_never_changes_guardian_result(queue, monkeypa
     events = []
 
     def emit(name, **fields):
-        events.append(name)
+        if _of_the_guardian(name):
+            events.append(name)
         if failure == "raise":
             raise RuntimeError("secret scanner or observer failed: private data")
         return None
@@ -250,6 +260,8 @@ async def test_delivery_hang_is_async_and_does_not_delay_decision(queue, monkeyp
     deliveries = []
 
     def emit(name, **fields):
+        if not _of_the_guardian(name):
+            return None
         deliveries.append(asyncio.create_task(delivery.wait()))
         return {"event": name, "delivered": ["fixture"], "dropped": 0}
 
@@ -468,8 +480,8 @@ async def test_real_bound_bus_delivers_scanned_pair_without_grant_authority(queu
         def __init__(self):
             self.events = []
 
-        def observers(self, _event):
-            return ("observer",)
+        def observers(self, event):
+            return ("observer",) if _of_the_guardian(event) else ()
 
         async def observe(self, _extension_id, event, payload):
             self.events.append((event, payload))
@@ -499,3 +511,24 @@ async def test_real_bound_bus_delivers_scanned_pair_without_grant_authority(queu
     assert queue.approval_judgement(
         task_id, queue.approval_snapshot_digest(queue.get(task_id))
     )["decision"] == "deny"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wanted, heard", [({"approval.smart.decided"}, ["approval.smart.decided"]), (set(), [])])
+async def test_a_webhook_hears_the_decision_when_no_extension_is_there(queue, monkeypatch, wanted, heard):
+    """H409: the hub as it is delivered has no extension bus and no owner hook that watches."""
+    from collections import deque
+
+    from agents.core.outbound_webhooks import OUTBOUND
+
+    monkeypatch.setattr(EXTENSION_EVENTS, "bus", None)
+    monkeypatch.setattr(OUTBOUND, "_wanted", frozenset(wanted))
+    monkeypatch.setattr(OUTBOUND, "_new", deque())
+
+    async def handler(_request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "APPROVE"}}]})
+
+    _judge, adapter = _wire(queue, handler)
+    adapter.schedule(_blocked(queue))
+    await _drain(adapter)
+    assert [event for event, _fields, _at in OUTBOUND._new] == heard

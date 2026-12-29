@@ -30,6 +30,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agents.core.persistence.shared_file import one_writer, use_wal
+from agents.core.security.store_seal import SealedConnection, seal_earlier
+
 KEY_PREFIX = "nrv-"
 RESPONSE_TTL_SECONDS = 30 * 24 * 3600
 #: stored responses kept per key (the oldest go first)
@@ -78,7 +81,7 @@ class OpenAIApiStore:
         self._memory: sqlite3.Connection | None = None
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        with self._connect() as conn, one_writer(conn):
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS keys ("
                 " key_id TEXT PRIMARY KEY, name TEXT NOT NULL, digest TEXT NOT NULL UNIQUE,"
@@ -97,6 +100,7 @@ class OpenAIApiStore:
                 " created_at REAL NOT NULL, body TEXT NOT NULL)")
             conn.execute("CREATE INDEX IF NOT EXISTS responses_created ON responses (created_at)")
             conn.execute("CREATE INDEX IF NOT EXISTS responses_key ON responses (key_id, created_at)")
+            seal_earlier(conn, "openai_api.db")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -105,9 +109,10 @@ class OpenAIApiStore:
                 self._memory = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
             yield self._memory
             return
-        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+        conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None,
+                               factory=SealedConnection)
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            use_wal(conn, BUSY_TIMEOUT_SECONDS)
             yield conn
         finally:
             conn.close()

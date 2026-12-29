@@ -7,6 +7,7 @@ RUNNING human task, current configuration and physical effect checks do.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -14,13 +15,15 @@ import os
 import stat
 from pathlib import Path
 
+from . import remote_checkpoint, worktrees
+from .autonomy.queue import KernelRefused
 from .checkpoint_inventory import CheckpointInventory
 from .checkpoint_maintenance import CheckpointMaintenance
 from .checkpoint_operations import CheckpointOperationStore
 from .checkpoint_selection import CheckpointSelection
 from .checkpoint_windows_write import is_reparse_or_link, stat_file_ids
 from .commands import Principal
-from .file_checkpoint_history import FileCheckpointHistory
+from .file_checkpoint_history import MAX_NAMED_SKIPS, FileCheckpointHistory
 from .file_tools import FileScope, SnapshotStore
 from .kernel import Action, Verdict, kernel_enabled
 from .memory import persistence
@@ -30,11 +33,27 @@ logger = logging.getLogger("jarvis.checkpoint_controller")
 CHECKPOINT_KINDS = ("checkpoint.restore", "checkpoint.maintenance")
 _OWNER = Principal(channel="web", admin=True)
 _MACHINE = frozenset({"", "policy", "system", "kernel", "auto", "worker", "scheduler",
-                      "smart_approval", "owner_once", "consent"})
+                      "smart_approval", "owner_once", "consent", "session_grant"})
+_CHANGED_SINCE = ("Nothing was changed: what is there now is not what this checkpoint left. Undo the newer checkpoint of "
+                  "it first, or ask again with --force to replace what is there now.")
+#: H442: why a file on another machine waits for --force.
+_HELD_BACK = {
+    "changed_since_checkpoint": _CHANGED_SINCE,
+    "not_seen_after_the_command": ("Nothing was changed: the files could not be read after the command, so nobody can tell its "
+                                   "changes from later ones. Ask again with --force to put the kept files back all the same."),
+    "overlapping_commands": ("Nothing was changed: another command ran in this folder at the same time, so its changes are in "
+                             "here too. Ask again with --force to put the kept files back all the same."),
+    "cannot_be_read_now": ("Nothing was changed: what is there now cannot be kept first (a link, a folder, a file that is too "
+                           "large or may not be read), so it is not replaced. Move it away on that machine, then ask again "
+                           "with --force."),
+    "new_since_checkpoint": ("Nothing was changed: these files were not there before the command, and it is not known who made "
+                             "them. To remove one, ask again with --force and --path."),
+}
 
 
-def _refused(reason: str, *, unavailable: bool = False) -> dict:
-    return {"ok": False, "status": "unavailable" if unavailable else "refused", "reason": reason}
+def _refused(reason: str, *, unavailable: bool = False, detail: str = "") -> dict:
+    return {"ok": False, "status": "unavailable" if unavailable else "refused", "reason": reason,
+            **({"detail": detail} if detail else {})}
 
 
 def _scope() -> FileScope:
@@ -72,6 +91,15 @@ class CheckpointController:
             return None, None
         return worker, queue
 
+    def _why_unavailable(self) -> str:
+        """The switches a restore still needs on this hub, by name, or that they are all on."""
+        from .autonomy.file_undo import missing_switches, switches_sentence
+
+        mode = getattr(getattr(self.orch, "autonomy_queue", None), "mediation_mode", None)
+        needs = switches_sentence(missing_switches(mode if isinstance(mode, str) else None))
+        return (f"{needs}. Nothing was changed." if needs else
+                "The approval queue of this hub is not ready; look in the hub's log. Nothing was changed.")
+
     async def _ticket(self, sid):
         memory = self.orch.memory
         clock = self.orch.checkpoints.clock_snapshot(sid)
@@ -83,7 +111,7 @@ class CheckpointController:
         CheckpointInventory._authorize(principal)  # Before configuration, store or session probes.
         worker, queue = self._runtime()
         if worker is None or not callable(getattr(self.orch, "turn_lease", None)):
-            return _refused("approval_executor_unavailable", unavailable=True)
+            return _refused("approval_executor_unavailable", unavailable=True, detail=self._why_unavailable())
         if type(query) is not dict or query.get("action") not in {"restore", "prune", "clear", "clear-legacy"}:
             return _refused("invalid_action")
         if type(query.get("force")) is not bool:
@@ -107,7 +135,17 @@ class CheckpointController:
                         CheckpointSelection(snapshots, scope).plan, principal, query.get("identifier"),
                         project=query.get("project"), paths=query.get("paths"), force=query["force"])
                     if plan.get("ok") is not True:
-                        return _refused(plan.get("reason", "checkpoint_unavailable"))
+                        reason = plan.get("reason", "checkpoint_unavailable")
+                        return _refused(reason, detail=plan.get("storage_plan", {}).get("detail")
+                                        or (_CHANGED_SINCE if reason == "changed_since_checkpoint" else ""))
+                    held_back = [item for item in plan["storage_plan"].get("paths", ()) if item["reason"] != "ready"]
+                    if held_back and plan["storage_plan"]["eligible"] == 0:
+                        # H643: nothing is left that this could take back without losing a later change.
+                        reason = held_back[0]["reason"]
+                        return {**_refused(reason, detail=_HELD_BACK.get(reason, "")
+                                           if not query["force"] or reason in {"new_since_checkpoint", "cannot_be_read_now"}
+                                           else ""),
+                                "paths": [item["path"] for item in held_back[:MAX_NAMED_SKIPS]], "skipped": len(held_back)}
                     ticket_memory = self.orch.memory
                     ticket = await self._ticket(sid)
                     intent.update(checkpoint_id=plan["checkpoint_id"], plan=_json_copy(plan),
@@ -123,6 +161,10 @@ class CheckpointController:
                                "force": query["force"],
                                "instruction_sensitive_paths": plan["instruction_sensitive_paths"],
                                "skipped": storage.get("skipped", 0),
+                               "skipped_paths": [item["path"] for item in held_back[:MAX_NAMED_SKIPS]],
+                               "branch": plan["branch"],
+                               **({"branch_now": plan["branch_now"]}
+                                  if plan["branch_now"] != plan["branch"] else {}),
                                "conversation_removed_turns": intent["rewind"]["removed_turns"]}
                 else:
                     plan = await asyncio.to_thread(
@@ -168,6 +210,8 @@ class CheckpointController:
                     return {**_refused("operation_binding_failed"), "task_id": task_id}
                 return {"ok": True, "status": "queued", "task_id": task_id,
                         "request_id": record["request_id"], "preview": preview}
+        except KernelRefused as exc:
+            return {**_refused("kernel_denied"), "detail": str(exc)}
         except Exception as exc:  # noqa: BLE001 — dependency failures must never fall through to effects
             logger.warning("Checkpoint request refused (%s)", type(exc).__name__)
             return _refused("checkpoint_request_refused")
@@ -217,7 +261,7 @@ class CheckpointController:
     async def execute(self, task) -> dict:
         worker, queue = self._runtime()
         if worker is None:
-            return _refused("approval_executor_unavailable")
+            return _refused("approval_executor_unavailable", detail=self._why_unavailable())
         if (getattr(task, "kind", None) not in CHECKPOINT_KINDS
                 or type(getattr(task, "id", None)) is not int or task.id <= 0
                 or task.status != "running" or task.agent != "owner"
@@ -290,11 +334,17 @@ class CheckpointController:
                     try:
                         if [str(root) for root in _scope().roots] != intent["configured_roots"]:
                             return False
-                        if ticket is not None:
+                        if ticket is not None and remote_checkpoint.split_root(intent["plan"]["root"]):
+                            if (not remote_checkpoint.allowed_now(intent["plan"]["root"], intent["plan"]["root_dev"])
+                                    or not self._tail_current(ticket, ticket_memory, ticket_checkpoints)):
+                                return False
+                        elif ticket is not None:
                             root = Path(intent["plan"]["root"])
                             info = os.stat(root, follow_symlinks=False)
                             if (not stat.S_ISDIR(info.st_mode) or is_reparse_or_link(root)
-                                    or stat_file_ids(info) != (intent["plan"]["root_dev"], intent["plan"]["root_ino"])):
+                                    or stat_file_ids(info) != (intent["plan"]["root_dev"], intent["plan"]["root_ino"])
+                                    or (intent["plan"]["tree_mark"] is not None and
+                                        worktrees.checkout_label(root)[1] != intent["plan"]["tree_mark"])):
                                 return False
                             if not self._tail_current(ticket, ticket_memory, ticket_checkpoints):
                                 return False
@@ -312,16 +362,20 @@ class CheckpointController:
                     return {**claim["result"], "replay": True}
                 claimed = True
                 if intent["action"] == "restore":
-                    history = FileCheckpointHistory(snapshots, FileScope([intent["plan"]["root"]]))
+                    away = remote_checkpoint.split_root(intent["plan"]["root"]) is not None
+                    history = (remote_checkpoint.RemoteCheckpointHistory(snapshots) if away else
+                               FileCheckpointHistory(snapshots, FileScope([intent["plan"]["root"]])))
                     ident = intent["checkpoint_id"]
                     kwargs = {"force": intent["force"], "effect_check": effect_current,
                               "expected_current": (intent["plan"]["storage_plan"].get("current")
                                                    if intent["force"] else None)}
-                    if ident.startswith("file:"):
-                        filesystem = await asyncio.to_thread(history.restore, int(ident[5:]), **kwargs)
-                    else:
-                        filesystem = await asyncio.to_thread(history.restore_group, ident[6:],
-                                                              paths=intent["paths"], **kwargs)
+                    # no reclaim takes the tree meanwhile
+                    with contextlib.nullcontext() if away else worktrees.lease(intent["plan"]["root"]):
+                        if ident.startswith("file:"):
+                            filesystem = await asyncio.to_thread(history.restore, int(ident[5:]), **kwargs)
+                        else:
+                            filesystem = await asyncio.to_thread(history.restore_group, ident[6:],
+                                                                  paths=intent["paths"], **kwargs)
                     complete = (filesystem.get("ok") is True
                                 and filesystem.get("complete", True) is True
                                 and filesystem.get("skipped", 0) == 0)

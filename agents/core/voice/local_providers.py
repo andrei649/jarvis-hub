@@ -63,9 +63,13 @@ import uuid
 import wave
 import weakref
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from . import transcript
+from .transcript import Heard
 
 logger = logging.getLogger("jarvis.voice.local")
 
@@ -80,6 +84,7 @@ MAX_TEXT_BYTES = 64 * 1024               # text handed to a provider
 MAX_AUDIO_OUT_BYTES = 8 * 1024 * 1024    # channels/spoken_reply.MAX_AUDIO_BYTES
 MAX_AUDIO_IN_BYTES = 64 * 1024 * 1024    # audio handed to an STT command
 MAX_STREAM_BYTES = 64 * 1024             # stdout / stderr kept, each
+MAX_STT_OUT_BYTES = 4 * 1024 * 1024      # what an STT command prints: with word times it is long
 MAX_TRANSCRIPT_CHARS = 4000              # channels/inbound_voice.MAX_TRANSCRIPT_CHARS
 MAX_ARGV_ITEMS = 64
 MAX_ARG_CHARS = 4000
@@ -411,7 +416,7 @@ def _child_env(scrubbed: dict[str, str]) -> dict[str, str]:
 
 
 async def run_bounded(argv: list[str], *, cwd: Path, stdin_bytes: bytes | None, timeout: float,
-                      prepare: Any = None) -> dict[str, Any]:
+                      prepare: Any = None, most_out: int = MAX_STREAM_BYTES) -> dict[str, Any]:
     """Run *argv* (no shell) in *cwd* under one deadline; never raises for a process failure.
 
     *prepare*, when given, is awaited once the concurrency slot is held, right before the
@@ -465,7 +470,7 @@ async def run_bounded(argv: list[str], *, cwd: Path, stdin_bytes: bytes | None, 
 
         async def everything():
             out, err, _ = await asyncio.gather(
-                read_capped_stream(proc.stdout, max_content_bytes=MAX_STREAM_BYTES),
+                read_capped_stream(proc.stdout, max_content_bytes=most_out),
                 read_capped_stream(proc.stderr, max_content_bytes=MAX_STREAM_BYTES),
                 feed())
             await proc.wait()
@@ -480,7 +485,7 @@ async def run_bounded(argv: list[str], *, cwd: Path, stdin_bytes: bytes | None, 
         except asyncio.CancelledError:
             await _kill(proc)
             raise
-    stdout = out_head + out_tail if out_total <= MAX_STREAM_BYTES else out_head
+    stdout = out_head + out_tail if out_total <= most_out else out_head
     stderr_tail = (err_tail or err_head)[-2000:].decode("utf-8", errors="replace")
     code = proc.returncode if isinstance(proc.returncode, int) else -1
     return {**result, "ok": code == 0, "returncode": code, "stdout": stdout, "stderr_tail": stderr_tail,
@@ -823,25 +828,20 @@ def model_lang(voice: Any) -> str | None:
     return match.group(1) if match else None
 
 
-def _persona_flagged(name: str) -> bool:
-    """Whether the persona/cloned-voice consent gate would flag ``piper:<name>``."""
-    from .tts import is_persona_or_cloned_voice
-
-    return is_persona_or_cloned_voice(f"piper:{name}")
-
-
-def pick_piper_model(lang: Any, model_dir: Path | None = None, *, allow_persona: bool = False) -> str | None:
+def pick_piper_model(lang: Any, model_dir: Path | None = None, *,
+                     allow_persona: bool | Callable[[str], bool] = False) -> str | None:
     """The first model whose name starts with ``<lang>_`` (``ro`` → ``ro_RO-…``), else the
-    first model, else None. A model the persona/cloned-voice consent gate would flag is
-    never picked unless *allow_persona* (the owner's consent is granted)."""
-    names = [name for name in _model_names(model_dir) if allow_persona or not _persona_flagged(name)]
-    if not names:
-        return None
+    first model, else None. A model Piper does not publish can be a copy of a person (H525): it is
+    never picked unless *allow_persona* says so, for all of them or for that name."""
+    from agents.core.voice.voice_capability import is_stock_piper
+
+    def usable(name: str) -> bool:
+        return is_stock_piper(name) or bool(allow_persona(name) if callable(allow_persona) else allow_persona)
+
+    names = _model_names(model_dir)
     primary = safe_lang(lang, "").split("-", 1)[0] if isinstance(lang, str) else ""
-    for name in names:
-        if primary and name.lower().startswith(f"{primary}_"):
-            return name
-    return names[0]
+    spoken = [name for name in names if primary and name.lower().startswith(f"{primary}_")]
+    return next((name for name in [*spoken, *names] if usable(name)), None)
 
 
 def piper_status(*, load: bool = True) -> dict[str, Any]:
@@ -890,7 +890,7 @@ def _synth_pkg(voice_cls: Any, model: Path, config: Path, line: str, out: Path,
         _PKG_SLOT.release()
 
 
-def _piper_target(voice: Any, lang: Any, allow_persona: bool) -> tuple[str, tuple[Path, Path] | None]:
+def _piper_target(voice: Any, lang: Any, allow_persona: bool | Callable[[str], bool]) -> tuple[str, tuple[Path, Path] | None]:
     """The model a Piper voice names (bare ``piper``: the one for *lang*), resolved."""
     name = voice.split(":", 1)[1] if isinstance(voice, str) and ":" in voice else ""
     if not name:
@@ -899,11 +899,11 @@ def _piper_target(voice: Any, lang: Any, allow_persona: bool) -> tuple[str, tupl
 
 
 async def speak_piper(text: str, voice: str, lang: Any, *, temp_dir: Path,
-                      allow_persona: bool = False) -> str | None:
+                      allow_persona: bool | Callable[[str], bool] = False) -> str | None:
     """Synthesize *text* with Piper; the audio's path, or None (the caller falls back).
 
     The package import, the model listing and the lookup run in a worker thread. Bare
-    ``piper`` never picks a model the consent gate would flag unless *allow_persona*."""
+    ``piper`` never picks a model Piper does not publish unless *allow_persona*."""
     backend = await asyncio.to_thread(piper_backend)
     if backend is None:
         return None
@@ -1122,7 +1122,7 @@ def command_ready(side: str, *, verify_content: bool = True, provider_id: str | 
         binding = json.dumps(
             {key: value.get(key) for key in (
                 "argv", "fingerprint", "exe", "bound", "approved_task", "approved_at",
-                "provider_id", "provider_revision",
+                "provider_id", "provider_revision", "voice_capability",
             )}, sort_keys=True, separators=(",", ":"), allow_nan=False,
         )
     except (TypeError, ValueError):
@@ -1150,9 +1150,11 @@ def _substitute(ready: Ready, values: dict[str, str]) -> list[str]:
     return head + [values.get(item, item) if item in PLACEHOLDERS else item for item in rest]
 
 
-def _recheck(side: str, ready: Ready, values: dict[str, str], *, provider_id: str | None = None):
+def _recheck(side: str, ready: Ready, values: dict[str, str], *, provider_id: str | None = None,
+             still_allowed: Callable[[], bool] | None = None):
     """The ``prepare`` of :func:`run_bounded`: the command checked again once the slot is
-    held (every bound file, digest included), and the argv of *that* check, or None."""
+    held (every bound file, digest included), and the argv of *that* check, or None.
+    *still_allowed* is the owner's consent to its voice, read again after that check (H525)."""
     async def prepare() -> list[str] | None:
         kwargs = {} if provider_id is None else {"provider_id": provider_id}
         fresh = await asyncio.to_thread(command_ready, side, **kwargs)
@@ -1161,12 +1163,16 @@ def _recheck(side: str, ready: Ready, values: dict[str, str], *, provider_id: st
             logger.warning("voice: the %s command changed while it waited to run (%s); not run",
                            side, fresh.reason or "argv")
             return None
+        if still_allowed is not None and not await asyncio.to_thread(still_allowed):
+            logger.warning("voice: the consent to the %s command's voice ended while it waited; not run", side)
+            return None
         return _substitute(fresh, values)
     return prepare
 
 
 async def speak_command(text: str, lang: Any, *, temp_dir: Path, default_lang: str = "en",
-                        provider_id: str | None = None, expected_revision: int | None = None) -> str | None:
+                        provider_id: str | None = None, expected_revision: int | None = None,
+                        still_allowed: Callable[[], bool] | None = None) -> str | None:
     """Synthesize *text* with the approved TTS command; the audio's path, or None."""
     kwargs = {} if provider_id is None else {"provider_id": provider_id}
     ready = await asyncio.to_thread(command_ready, "tts", expected_revision=expected_revision, **kwargs)
@@ -1189,7 +1195,8 @@ async def speak_command(text: str, lang: Any, *, temp_dir: Path, default_lang: s
             values["{text_file}"] = str(text_file)
             stdin = None
         run = await run_bounded(_substitute(ready, values), cwd=workdir, stdin_bytes=stdin,
-                                timeout=timeout_for(TTS_TIMEOUT_S), prepare=_recheck("tts", ready, values, **kwargs))
+                                timeout=timeout_for(TTS_TIMEOUT_S), prepare=_recheck("tts", ready, values, still_allowed=still_allowed,
+                                                                 **kwargs))
         if not run["ok"]:
             if expected_revision is not None and run["reason"] == CHANGED_BEFORE_SPAWN:
                 raise SpeechApprovalChanged(CHANGED_BEFORE_SPAWN)
@@ -1242,9 +1249,9 @@ def is_stt_sentinel(text: Any) -> bool:
 
 
 def _transcript(stdout: bytes) -> str:
-    """The command's stdout as one line of text: whisper.cpp timestamps and blank-audio
-    markers dropped, control characters gone, whitespace collapsed, capped."""
-    lines = [_TIMESTAMP_RE.sub("", line) for line in stdout.decode("utf-8", errors="replace").splitlines()]
+    """The command's stdout as one line of text: whisper.cpp timestamps, speaker marks and
+    blank-audio markers dropped, control characters gone, whitespace collapsed, capped."""
+    lines = [transcript.unmarked(_TIMESTAMP_RE.sub("", line)) for line in stdout.decode("utf-8", errors="replace").splitlines()]
     text = _BLANK_AUDIO_RE.sub(" ", _CONTROL_RE.sub(" ", " ".join(lines)))
     return " ".join(text.split())[:MAX_TRANSCRIPT_CHARS]
 
@@ -1252,40 +1259,63 @@ def _transcript(stdout: bytes) -> str:
 async def transcribe_command(audio: Any, language: Any, *, temp_dir: Path, default_lang: str = "en",
                              provider_id: str | None = None, expected_revision: int | None = None) -> str:
     """Transcribe with the approved STT command: the text, or one of the STT sentinels."""
+    return (await hear_command(audio, language, temp_dir=temp_dir, default_lang=default_lang, provider_id=provider_id,
+                               expected_revision=expected_revision)).text
+
+
+def _heard(stdout: bytes) -> Heard:
+    """What the command printed: a transcript in JSON with times and speakers (:func:`transcript.read`), lines with
+    whisper.cpp's times, or plain text."""
+    engine = "your STT command"
+    printed = stdout.decode("utf-8", errors="replace").strip().removeprefix("\ufeff")
+    if printed.startswith("{"):
+        try:
+            heard = transcript.read(json.loads(printed), engine=engine)
+        except (ValueError, RecursionError):
+            if re.match(r'\{\s*"', printed):            # cut short, or not JSON after all: never read out as speech
+                return Heard("[STT error: the command's JSON cannot be read]", engine)
+        else:
+            return heard or Heard("[STT error: the command's JSON holds no transcript]", engine)
+    return Heard(_transcript(stdout), engine, segments=transcript.stamped(printed))
+
+
+async def hear_command(audio: Any, language: Any, *, temp_dir: Path, default_lang: str = "en",
+                       provider_id: str | None = None, expected_revision: int | None = None) -> Heard:
+    """:func:`transcribe_command` with what the command says about times and speakers (H529)."""
     from agents.core.voice.hallucination import is_hallucination
 
     kwargs = {} if provider_id is None else {"provider_id": provider_id}
     ready = await asyncio.to_thread(command_ready, "stt", expected_revision=expected_revision, **kwargs)
     if not ready.ok:
         if ready.reason == CHANGED_BEFORE_SPAWN:
-            return f"[STT error: command {CHANGED_BEFORE_SPAWN}]"
-        return "[STT unavailable]"
+            return Heard(f"[STT error: command {CHANGED_BEFORE_SPAWN}]")
+        return Heard("[STT unavailable]")
     data = _read_audio(audio)
     if data is None:
-        return "[STT error: no audio]"
+        return Heard("[STT error: no audio]")
     async with private_workdir(temp_dir) as workdir:
         if workdir is None:
-            return "[STT unavailable]"
+            return Heard("[STT unavailable]")
         audio_path = workdir / f"audio{sniff_input_audio(data[:16])}"
         _write_private(audio_path, data)
         values = {"{audio}": str(audio_path), "{lang}": safe_lang(language, default_lang)}
-        run = await run_bounded(_substitute(ready, values), cwd=workdir, stdin_bytes=None,
+        run = await run_bounded(_substitute(ready, values), cwd=workdir, stdin_bytes=None, most_out=MAX_STT_OUT_BYTES,
                                 timeout=timeout_for(STT_TIMEOUT_S), prepare=_recheck("stt", ready, values, **kwargs))
     if run["timed_out"]:
-        return "[STT error: command timed out]"
+        return Heard("[STT error: command timed out]")
     if not run["ok"]:
         if run["returncode"] is None:
-            return f"[STT error: command {run['reason']}]"
-        return f"[STT error: command exited {run['returncode']}]"
-    text = _transcript(run["stdout"])
-    if not text or is_hallucination(text, audio_seconds=None):
-        return "[silence]"
-    return text
+            return Heard(f"[STT error: command {run['reason']}]")
+        return Heard(f"[STT error: command exited {run['returncode']}]")
+    heard = await asyncio.to_thread(_heard, run["stdout"])
+    if not heard.text or is_hallucination(heard.text, audio_seconds=None):
+        return Heard("[silence]")
+    return heard
 
 
 def stt_mode() -> str:
     value = _setting("stt_engine", "auto")
-    return value if value in ("auto", "whisper", "command") else "auto"
+    return value if value in ("auto", "whisper", "command", "server") else "auto"
 
 
 def selected_stt_provider() -> str | None:
@@ -1310,11 +1340,30 @@ def named_command_status(side: str) -> list[dict]:
     return result
 
 
+#: Why the last attempt to load faster-whisper failed. Here because ``stt.py`` can be imported under
+#: two names (``core.…`` and ``agents.core.…``), and both copies import this module under one.
+_WHISPER_LOAD: dict[str, str | None] = {"error": None}
+
+
+def note_whisper_load(error: str | None) -> None:
+    """Record how loading faster-whisper ended: a sentence, or None when it loaded."""
+    _WHISPER_LOAD["error"] = error
+
+
+def whisper_load_error() -> str | None:
+    return _WHISPER_LOAD["error"]
+
+
 def stt_available(has_whisper: bool) -> bool:
     """Whether speech can be transcribed as ``voice.stt_engine`` asks: ``whisper`` only
-    Whisper, ``command`` only the approved command, ``auto`` either (a cheap probe: the
-    spawn checks the command again, digests included)."""
+    Whisper, ``command`` only the approved command, ``server`` only the owner's server,
+    ``auto`` Whisper or the command (a cheap probe: the spawn checks the command again,
+    digests included; nobody asks the server here)."""
     mode = stt_mode()
+    if mode == "server":
+        from . import transcribe_server
+
+        return transcribe_server.server() is not None
     if mode == "whisper":
         return bool(has_whisper)
     provider_id = selected_stt_provider()
@@ -1332,10 +1381,10 @@ def local_only() -> bool:
 __all__ = [
     "ARM_ENV", "MAX_AUDIO_OUT_BYTES", "MAX_BOUND_FILE_BYTES", "MAX_TEXT_BYTES", "Ready", "STT_TIMEOUT_S",
     "TIMEOUT_ENV", "TTS_TIMEOUT_S", "armed", "bound_files", "bound_identities", "claim_output", "command_ready",
-    "command_status", "exe_identity", "file_identity", "is_stt_sentinel", "list_piper_voices", "local_only",
+    "command_status", "exe_identity", "file_identity", "hear_command", "is_stt_sentinel", "list_piper_voices", "local_only",
     "model_lang", "pick_piper_model", "piper_backend", "piper_model_dir", "piper_status", "private_workdir",
     "resolve_piper_model", "run_bounded", "safe_lang", "shown_file", "sniff_audio", "speak_command",
     "speak_piper", "stored_command", "stt_available", "stt_mode", "transcribe_command", "trusted_program",
     "validate_command",
-    "named_command_status", "selected_stt_provider",
+    "named_command_status", "note_whisper_load", "selected_stt_provider", "whisper_load_error",
 ]

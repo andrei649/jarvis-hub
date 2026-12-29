@@ -4,8 +4,10 @@ name: Soak
 #
 # The collector always graded itself against fixed thresholds — what used to be manual
 # was starting the server, babysitting the window, then reading the report and deciding.
-# `scripts/soak_report.py --fail-on-verdict` decides instead: PASS exits 0, FAIL exits 1,
-# and a window with an ungraded check exits 3 (INCONCLUSIVE never passes quietly).
+# `scripts/soak_report.py --start --fail-on-verdict` does all of it: it starts a private hub,
+# grades the window (PASS exits 0, FAIL exits 1, and a window with an ungraded check exits 3:
+# INCONCLUSIVE never passes quietly) and stops the hub it started, also when the job is
+# cancelled. The same command runs on a desk without this workflow.
 #
 # Two lanes, same script:
 #   * schedule — a short canary on a GitHub-hosted runner, so drift shows up weekly.
@@ -27,6 +29,10 @@ on:
         description: "Runner label — use a self-hosted label for the full 72h window"
         type: string
         default: "ubuntu-latest"
+      kernel:
+        description: "Run with the Action Kernel and the unified Action API on, and fail if either is ever off"
+        type: boolean
+        default: false
   schedule:
     # Sundays 01:00 UTC — the weekly canary, not the release window.
     - cron: "0 1 * * 0"
@@ -46,7 +52,11 @@ jobs:
     env:
       SOAK_DURATION: ${{ inputs.duration || '90m' }}
       SOAK_INTERVAL: ${{ inputs.interval || '2m' }}
-      JARVIS_ADMIN_TOKEN: ${{ secrets.JARVIS_ADMIN_TOKEN }}
+      SOAK_SWITCHES: ${{ inputs.kernel && '--require-kernel' || '--as-shipped' }}
+    # A self-hosted Windows runner would use PowerShell.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -60,47 +70,34 @@ jobs:
         # AUD-10 (F33): hash-pinned install, same as smoke.yml.
         run: pip install --require-hashes -r requirements-beta.lock
 
-      - name: Start server
-        run: |
-          mkdir -p soak-out
-          python -m uvicorn agents.web:app --host 127.0.0.1 --port 8080 > soak-out/server.log 2>&1 &
-          echo "SOAK_PID=$!" >> "$GITHUB_ENV"
-          for _ in $(seq 1 60); do
-            sleep 2
-            if curl -sf -o /dev/null http://127.0.0.1:8080/healthz; then
-              echo "server ready"
-              exit 0
-            fi
-          done
-          echo "::error::server did not become healthy within 120s"
-          tail -50 soak-out/server.log
-          exit 1
-
       - name: Run soak
         # --fail-on-verdict is what removes the human from the loop: the step's exit
         # status *is* the gate. The report and verdict JSON are uploaded either way.
+        # exec: a cancelled job signals only the step's first process, and bash would not pass it on.
         run: |
-          python scripts/soak_report.py \
-            --base-url http://127.0.0.1:8080 \
+          exec python scripts/soak_report.py --start "$SOAK_SWITCHES" \
             --duration "$SOAK_DURATION" \
             --interval "$SOAK_INTERVAL" \
-            --pid "$SOAK_PID" \
-            --log soak-out/server.log \
             --output-dir soak-out \
             --fail-on-verdict
 
-      - name: Stop server
+      - name: Stop what a cancelled run left
+        # The hub ends with the collector. This is for a runner that was itself cut off: it stops
+        # only the process recorded in the run's folder.
         if: always()
-        run: kill "$SOAK_PID" 2>/dev/null || true
+        run: python scripts/soak_report.py --stop soak-out/*/ || true
 
       - name: Publish verdict to the run summary
         if: always()
-        run: cat soak-out/*-soak-report.md >> "$GITHUB_STEP_SUMMARY" || true
+        run: cat soak-out/*/*-soak-report.md >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload soak evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: soak-evidence-${{ github.run_id }}
-          path: soak-out/
+          # Not the folder of the hub that was soaked: it holds that hub's keys and databases.
+          path: |
+            soak-out/*/*-soak-*
+            soak-out/*/server.log
           retention-days: 30

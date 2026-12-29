@@ -28,12 +28,16 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from agents.core.repository_address import REPOSITORY as REPO  # noqa: E402
+
 QUEUE = ROOT / "docs" / "finish" / "QUEUE.md"
 LANE_RULES = ROOT / "docs" / "finish" / "windows-lane.rules.json"
 LANE_DOC = ROOT / "docs" / "finish" / "windows-lane.md"
 STATUS_JSON = ROOT / "project-status.json"
 GRAPH = ROOT / "docs" / "ai_graph.json"
-REPO = "andrei649/jarvis-hub"
 
 REQUIRED_KEYS = ("item", "stare", "cai", "dovada", "rollback", "depinde")
 STATES = ("urmeaza", "in-lucru", "in-review", "gata", "blocat-owner")

@@ -91,6 +91,31 @@ def test_renderer_refuses_network_urls_outside_roots_and_option_injection(tmp_pa
         assert exc_info.value.code == expected_code
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="local ffmpeg not installed")
+def test_two_stills_with_a_dissolve_last_as_planned_and_another_transition_is_named(tmp_path: Path):
+    from PIL import Image
+
+    scenes = []
+    for name, colour in (("a", "red"), ("b", "blue")):
+        Image.new("RGB", (160, 120), colour).save(tmp_path / f"{name}.png")
+        scenes.append({"id": name, "source": str(tmp_path / f"{name}.png"), "seconds": 2, "transition": "dissolve"})
+    plan, out = build_video_plan({"scenes": scenes}), tmp_path / "out.mp4"
+    receipt = render_video_plan_local(plan, out, allowed_roots=[tmp_path], width=160, height=120, timeout_seconds=30.0)
+    measured = float(subprocess.run([shutil.which("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(out)],
+                                    check=True, capture_output=True, text=True).stdout)
+    assert plan["runtime_seconds"] == receipt["planned_seconds"] == 3.5
+    assert abs(measured - 3.5) < 0.05 and abs(receipt["runtime_seconds"] - measured) < 0.001
+    # Half of the way through the dissolve both pictures are seen.
+    pixel = subprocess.run([shutil.which("ffmpeg"), "-loglevel", "error", "-i", str(out), "-ss", "1.75", "-frames:v", "1", "-vf", "scale=1:1",
+                            "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
+    assert min(pixel[0], pixel[2]) > 40
+
+    scenes[1]["transition"] = "spiral"
+    with pytest.raises(VideoRenderError, match="cannot make the transition 'spiral'") as refused:
+        render_video_plan_local(build_video_plan({"scenes": scenes}), tmp_path / "no.mp4", allowed_roots=[tmp_path], width=160, height=120)
+    assert refused.value.code == "transition_unsupported" and not (tmp_path / "no.mp4").exists()
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="local ffmpeg not installed")
 def test_real_local_ffmpeg_renders_two_scene_plan_and_subtitle_sidecars(tmp_path: Path):
     ffmpeg = shutil.which("ffmpeg")
@@ -103,7 +128,7 @@ def test_real_local_ffmpeg_renders_two_scene_plan_and_subtitle_sidecars(tmp_path
         subprocess.run(
             [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                "-f", "lavfi", "-i", f"color=c={color}:s=160x120:d=0.6:r=12",
+                "-f", "lavfi", "-i", f"color=c={color}:s=160x120:d=1.6:r=12",
                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
                 str(target),
             ],
@@ -113,8 +138,8 @@ def test_real_local_ffmpeg_renders_two_scene_plan_and_subtitle_sidecars(tmp_path
     plan = build_video_plan({
         "title": "Nerva Sprint 3 Local Cut",
         "scenes": [
-            {"id": "intro", "source": str(clip_a), "seconds": 0.5},
-            {"id": "outro", "source": str(clip_b), "seconds": 0.5, "transition": "fade"},
+            {"id": "intro", "source": str(clip_a), "seconds": 1.5},
+            {"id": "outro", "source": str(clip_b), "seconds": 1.5, "transition": "fade"},
         ],
         "effects": [{"name": "color_grade", "intensity": 0.1}],
         "base_lang": "en",
@@ -135,6 +160,7 @@ def test_real_local_ffmpeg_renders_two_scene_plan_and_subtitle_sidecars(tmp_path
     assert receipt["generated"] is True
     assert receipt["published"] is False
     assert receipt["release_held"] is True
+    assert receipt["planned_seconds"] == 2.0 and abs(receipt["runtime_seconds"] - 2.0) < 0.1
     assert out_mp4.is_file() and out_mp4.stat().st_size > 200
     assert len(receipt["sha256"]) == 64
     assert receipt["provenance"]["output_sha256"] == receipt["sha256"]

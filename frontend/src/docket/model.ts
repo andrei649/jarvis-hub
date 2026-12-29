@@ -26,8 +26,8 @@ import { isMoney } from './kinds';
 import { phraseFor } from './phrases';
 import { specialKindOf } from './special';
 import type {
-  ApprovalMode, DocketConsentOffer, DocketEntry, DocketGroup, DocketModel, DocketPreview, DocketSummary, DocketTask,
-  DocketWhy, Friction, Verb,
+  ApprovalMode, DocketCommandRisk, DocketConsentOffer, DocketEntry, DocketGroup, DocketModel, DocketPreview, DocketSummary, DocketTask,
+  DocketWhy, Friction, ModeSource, Verb,
 } from './types';
 
 type Rec = Record<string, unknown>;
@@ -68,12 +68,15 @@ const asMode = (v: unknown): ApprovalMode | null => (MODES as readonly unknown[]
 
 /** The Why row's facts, fail-closed as approvalModeNote() reads them: only the three mode words
  *  survive. Null when neither field says anything readable. */
+const MODE_SOURCES: readonly string[] = ['agent', 'global', 'floor', 'managed', 'room', 'unreadable'];
+const asSource = (raw: unknown): ModeSource | null =>
+  (typeof raw === 'string' && MODE_SOURCES.includes(raw) ? raw as ModeSource : null);
+
 export function normaliseWhy(approvalMode: unknown, askedUnder: unknown): DocketWhy | null {
   const now = isRecord(approvalMode) ? asMode(approvalMode.effective) : null;
-  const nowSource = now && isRecord(approvalMode)
-    ? (approvalMode.source === 'agent' ? 'agent' : approvalMode.source === 'global' ? 'global' : null) : null;
+  const nowSource = now && isRecord(approvalMode) ? asSource(approvalMode.source) : null;
   const asked = isRecord(askedUnder) && asMode(askedUnder.mode)
-    ? { mode: asMode(askedUnder.mode) as ApprovalMode, source: askedUnder.source === 'agent' ? 'agent' as const : 'global' as const,
+    ? { mode: asMode(askedUnder.mode) as ApprovalMode, source: asSource(askedUnder.source) ?? 'global' as const,
       byMode: askedUnder.by_mode === true }
     : null;
   if (!now && !asked) return null;
@@ -134,6 +137,17 @@ export function isTainted(payload: unknown): boolean {
   const flagged = flags === true || (Array.isArray(flags) && flags.length > 0);
   const source = payload.untrusted_source;
   return flagged || source === true || (typeof source === 'string' && source.trim() !== '');
+}
+
+const RISK_LEVELS = ['none', 'caution', 'high', 'refused'] as const;
+
+/** The command's risk (H481). A level this HUD does not know is shown as high, never dropped. */
+export function normaliseCommandRisk(raw: unknown): DocketCommandRisk | null {
+  if (!isRecord(raw)) return null;
+  const findings = Array.isArray(raw.findings)
+    ? raw.findings.flatMap((f) => { const t = text(f, 200); return t ? [t] : []; }).slice(0, 12) : [];
+  const level = RISK_LEVELS.find((l) => l === raw.level) ?? 'high';
+  return { level, reversible: typeof raw.reversible === 'boolean' ? raw.reversible : null, findings };
 }
 
 const TARGET_KEYS = ['service', 'target', 'url', 'to', 'recipient', 'path', 'file', 'channel'] as const;
@@ -258,6 +272,8 @@ function entryFrom(kind: DocketEntry['kind'], leader: DocketTask, members: reado
   const rollback = normaliseRollback(leader.rollback);
   if (rollback) entry.rollback = rollback;
   if (isTainted(leader.payload)) entry.tainted = true;
+  const commandRisk = normaliseCommandRisk(leader.command_risk);
+  if (commandRisk) entry.commandRisk = commandRisk;
   const opinion = normaliseOpinion(leader.judge);
   if (opinion) entry.opinion = opinion;
   if (consentOffer) entry.consentOffer = consentOffer;
