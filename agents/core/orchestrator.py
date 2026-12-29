@@ -2053,7 +2053,8 @@ class Orchestrator:
             return
         if not self._runtime_settings:      # the ``plugins.*`` settings are read while they are built
             self.load_runtime_settings()
-        plugin_permissions.record_first_start(self.permission_gate)      # H610
+        if (gate := getattr(self, "permission_gate", None)) is not None:
+            plugin_permissions.record_first_start(gate)      # H610
         self.plugin_manager.build(self)
 
     def _build_background_reviewer(self):
