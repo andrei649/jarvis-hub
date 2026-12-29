@@ -487,25 +487,496 @@ if ($null -eq $engine) {
 }
 $ocr = Await-Op ($engine.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$lines = @()
+$lines = [System.Collections.Generic.List[object]]::new()
+$alphaMap = @{}
+$outText = $ocr.Text
 if ($ocr.Text.Length -le 1000000) {
     $lineCount = 0
     $missingBoxes = $false
-    $lines = foreach ($line in $ocr.Lines) {
+    foreach ($line in $ocr.Lines) {
         if (++$lineCount -gt 10000) { break }
         $words = @($line.Words)
         if ($words.Count -eq 0) { $missingBoxes = $true; break }
         $rect = $words[0].BoundingRect
         $last = $words[-1].BoundingRect
-        [pscustomobject]@{ text = $line.Text; x = $rect.X; right = ($last.X + $last.Width); y = $rect.Y; h = $rect.Height }
+        $obj = [pscustomobject]@{ text = $line.Text; x = $rect.X; right = ($last.X + $last.Width); y = $rect.Y; h = $rect.Height }
+        $lines.Add($obj)
+        $bestW = $null
+        foreach ($wd in $words) {
+            if ($wd.Text -match '^[A-Za-z]{4,}$' -and ($null -eq $bestW -or $wd.Text.Length -gt $bestW.Text.Length)) {
+                $bestW = $wd
+            }
+        }
+        if ($null -ne $bestW) {
+            $alphaMap[$obj] = @{ x = $bestW.BoundingRect.X; w = $bestW.BoundingRect.Width }
+        }
     }
-    if ($lineCount -gt 10000 -or $missingBoxes) { $lines = @() }
+    if ($lineCount -gt 10000 -or $missingBoxes) { $lines.Clear() }
 }
-[Console]::Out.Write((@{ text = $ocr.Text; lines = @($lines); width = $bmp.PixelWidth } | ConvertTo-Json -Depth 3 -Compress))
+if ($lines.Count -ge 8 -and $lines.Count -le 400) {
+    try {
+        Add-Type -AssemblyName System.Drawing
+        if (-not ('NervaOcrCellHelper' -as [type])) {
+            Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+
+public static class NervaOcrCellHelper {
+    public static int[] FindInkBounds(Bitmap src, int cx, int cy, int cw, int ch) {
+        int x0 = Math.Max(0, cx), y0 = Math.Max(0, cy);
+        int x1 = Math.Min(src.Width, cx + cw), y1 = Math.Min(src.Height, cy + ch);
+        if (x1 <= x0 || y1 <= y0) return null;
+        int minX = x1, maxX = -1, minY = y1, maxY = -1, count = 0;
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
+                Color c = src.GetPixel(x, y);
+                if (c.R < 200 || c.G < 200 || c.B < 200) {
+                    count++;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+        }
+        if (count < 10 || maxX - minX < 3 || maxY - minY < 3) return null;
+        return new int[] { minX, maxX, minY, maxY, count };
+    }
+
+    private static Bitmap CleanStreak(Bitmap src, int cx, int cy, int cw, int ch) {
+        int scaleFactor = ch < 56 ? 2 : 1;
+        int w = cw * scaleFactor, h = ch * scaleFactor;
+        Bitmap cell = new Bitmap(w, h);
+        using (Graphics g = Graphics.FromImage(cell)) {
+            g.Clear(Color.White);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(src, new Rectangle(0, 0, w, h), new Rectangle(cx, cy, cw, ch), GraphicsUnit.Pixel);
+        }
+        int[,] lum = new int[w, h];
+        bool[,] dark = new bool[w, h];
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                Color c = cell.GetPixel(x, y);
+                int l = (c.R + c.G + c.B) / 3;
+                lum[x, y] = l;
+                dark[x, y] = (l < 215);
+            }
+        }
+        for (int y = 1; y < h - 1; y++) {
+            for (int x = 1; x < w - 1; x++) {
+                if (!dark[x, y]) {
+                    int nb = 0;
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                            if ((dx != 0 || dy != 0) && lum[x + dx, y + dy] < 160) nb++;
+                    if (nb >= 5) {
+                        dark[x, y] = true;
+                        lum[x, y] = 40;
+                        cell.SetPixel(x, y, Color.FromArgb(40, 40, 40));
+                    }
+                }
+            }
+        }
+        int maxThin = Math.Max(5, (int)Math.Round(h * 0.25));
+        int[,] vRun = new int[w, h];
+        for (int x = 0; x < w; x++) {
+            int y = 0;
+            while (y < h) {
+                if (!dark[x, y]) { y++; continue; }
+                int y2 = y;
+                while (y2 < h && dark[x, y2]) y2++;
+                int len = y2 - y;
+                for (int k = y; k < y2; k++) vRun[x, k] = len;
+                y = y2;
+            }
+        }
+        int ix0 = w, ix1 = -1;
+        for (int x = 0; x < w; x++)
+            for (int y = 0; y < h; y++)
+                if (dark[x, y]) { if (x < ix0) ix0 = x; if (x > ix1) ix1 = x; }
+        if (ix1 - ix0 < h) return cell;
+        int spanW = ix1 - ix0 + 1;
+
+        double bestScore = 0;
+        int bestY0 = -1, bestY1 = -1;
+        int maxDelta = (int)(h * 0.75);
+        for (int y0 = 3; y0 < h - 3; y0++) {
+            for (int y1 = Math.Max(3, y0 - maxDelta); y1 <= Math.Min(h - 4, y0 + maxDelta); y1++) {
+                int hits = 0, thinHits = 0;
+                double darkSum = 0;
+                for (int x = ix0; x <= ix1; x++) {
+                    int ly = y0 + (y1 - y0) * (x - ix0) / Math.Max(1, spanW - 1);
+                    bool near = false, thin = false;
+                    int darkest = 255;
+                    for (int dy = -2; dy <= 2; dy++) {
+                        int yy = ly + dy;
+                        if (yy >= 0 && yy < h && dark[x, yy]) {
+                            near = true;
+                            if (vRun[x, yy] <= maxThin) thin = true;
+                            if (lum[x, yy] < darkest) darkest = lum[x, yy];
+                        }
+                    }
+                    if (near) { hits++; darkSum += (255 - darkest) / 255.0; }
+                    if (thin) thinHits++;
+                }
+                double score = hits + thinHits + darkSum;
+                if (thinHits >= (int)(spanW * 0.40) && hits >= (int)(spanW * 0.75) && score > bestScore) {
+                    bestScore = score; bestY0 = y0; bestY1 = y1;
+                }
+            }
+        }
+        if (bestY0 >= 0) {
+            List<int> openThick = new List<int>();
+            List<double> resid = new List<double>();
+            for (int x = ix0; x <= ix1; x++) {
+                double lyF = bestY0 + (double)(bestY1 - bestY0) * (x - ix0) / Math.Max(1, spanW - 1);
+                int ly = (int)Math.Round(lyF);
+                if (ly >= 0 && ly < h && dark[x, ly] && vRun[x, ly] <= maxThin) {
+                    int yTop = ly, yBot = ly;
+                    while (yTop > 0 && dark[x, yTop - 1]) yTop--;
+                    while (yBot + 1 < h && dark[x, yBot + 1]) yBot++;
+                    int len = yBot - yTop + 1;
+                    if (len <= maxThin) {
+                        openThick.Add(len);
+                        resid.Add(0.5 * (yTop + yBot) - lyF);
+                    }
+                }
+            }
+            openThick.Sort();
+            resid.Sort();
+            int medThick = openThick.Count > 0 ? openThick[openThick.Count / 2] : (maxThin / 2);
+            double dyOff = resid.Count > 0 ? resid[resid.Count / 2] : 0.0;
+            int halfBand = medThick / 2 + 2;
+            for (int x = ix0; x <= ix1; x++) {
+                int ly = (int)Math.Round(bestY0 + dyOff + (double)(bestY1 - bestY0) * (x - ix0) / Math.Max(1, spanW - 1));
+                for (int dy = -halfBand; dy <= halfBand; dy++) {
+                    int yy = ly + dy;
+                    if (yy >= 0 && yy < h) {
+                        cell.SetPixel(x, yy, Color.White);
+                    }
+                }
+            }
+            int maxShift = Math.Max(2, medThick / 2 + 1);
+            for (int x = ix0; x <= ix1; x++) {
+                int ly = (int)Math.Round(bestY0 + dyOff + (double)(bestY1 - bestY0) * (x - ix0) / Math.Max(1, spanW - 1));
+                int ty = ly - halfBand - 1;
+                int by = ly + halfBand + 1;
+                if (ty < 0 || by >= h || lum[x, ty] >= 155) continue;
+                int bestBx = -1, bestDist = 999;
+                for (int dx = -maxShift; dx <= maxShift; dx++) {
+                    int bx = x + dx;
+                    if (bx >= 0 && bx < w && lum[bx, by] < 155) {
+                        int d = Math.Abs(dx);
+                        if (d < bestDist) { bestDist = d; bestBx = bx; }
+                    }
+                }
+                if (bestBx >= 0) {
+                    int steps = by - ty;
+                    for (int s = 1; s < steps; s++) {
+                        int px = (int)Math.Round(x + (double)(bestBx - x) * s / steps);
+                        int py = ty + s;
+                        if (px >= 0 && px < w && py >= 0 && py < h) {
+                            cell.SetPixel(px, py, Color.FromArgb(25, 25, 25));
+                        }
+                    }
+                }
+            }
+        }
+        return cell;
+    }
+
+    public static byte[] BuildSandwichPng(Bitmap page, int ax, int ay, int aw, int ah, int cx, int cy, int cw, int ch, double scaleOut, bool cleanStreak, out int midLeft, out int midRight) {
+        int gap = 20;
+        int padX = 24, padY = 32;
+        int rowH = Math.Max(ah, ch);
+        int x1 = (int)Math.Round(padX * scaleOut);
+        int w1 = Math.Max(1, (int)Math.Round(aw * scaleOut));
+        int h1 = Math.Max(1, (int)Math.Round(rowH * scaleOut));
+        int gScaled = Math.Max(5, (int)Math.Round(gap * scaleOut));
+        int x2 = x1 + w1 + gScaled;
+        int w2 = Math.Max(1, (int)Math.Round(cw * scaleOut));
+        int x3 = x2 + w2 + gScaled;
+        int totalW = x3 + w1 + x1;
+        int dy = (int)Math.Round(padY * scaleOut);
+        int totalH = h1 + dy * 2;
+        midLeft = x1 + w1 + 2;
+        midRight = x3 - 2;
+        using (Bitmap cellSrc = cleanStreak ? CleanStreak(page, cx, cy, cw, ch) : null)
+        using (Bitmap outBmp = new Bitmap(totalW, totalH)) {
+            using (Graphics g = Graphics.FromImage(outBmp)) {
+                g.Clear(Color.White);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(page, new Rectangle(x1, dy, w1, h1), new Rectangle(ax, cy, aw, rowH), GraphicsUnit.Pixel);
+                if (cellSrc != null) {
+                    g.DrawImage(cellSrc, new Rectangle(x2, dy, w2, h1), new Rectangle(0, 0, cellSrc.Width, cellSrc.Height), GraphicsUnit.Pixel);
+                } else {
+                    g.DrawImage(page, new Rectangle(x2, dy, w2, h1), new Rectangle(cx, cy, cw, rowH), GraphicsUnit.Pixel);
+                }
+                g.DrawImage(page, new Rectangle(x3, dy, w1, h1), new Rectangle(ax, cy, aw, rowH), GraphicsUnit.Pixel);
+            }
+            using (MemoryStream ms = new MemoryStream()) {
+                outBmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                return ms.ToArray();
+            }
+        }
+    }
+}
+"@
+        }
+        function Read-Sandwich([System.Drawing.Bitmap]$gdi, [int]$ax, [int]$ay, [int]$aw, [int]$ah, [int]$cx, [int]$cy, [int]$cw, [int]$ch, [double]$sc, [bool]$clean) {
+            $ml = 0; $mr = 0
+            $png = [NervaOcrCellHelper]::BuildSandwichPng($gdi, $ax, $ay, $aw, $ah, $cx, $cy, $cw, $ch, $sc, $clean, [ref]$ml, [ref]$mr)
+            $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+            $ws = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForWrite($ras)
+            $ws.Write($png, 0, $png.Length); $ws.Flush()
+            $ras.Seek(0)
+            $dec2 = Await-Op ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])
+            $sb2 = Await-Op ($dec2.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            $res2 = Await-Op ($engine.RecognizeAsync($sb2)) ([Windows.Media.Ocr.OcrResult])
+            $ras.Dispose()
+            $picked = @()
+            foreach ($ln in $res2.Lines) {
+                foreach ($wd in $ln.Words) {
+                    $wx0 = $wd.BoundingRect.X
+                    $wx1 = $wx0 + $wd.BoundingRect.Width
+                    if ($wx1 -gt $ml -and $wx0 -lt $mr) {
+                        $picked += $wd.Text
+                    }
+                }
+            }
+            return ((($picked -join ' ').Trim() -replace '[\u2212\u2013\u2014]', '-') -replace '^-\s+(?=\d)', '-')
+        }
+
+        $hs = @($lines | ForEach-Object { [double]$_.h } | Sort-Object)
+        $medH = $hs[[int]($hs.Count / 2)]
+        $sortedY = @($lines | Sort-Object { $_.y })
+        $bands = [System.Collections.Generic.List[object]]::new()
+        foreach ($item in $sortedY) {
+            if ($bands.Count -eq 0 -or ($item.y - $bands[$bands.Count - 1][0].y) -gt ($medH * 0.75)) {
+                $bands.Add([System.Collections.Generic.List[object]]::new())
+            }
+            $bands[$bands.Count - 1].Add($item)
+        }
+        for ($bi = 0; $bi -lt $bands.Count; $bi++) {
+            $bands[$bi] = @($bands[$bi] | Sort-Object { $_.x })
+        }
+        $qtySet = @('qty','quantity','cantitate','cant','buc')
+        $hdrIdx = -1
+        for ($bi = 0; $bi -lt $bands.Count; $bi++) {
+            $b = $bands[$bi]
+            if ($b.Count -ge 4 -and $b.Count -le 8) {
+                $overlap = $false
+                for ($ci = 0; $ci -lt ($b.Count - 1); $ci++) {
+                    if ($b[$ci].right -ge $b[$ci + 1].x) { $overlap = $true; break }
+                }
+                if (-not $overlap) {
+                    foreach ($c in $b) {
+                        $hk = $c.text.Trim().TrimEnd('.', ':').ToLowerInvariant()
+                        if ($qtySet -contains $hk) { $hdrIdx = $bi; break }
+                    }
+                }
+            }
+            if ($hdrIdx -ge 0) { break }
+        }
+        if ($hdrIdx -ge 0) {
+            $hdr = $bands[$hdrIdx]
+            $colCount = $hdr.Count
+            $colLeft = New-Object double[] $colCount
+            $colRight = New-Object double[] $colCount
+            $qtyCol = -1
+            for ($ci = 0; $ci -lt $colCount; $ci++) {
+                $colLeft[$ci] = [double]$hdr[$ci].x
+                $colRight[$ci] = [double]$hdr[$ci].right
+                $hk = $hdr[$ci].text.Trim().TrimEnd('.', ':').ToLowerInvariant()
+                if ($qtySet -contains $hk) { $qtyCol = $ci }
+            }
+            $tol = $medH * 1.5
+            $dataBandIndices = @()
+            for ($bi = $hdrIdx + 1; $bi -lt $bands.Count; $bi++) {
+                $b = $bands[$bi]
+                if ($b.Count -eq 1) {
+                    if ($bi + 1 -lt $bands.Count -and $bands[$bi + 1].Count -ge 2 -and ($b[0].y - $bands[$bi - 1][0].y) -le ($medH * 4.75)) {
+                        continue
+                    }
+                    break
+                }
+                $firstTxt = $b[0].text.Trim().ToLowerInvariant()
+                if ($firstTxt -match '^(total|subtotal|discount:|tva|vat)\b') { break }
+                if (($bi -gt ($hdrIdx + 1)) -and (($b[0].y - $bands[$bi - 1][0].y) -gt ($medH * 4.75))) { break }
+                $dataBandIndices += $bi
+                foreach ($cell in $b) {
+                    for ($ci = 0; $ci -lt $colCount; $ci++) {
+                        if ([Math]::Abs($cell.x - $hdr[$ci].x) -le $tol -or [Math]::Abs($cell.right - $hdr[$ci].right) -le $tol) {
+                            if ($cell.x -lt $colLeft[$ci]) { $colLeft[$ci] = [double]$cell.x }
+                            if ($cell.right -gt $colRight[$ci]) { $colRight[$ci] = [double]$cell.right }
+                            break
+                        }
+                    }
+                }
+            }
+            if ($dataBandIndices.Count -ge 2) {
+                $stream.Seek(0)
+                $netRead = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream)
+                $gdiBmp = New-Object System.Drawing.Bitmap($netRead)
+                $lowResWords = $null
+                $cropsLeft = 16
+                $modified = $false
+                try {
+                    foreach ($bi in $dataBandIndices) {
+                        if ($cropsLeft -le 0) { break }
+                        $b = $bands[$bi]
+                        $anchor = $null
+                        foreach ($cand in $b) {
+                            if ($alphaMap.ContainsKey($cand) -and ($null -eq $anchor -or $alphaMap[$cand].w -gt $alphaMap[$anchor].w)) {
+                                $anchor = $cand
+                            }
+                        }
+                        if ($null -eq $anchor) {
+                            foreach ($cand in $b) {
+                                if ($cand.text -match '[A-Za-z]{3,}' -and ($null -eq $anchor -or $cand.text.Length -gt $anchor.text.Length)) {
+                                    $anchor = $cand
+                                }
+                            }
+                        }
+                        if ($null -eq $anchor) { continue }
+                        $rowY = [int][Math]::Max(0, [Math]::Floor($anchor.y - $medH * 0.18))
+                        $rowH = [int][Math]::Ceiling($medH * 1.42)
+                        $axFull = [int][Math]::Max(0, [Math]::Floor($anchor.x))
+                        $awFull = [int][Math]::Max(20, [Math]::Ceiling($anchor.right - $anchor.x))
+                        if ($alphaMap.ContainsKey($anchor)) {
+                            $axRaw = [int][Math]::Max(0, [Math]::Floor($alphaMap[$anchor].x))
+                            $awRaw = [int][Math]::Max(16, [Math]::Ceiling($alphaMap[$anchor].w))
+                        } else {
+                            $axRaw = $axFull
+                            $awRaw = $awFull
+                        }
+                        $aInk = [NervaOcrCellHelper]::FindInkBounds($gdiBmp, $axRaw, $rowY, $awRaw, $rowH)
+                        if ($null -ne $aInk) {
+                            $ax = $aInk[0]; $aw = ($aInk[1] - $aInk[0] + 1)
+                        } else {
+                            $ax = $axRaw; $aw = $awRaw
+                        }
+                        $ah = $rowH
+                        for ($ci = 0; $ci -lt $colCount; $ci++) {
+                            if ($cropsLeft -le 0) { break }
+                            $sLeft = [int][Math]::Max(0, [Math]::Floor($colLeft[$ci] - $medH * 0.6))
+                            $sRight = [int][Math]::Min($gdiBmp.Width, [Math]::Ceiling($colRight[$ci] + $medH * 0.6))
+                            if ($ci -gt 0) {
+                                $prevGuard = [int][Math]::Ceiling($colRight[$ci - 1] + 6)
+                                if ($sLeft -lt $prevGuard) { $sLeft = $prevGuard }
+                            }
+                            if ($ci + 1 -lt $colCount) {
+                                $nextGuard = [int][Math]::Floor($colLeft[$ci + 1] - 6)
+                                if ($sRight -gt $nextGuard) { $sRight = $nextGuard }
+                            }
+                            if ($sRight -le ($sLeft + 8)) { continue }
+                            $existing = $null
+                            foreach ($cell in $b) {
+                                if ($cell.right -gt $sLeft -and $cell.x -lt $sRight) { $existing = $cell; break }
+                            }
+                            $isMoneyCol = ($qtyCol -ge 0 -and $ci -gt $qtyCol)
+                            $isQtyCol = ($ci -eq $qtyCol)
+                            $isCodeCol = ($ci -eq 0 -and $qtyCol -gt 0)
+                            if ($null -eq $existing) {
+                                if (-not ($isMoneyCol -or $isQtyCol -or $isCodeCol)) { continue }
+                                $ink = [NervaOcrCellHelper]::FindInkBounds($gdiBmp, $sLeft, $rowY, ($sRight - $sLeft), $rowH)
+                                if ($null -eq $ink) { continue }
+                                $ix = $ink[0]
+                                $iw = ($ink[1] - $ink[0] + 1)
+                                $val = ''
+                                if ($isMoneyCol) {
+                                    $mLeft = [int][Math]::Max($sLeft, [Math]::Min([Math]::Floor($colLeft[$ci] - $medH * 0.2), $ix - 4))
+                                    $mRight = [int][Math]::Min($sRight, [Math]::Max([Math]::Ceiling($colRight[$ci] + $medH * 0.5), $ix + $iw + 4))
+                                    $cropsLeft--
+                                    $val = Read-Sandwich $gdiBmp $axFull $rowY $awFull $ah $mLeft $rowY ($mRight - $mLeft) $rowH 1.0 $true
+                                    if ($val -notmatch '^[\-]?\d+[.,]\d{2}$' -and $cropsLeft -gt 0) {
+                                        $cropsLeft--
+                                        $val = Read-Sandwich $gdiBmp $axFull $rowY $awFull $ah $ix $rowY $iw $rowH 0.75 $false
+                                    }
+                                } else {
+                                    $cropsLeft--
+                                    $val = Read-Sandwich $gdiBmp $ax $rowY $aw $ah $ix $rowY $iw $rowH 0.75 $false
+                                    if (-not $val -and $cropsLeft -gt 0) {
+                                        $cropsLeft--
+                                        $val = Read-Sandwich $gdiBmp $ax $rowY $aw $ah $ix $rowY $iw $rowH 0.5 $false
+                                    }
+                                }
+                                $ok = ($isQtyCol -and $val -match '^[\-]?\d{1,8}$') -or
+                                      ($isMoneyCol -and $val -match '^[\-]?\d+[.,]\d{2}$') -or
+                                      ($isCodeCol -and $val -match '^[A-Za-z0-9][A-Za-z0-9._/|\-]{0,23}$' -and $val -match '[A-Za-z0-9]')
+                                if ($ok) {
+                                    $lines.Add([pscustomobject]@{ text = $val; x = [double]$ink[0]; right = [double]($ink[1] + 1); y = [double]$anchor.y; h = [double]$anchor.h })
+                                    $modified = $true
+                                }
+                            } elseif ($isMoneyCol -and $existing.text -notmatch '^[\-\u2212\u2013\u2014]?\d+[.,]\d{2}$') {
+                                if ($null -eq $lowResWords -and $bmp.PixelWidth -gt 1700) {
+                                    $lowStream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+                                    $lowOpts = New-Object Windows.Data.Pdf.PdfPageRenderOptions
+                                    $lowOpts.DestinationWidth = [uint32]800
+                                    $lowOp = $page.RenderToStreamAsync($lowStream, $lowOpts)
+                                    $asTaskAction.Invoke($null, @($lowOp)).Wait(-1) | Out-Null
+                                    $lowStream.Seek(0)
+                                    $lowDec = Await-Op ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($lowStream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+                                    $lowSb = Await-Op ($lowDec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+                                    $lowOcr = Await-Op ($engine.RecognizeAsync($lowSb)) ([Windows.Media.Ocr.OcrResult])
+                                    $lowScale = [double]$bmp.PixelWidth / [double]$lowSb.PixelWidth
+                                    $lowResWords = @()
+                                    foreach ($lln in $lowOcr.Lines) {
+                                        $lwds = @($lln.Words)
+                                        if ($lwds.Count -gt 0) {
+                                            $lr0 = $lwds[0].BoundingRect; $lr1 = $lwds[-1].BoundingRect
+                                            $lowResWords += [pscustomobject]@{
+                                                text = ($lln.Text -replace '[\u2212\u2013\u2014]', '-')
+                                                x = ($lr0.X * $lowScale)
+                                                right = (($lr1.X + $lr1.Width) * $lowScale)
+                                                y = ($lr0.Y * $lowScale)
+                                            }
+                                        }
+                                    }
+                                    $lowStream.Dispose()
+                                }
+                                if ($null -ne $lowResWords) {
+                                    foreach ($lw in $lowResWords) {
+                                        if ([Math]::Abs($lw.y - $existing.y) -le ($medH * 0.75) -and ([Math]::Abs($lw.x - $existing.x) -le $tol -or [Math]::Abs($lw.right - $existing.right) -le $tol)) {
+                                            if ($lw.text -match '^[\-]?\d+[.,]\d{2}$') {
+                                                $existing.text = $lw.text
+                                                $modified = $true
+                                            }
+                                            break
+                                        }
+                                    }
+                                }
+                            } elseif ($isCodeCol -and $existing.text -match '^[A-Za-z]+[\._/\-][A-Za-z0-9]+$' -and $existing.text -notmatch '[\._/\-]\d+$') {
+                                $cInk = [NervaOcrCellHelper]::FindInkBounds($gdiBmp, [int][Math]::Max(0, [Math]::Floor($existing.x - 4)), $rowY, [int][Math]::Ceiling($existing.right - $existing.x + 8), $rowH)
+                                if ($null -ne $cInk) {
+                                    $cropsLeft--
+                                    $val = Read-Sandwich $gdiBmp $ax $rowY $aw $ah $cInk[0] $rowY ($cInk[1] - $cInk[0] + 1) $rowH 0.75 $false
+                                    if ($val -match '^[A-Za-z]+[\._/\-]\d+$') {
+                                        $existing.text = $val
+                                        $modified = $true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    $gdiBmp.Dispose()
+                }
+                if ($modified) {
+                    $outText = ($lines | ForEach-Object { $_.text }) -join ' '
+                }
+            }
+        }
+    } catch {}
+}
+[Console]::Out.Write((@{ text = $outText; lines = @($lines); width = $bmp.PixelWidth } | ConvertTo-Json -Depth 3 -Compress))
 """
 
 _OCR_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-_MINUS_PREFIXES = ("-", "\u2212", "\u2013")
+_MINUS_PREFIXES = ("-", "\u2212", "\u2013", "\u2014")
 _QTY_HEADERS = {"qty", "quantity", "cantitate", "cant", "buc"}
 _DISCOUNT_HEADERS = {"discount", "reducere", "disc"}
 _TOTAL_HEADERS = {"total", "grand total", "total general", "total de plata", "total de plată"}
@@ -514,12 +985,25 @@ _CONFUSABLE_CODE_MAP = str.maketrans({
     "O": "0", "o": "0", "I": "1", "l": "1", "|": "1",
     "S": "5", "s": "5", "B": "8", "Z": "2",
 })
+_STRICT_ZERO_ONE_MAP = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1"})
+_CONFUSABLE_AMOUNT_CHARS = frozenset("OoCcDQI|lSsBZz")
+_CONFUSABLE_AMOUNT_MAP = str.maketrans({
+    "O": "0", "o": "0", "C": "0", "c": "0", "D": "0", "Q": "0",
+    "I": "1", "l": "1", "|": "1",
+    "S": "5", "s": "5", "B": "8", "Z": "2", "z": "2",
+})
 
 
 def _strip_sign(value: str) -> tuple[int, str]:
     for prefix in _MINUS_PREFIXES:
         if value.startswith(prefix):
-            return -1, value[len(prefix):]
+            rest = value[len(prefix):]
+            stripped = rest.lstrip(" ")
+            return -1, stripped if stripped[:1].isdigit() else rest
+    if len(value) >= 3 and value[0] == "(" and value[-1] == ")":
+        inner = value[1:-1].strip()
+        if inner[:1].isdigit():
+            return -1, inner
     return 1, value
 
 
@@ -532,18 +1016,42 @@ def _header_key(text: str) -> str:
     return text.strip().rstrip(".:").casefold()
 
 
+def _match_column(cell: dict, edges: dict[str, list[float]], mids: list[float], tolerance: float) -> int | None:
+    matches: set[int] = set()
+    for edge, axis in edges.items():
+        lo = bisect_left(axis, cell[edge] - tolerance)
+        hi = bisect_right(axis, cell[edge] + tolerance)
+        matches.update(range(lo, hi))
+    if len(matches) == 1:
+        return matches.pop()
+    if matches or not mids:
+        return None
+    mid = (cell["x"] + cell["right"]) / 2
+    width = len(mids)
+    for col in range(bisect_left(mids, mid - tolerance), bisect_right(mids, mid + tolerance)):
+        if ((col == 0 or cell["x"] > edges["right"][col - 1] + tolerance)
+                and (col == width - 1 or cell["right"] < edges["x"][col + 1] - tolerance)):
+            matches.add(col)
+    return matches.pop() if len(matches) == 1 else None
+
+
 def _aligned_numeric_table(rows: list[list[dict]], tolerance: float) -> list[list[dict]] | None:
     """Match either edge to a unique column, allowing gaps but never guessing a value."""
     edges = {"x": [cell["x"] for cell in rows[0]]}
+    mids: list[float] = []
     if all("right" in cell for row in rows for cell in row):
         if any(a["right"] >= b["x"] for row in rows for a, b in pairwise(row)):
             return None
         edges["right"] = [cell["right"] for cell in rows[0]]
+        mids = [(cell["x"] + cell["right"]) / 2 for cell in rows[0]]
     if any(b - a <= tolerance for axis in edges.values() for a, b in pairwise(axis)):
         return None
 
     width = len(rows[0])
+    qty_cols = {i for i, cell in enumerate(rows[0]) if i and _header_key(cell["text"]) in _QTY_HEADERS}
+    col_numbers = [0] * width
     cells = [rows[0]]
+    present_leads = 0
     missing_leads = 0
     numeric_rows = 0
     for row in rows[1:]:
@@ -551,35 +1059,44 @@ def _aligned_numeric_table(rows: list[list[dict]], tolerance: float) -> list[lis
             cells.append(row)
             continue
         # Bound padding even for pages with many spurious column anchors.
-        if len(row) * 2 < width:
+        if len(row) * 2 < width and not (qty_cols and len(row) >= 2):
             return None
         values = [{"text": ""} for _ in range(width)]
         previous = -1
         numbers = 0
         for cell in row:
-            matches = set()
-            for edge, axis in edges.items():
-                lo = bisect_left(axis, cell[edge] - tolerance)
-                hi = bisect_right(axis, cell[edge] + tolerance)
-                matches.update(range(lo, hi))
-            if len(matches) != 1:
-                return None
-            column = matches.pop()
-            if column <= previous:
+            column = _match_column(cell, edges, mids, tolerance)
+            if column is None or column <= previous:
                 return None
             values[column] = cell
             previous = column
             if column and _is_signed_ocr_number(cell["text"]):
                 numbers += 1
+                col_numbers[column] += 1
+        has_named_qty = bool(
+            qty_cols
+            and any(_valid_qty(values[q]["text"]) for q in qty_cols)
+            and any(values[i]["text"] for i in range(1, min(qty_cols)))
+        )
+        if len(row) * 2 < width and not has_named_qty:
+            return None
         if not values[0]["text"]:
             # Lost leading identifiers need not detach otherwise aligned numeric rows
-            # when at least two complete rows still anchor the table.
-            if width < 4 or not values[1]["text"] or numbers < 2:
+            # when at least two complete rows still anchor the table, or when the
+            # entire leading identifier column is empty across a headed table.
+            if width < 4 or not values[1]["text"] or (numbers < 2 and not has_named_qty):
                 return None
-            missing_leads += 1
-        elif numbers >= 2:
-            numeric_rows += 1
+            if numbers >= 2:
+                missing_leads += 1
+        else:
+            present_leads += 1
+            if numbers >= 2:
+                numeric_rows += 1
         cells.append(values)
+    if sum(count >= 2 for count in col_numbers[1:]) < 2:
+        return None
+    if present_leads == 0 and qty_cols and missing_leads >= 2:
+        return cells
     if numeric_rows < 2 or missing_leads > numeric_rows:
         return None
     return cells
@@ -617,8 +1134,13 @@ def _same_grid(grid: list[list[dict]], other: list[list[dict]], ratio: float) ->
         if len(row) != len(peer):
             return False
         anchor = next(c for c in row if "y" in c)
-        if any(abs(anchor["y"] - c["y"] * ratio) > anchor["h"] * 0.75 for c in peer if "y" in c):
-            return False
+        for cell, peer_cell in zip(row, peer, strict=True):
+            if "y" not in peer_cell:
+                continue
+            ref_y = cell["y"] if "y" in cell else anchor["y"]
+            tol_y = anchor["h"] * (0.75 if "y" in cell else 0.95)
+            if abs(ref_y - peer_cell["y"] * ratio) > tol_y:
+                return False
     return all(abs(a["x"] - b["x"] * ratio) <= a["h"]
                for a, b in zip(grid[0], other[0], strict=True))
 
@@ -629,10 +1151,11 @@ def _cents(value: str) -> int:
 
 
 def _discount_cents(discount: str, separator: str) -> int | None:
-    if _MONEY.fullmatch(discount):
-        return _cents(discount) if discount[-3] == separator else None
-    if re.fullmatch(r"[0-9]{1,8}", discount):
-        return int(discount) * 100
+    _, unsigned = _strip_sign(discount)
+    if _MONEY.fullmatch(unsigned):
+        return abs(_cents(discount)) if unsigned[-3] == separator else None
+    if re.fullmatch(r"[0-9]{1,8}", unsigned):
+        return int(unsigned) * 100
     return None
 
 
@@ -643,14 +1166,16 @@ def _valid_qty(value: str) -> bool:
 
 def _matches_line_amount(qty: str, price: str, amount: str, discount: str | None = None) -> bool:
     qty_sign, qty_digits = _strip_sign(qty)
+    price_sign, price_unsigned = _strip_sign(price)
     amt_sign, amt_unsigned = _strip_sign(amount)
-    if (not _valid_qty(qty) or not _MONEY.fullmatch(price)
-            or not _MONEY.fullmatch(amt_unsigned) or price[-3] != amt_unsigned[-3]
+    if (not _valid_qty(qty) or not _MONEY.fullmatch(price_unsigned)
+            or not _MONEY.fullmatch(amt_unsigned) or price_unsigned[-3] != amt_unsigned[-3]
+            or (price_sign < 0 and int(price_unsigned[:-3] + price_unsigned[-2:]) == 0)
             or (amt_sign < 0 and int(amt_unsigned[:-3] + amt_unsigned[-2:]) == 0)):
         return False
     expected = qty_sign * int(qty_digits) * _cents(price)
     if discount is not None:
-        disc_cents = _discount_cents(discount, price[-3])
+        disc_cents = _discount_cents(discount, price_unsigned[-3])
         if disc_cents is None:
             return False
         expected -= disc_cents
@@ -717,12 +1242,49 @@ def _amount_digits_replaceable(old_unsigned: str, val_digits: str) -> bool:
             and re.sub("[^0-9]", "", old_unsigned) == val_digits):
         return True
     # 2) Decimal comma/dot misread as '1' or '7' (e.g. "4150" for "4,50")
-    return (
+    if (
         len(old_unsigned) == len(val_digits) + 1
         and old_unsigned.isdigit()
         and old_unsigned[-3] in "17"
         and old_unsigned[:-3] + old_unsigned[-2:] == val_digits
-    )
+    ):
+        return True
+    # 3) Classic OCR letter/digit confusables inside a decimal figure (e.g. "IC2,oo" for "102,00")
+    if any(ch in _CONFUSABLE_AMOUNT_CHARS for ch in old_unsigned):
+        folded = old_unsigned.translate(_CONFUSABLE_AMOUNT_MAP)
+        if (re.fullmatch(r"[0-9]{1,10}[.,:; ]?[0-9]{2}", folded)
+                and re.sub("[^0-9]", "", folded) == val_digits):
+            return True
+    return False
+
+
+def _repaired_zero_one_codes(table: list[list[dict]]) -> dict[int, str]:
+    """Map row index -> repaired SKU for O/0 and I/l/|/1 confusables when sibling rows share prefix+digits."""
+    if not table or len(table[0]) < 4 or _is_signed_ocr_number(table[0][0]["text"]):
+        return {}
+    parsed: list[tuple[int, str, str]] = []
+    digit_lengths: dict[str, set[int]] = {}
+    tainted_prefixes: set[str] = set()
+    for row_idx, row in enumerate(table[1:], start=1):
+        if len(row) <= 1 or not row[0]["text"]:
+            continue
+        code = row[0]["text"]
+        match = re.fullmatch(r"([A-Za-z]{1,8}[._/-])([A-Za-z0-9|]{1,12})", code)
+        if not match:
+            continue
+        prefix, suffix = match.group(1), match.group(2)
+        if suffix.isdigit():
+            digit_lengths.setdefault(prefix, set()).add(len(suffix))
+        elif set(suffix) <= set("0123456789OoIl|"):
+            parsed.append((row_idx, prefix, suffix))
+        else:
+            tainted_prefixes.add(prefix)
+    repairs: dict[int, str] = {}
+    for row_idx, prefix, suffix in parsed:
+        lengths = digit_lengths.get(prefix)
+        if lengths and prefix not in tainted_prefixes and len(suffix) in lengths:
+            repairs[row_idx] = prefix + suffix.translate(_STRICT_ZERO_ONE_MAP)
+    return repairs
 
 
 def _confirm_amounts(row: list[dict], first: list[dict], second: list[dict]) -> bool:
@@ -752,21 +1314,24 @@ def _footer_labelled_amounts(page: dict, grid: list[list[dict]]) -> list[tuple[s
         (c for c in page["lines"] if c["y"] > last["y"] + last["h"]),
         key=lambda c: (c["y"], c["x"]),
     )
-    if not tail or len(tail) > 8:
+    if not tail or len(tail) > 12:
         return None
     footer_bands: list[list[dict]] = []
     for cell in tail:
         if not footer_bands or cell["y"] - footer_bands[-1][0]["y"] > last["h"] * 0.75:
             footer_bands.append([])
         footer_bands[-1].append(cell)
-    if len(footer_bands) > 4 or any(len(band) != 2 for band in footer_bands):
+    if len(footer_bands) > 4 or any(not (2 <= len(band) <= 3) for band in footer_bands):
         return None
     pairs: list[tuple[str, dict]] = []
     for band in footer_bands:
-        label, amount = sorted(band, key=lambda c: c["x"])
-        if abs(label["y"] - amount["y"]) > last["h"] or abs(last["x"] - amount["x"]) > last["h"]:
+        *labels, amount = sorted(band, key=lambda c: c["x"])
+        if (any(abs(lbl["y"] - amount["y"]) > last["h"] for lbl in labels)
+                or labels[-1].get("right", labels[-1]["x"]) >= amount["x"]
+                or abs(last["x"] - amount["x"]) > last["h"]):
             return None
-        pairs.append((_header_key(label["text"]), amount))
+        joined = " ".join(lbl["text"] for lbl in labels)
+        pairs.append((_header_key(joined), amount))
     return pairs
 
 
@@ -851,10 +1416,11 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
 
     def valid_discount_row(row: list[dict]) -> bool:
         disc = row[-2]["text"]
-        if _MONEY.fullmatch(disc) and disc[-3] == dominant_sep:
+        _, disc_unsigned = _strip_sign(disc)
+        if _MONEY.fullmatch(disc_unsigned) and disc_unsigned[-3] == dominant_sep:
             return True
         return bool(
-            re.fullmatch(r"[0-9]{1,8}", disc)
+            re.fullmatch(r"[0-9]{1,8}", disc_unsigned)
             and _matches_line_amount(row[-4]["text"], row[-3]["text"], row[-1]["text"], disc)
         )
 
@@ -863,9 +1429,14 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
             return text
         broken = True
     else:
-        if not all(_valid_qty(row[-3]["text"]) for row in data):
+        qty_named = _header_key(grid[0][-3]["text"]) in _QTY_HEADERS
+        qty_values = [row[-3]["text"] for row in data]
+        if not any(map(_valid_qty, qty_values)):
             return text
-        broken = any(
+        if not all(_valid_qty(v) or (not v and qty_named) for v in qty_values):
+            return text
+        missing_qty = any(not v for v in qty_values)
+        broken = missing_qty or any(
             not _MONEY.fullmatch(u := _strip_sign(v)[1]) or u[-3] != dominant_sep
             for v in amounts
         )
@@ -917,9 +1488,41 @@ def _winrt_row_text(output: str, retry: Callable[[float], str] | None = None) ->
     for row, left, right in zip(grid[1:], first[1:], second[1:], strict=True):
         if len(row) == 1:
             continue
-        if _strip_sign(left[-1]["text"])[1][-3:-2] != dominant_sep or not _confirm_amounts(row, left, right):
-            confirmed = False
         anchor_h = next(c["h"] for c in row if "h" in c)
+        if (not row[-3]["text"]
+                and left[-3]["text"] == right[-3]["text"]
+                and _valid_qty(left[-3]["text"])
+                and _matches_line_amount(left[-3]["text"], left[-2]["text"], left[-1]["text"])):
+            add_cell(left[-3], right[-3], anchor_h)
+            row[-3]["text"] = left[-3]["text"]
+        if (any(not c["text"] for c in row[-2:])
+                and row[-3]["text"] == left[-3]["text"] == right[-3]["text"]
+                and left[-2]["text"] == right[-2]["text"]
+                and left[-1]["text"] == right[-1]["text"]
+                and _strip_sign(left[-1]["text"])[1][-3:-2] == dominant_sep
+                and _matches_line_amount(left[-3]["text"], left[-2]["text"], left[-1]["text"])):
+            ok_pair = True
+            for cell, lcell in zip(row[-2:], left[-2:], strict=True):
+                old = cell["text"]
+                if not old or old == lcell["text"]:
+                    continue
+                old_sign, old_unsigned = _strip_sign(old)
+                val_sign, val_unsigned = _strip_sign(lcell["text"])
+                val_digits = val_unsigned[:-3] + val_unsigned[-2:]
+                if old_sign != val_sign or not _amount_digits_replaceable(old_unsigned, val_digits):
+                    ok_pair = False
+                    break
+            if ok_pair:
+                for idx_tail in (-2, -1):
+                    if not row[idx_tail]["text"]:
+                        add_cell(left[idx_tail], right[idx_tail], anchor_h)
+                        row[idx_tail]["text"] = left[idx_tail]["text"]
+                    else:
+                        row[idx_tail]["text"] = left[idx_tail]["text"]
+            else:
+                confirmed = False
+        elif _strip_sign(left[-1]["text"])[1][-3:-2] != dominant_sep or not _confirm_amounts(row, left, right):
+            confirmed = False
         if not row[0]["text"]:
             code = left[0]["text"]
             if (code and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,23}", code)
@@ -1156,12 +1759,47 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
         line["index"] = index
     bands: list[list[dict]] = []
     for line in sorted(lines, key=lambda cell: cell["y"]):
-        if not bands or line["y"] - bands[-1][0]["y"] > height * 0.75:
+        if not bands:
+            bands.append([line])
+            continue
+        cur = bands[-1]
+        dy_first = line["y"] - cur[0]["y"]
+        gradual_skew = (
+            len(cur) >= 2
+            and dy_first <= height * 0.95
+            and line["y"] - cur[-1]["y"] <= height * 0.35
+            and "right" in line
+            and all("right" in c and (line["right"] < c["x"] or line["x"] > c["right"]) for c in cur)
+        )
+        if dy_first > height * 0.75 and not gradual_skew:
             bands.append([])
         bands[-1].append(line)
 
-    for band in bands:
+    for b_idx, band in enumerate(bands):
         band.sort(key=lambda cell: cell["x"])
+        if len(band) >= 2:
+            merged_band: list[dict] = []
+            c_idx = 0
+            while c_idx < len(band):
+                cur_cell = band[c_idx]
+                nxt_cell = band[c_idx + 1] if c_idx + 1 < len(band) else None
+                if (nxt_cell is not None
+                        and cur_cell["text"].strip() in _MINUS_PREFIXES
+                        and _OCR_NUMBER.fullmatch(nxt_cell["text"].strip())
+                        and "right" in cur_cell and "right" in nxt_cell
+                        and 0 <= nxt_cell["x"] - cur_cell["right"] <= height * 0.6
+                        and bool(cur_cell.get("recovered")) == bool(nxt_cell.get("recovered"))):
+                    merged_band.append({
+                        **nxt_cell,
+                        "x": cur_cell["x"],
+                        "text": cur_cell["text"].strip() + nxt_cell["text"].strip(),
+                        "extra_indices": [*cur_cell.get("extra_indices", ()), cur_cell["index"]],
+                    })
+                    c_idx += 2
+                    continue
+                merged_band.append(cur_cell)
+                c_idx += 1
+            bands[b_idx] = merged_band
 
     # Wrapped continuation lines must fit beneath an interior text cell and stay closer
     # to their chain than to the following band. Only consume them once aligned.
@@ -1216,13 +1854,44 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
         band = bands[index]
         if len(band) >= 3 or band[0]["index"] in tails:
             return True
-        # A single group heading can separate the header from the first data row.
+        if len(band) == 2 and index > 0:
+            prev = bands[index - 1]
+            return (
+                len(prev) >= 3
+                and 0 < band[0]["y"] - prev[0]["y"] <= height * 2.5
+                and not _footer_row([c["text"] for c in band])
+                and not _is_signed_ocr_number(band[0]["text"])
+                and _valid_qty(band[1]["text"])
+                and "right" in band[0]
+                and "right" in band[1]
+                and band[1]["x"] - band[0]["right"] > height * 2
+            )
+        # A single group heading can separate the header or rows of the same table.
         if len(band) != 1 or index == 0 or index == len(bands) - 1:
             return False
-        return all(len(neighbor) >= 3 and
-                   abs(neighbor[0]["x"] - band[0]["x"]) <= height and
-                   abs(neighbor[0]["y"] - band[0]["y"]) <= height * 4
-                   for neighbor in (bands[index - 1], bands[index + 1]))
+        prev, nxt = bands[index - 1], bands[index + 1]
+        if (len(prev) < 3 or len(nxt) < 3
+                or abs(prev[0]["y"] - band[0]["y"]) > height * 4.5
+                or abs(nxt[0]["y"] - band[0]["y"]) > height * 4.5
+                or _footer_row([band[0]["text"]])
+                or _footer_row([c["text"] for c in nxt])):
+            return False
+        prev_rows: list[list[dict]] = []
+        scan_back = index - 1
+        while scan_back >= 0 and (len(bands[scan_back]) >= 3 or len(bands[scan_back]) == 1):
+            if len(bands[scan_back]) >= 3:
+                prev_rows.append(bands[scan_back])
+            scan_back -= 1
+        max_width = max(len(r) for r in prev_rows)
+        if len(nxt) < max(3, max_width - 1):
+            return False
+        if any(_has_money(r) for r in prev_rows) and not _has_money(nxt):
+            return False
+        left_anchors = [r[0]["x"] for r in prev_rows]
+        return (
+            any(abs(ax - band[0]["x"]) <= height for ax in left_anchors)
+            and band[0]["x"] <= nxt[0]["x"] + height
+        )
 
     rendered: list[str | None] = [line["text"] for line in lines]
     recovered = {line["index"] for line in lines if line.get("recovered")}
@@ -1238,14 +1907,32 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
             return False
         table = _aligned_numeric_table(rows, height * 1.5)
         if table is None:
+            trimmed = list(rows)
+            while len(trimmed) > 3 and _footer_row([c["text"] for c in trimmed[-1]]):
+                trimmed.pop()
+            if len(trimmed) != len(rows):
+                rows = trimmed
+                tops = [row[0]["y"] for row in rows]
+                if median(b - a for a, b in pairwise(tops)) < height * 1.25:
+                    return False
+                table = _aligned_numeric_table(rows, height * 1.5)
+        if table is None:
             return False
-        positions = [cell["index"] for row in rows for cell in row]
+        positions = [
+            idx
+            for row in rows
+            for cell in row
+            for idx in (cell["index"], *cell.get("extra_indices", ()))
+        ]
         if pending:
-            # A lone annotation or a continuation in a different column is ambiguous.
+            # A lone trailing annotation or a continuation in a different column is ambiguous.
             joined = [(row, col, wraps[cell["index"]]) for row in table
                       for col, cell in enumerate(row) if cell.get("index") in wraps]
-            if (len(joined) < 2 or {t["index"] for _, _, seq in joined for t in seq} != pending
-                    or len({col for _, col, _ in joined}) != 1 or joined[0][0] is table[0]):
+            single_interior_wrap = len(joined) == 1 and joined[0][0] is not table[-1]
+            if ((len(joined) < 2 and not single_interior_wrap)
+                    or {t["index"] for _, _, seq in joined for t in seq} != pending
+                    or len({col for _, col, _ in joined}) != 1
+                    or joined[0][0] is table[0]):
                 return False
             for row, col, seq in joined:
                 row[col] = {**row[col], "text": " ".join([row[col]["text"], *(t["text"] for t in seq)])}
@@ -1264,7 +1951,13 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
                     return False
             recovered.discard(heading["index"])
         # Only accept newly recovered words inside aligned data rows.
-        recovered.difference_update(cell["index"] for row in rows[1:] if len(row) > 1 for cell in row)
+        recovered.difference_update(
+            idx
+            for row in rows[1:] if len(row) > 1
+            for cell in row
+            for idx in (cell["index"], *cell.get("extra_indices", ()))
+        )
+        code_repairs = _repaired_zero_one_codes(table)
         for index in positions:
             rendered[index] = None
         if tables is not None:
@@ -1272,6 +1965,8 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
         # Show gaps explicitly so a missing value cannot shift its neighbors under another heading.
         sparse = any(1 < len(row) < len(rows[0]) for row in rows)
         values = [[cell["text"] for cell in row] for row in table]
+        for row_idx, repaired_code in code_repairs.items():
+            values[row_idx][0] = repaired_code
         for n, (col, mark) in (_quantity_marks(table) if marks else {}).items():
             values[n][col] = f"{values[n][col]} {mark}".strip()
         rendered[min(positions)] = "\n".join(
@@ -1286,7 +1981,7 @@ def _layout_rows(original: str, lines: list[dict], tables: list[list[list[dict]]
         rows = [bands[i] for i in consecutive]
         if not render(rows) and any(len(row) == 1 for row in rows):
             # A heading between incompatible layouts separates two independent tables.
-            for wide, part in groupby(rows, key=lambda row: len(row) >= 3):
+            for wide, part in groupby(rows, key=lambda row: len(row) >= 2):
                 if wide:
                     render(list(part))
 
@@ -1511,7 +2206,8 @@ def _invoice_rows(text: str, first: str, retry: str, confirmation: str) -> str:
                 # A retry may fill a missing cell, never extend an existing amount or label.
                 if word["x"] < cells[-1]["right"] or word["recovered"] != cells[-1]["recovered"]:
                     return text
-                cells[-1]["text"] += " " + word["text"]
+                sep = "" if cells[-1]["text"] in _MINUS_PREFIXES and word["text"][:1].isdigit() else " "
+                cells[-1]["text"] += sep + word["text"]
                 cells[-1]["right"] = word["right"]
             else:
                 cells.append(word)
@@ -1539,14 +2235,30 @@ def _retry_ocr_columns(text: str, recognize: Callable[..., str], image: object,
     lines = [line.strip() for line in text.splitlines() if line.strip()]
 
     def counts(signed: bool) -> list[int]:
+        seq = lines
+        if signed:
+            folded: list[str] = []
+            idx = 0
+            while idx < len(lines):
+                if (lines[idx] in _MINUS_PREFIXES
+                        and idx + 1 < len(lines)
+                        and _OCR_NUMBER.fullmatch(lines[idx + 1])):
+                    folded.append(lines[idx] + lines[idx + 1])
+                    idx += 2
+                    continue
+                folded.append(lines[idx])
+                idx += 1
+            seq = folded
+
         def numeric(line: str) -> bool:
             candidate = _strip_sign(line)[1] if signed else line
             return bool(_OCR_NUMBER.fullmatch(candidate))
-        return [sum(1 for _ in group) for number, group in groupby(lines, key=numeric) if number]
+
+        return [sum(1 for _ in group) for number, group in groupby(seq, key=numeric) if number]
 
     columns = counts(False)
     invoice = _invoice_column_counts(columns)
-    if not invoice and boxes is not None and any(line.startswith(_MINUS_PREFIXES) for line in lines):
+    if not invoice and boxes is not None and any(line.startswith((*_MINUS_PREFIXES, "(")) for line in lines):
         # A return can split the amount column. Only the two agreeing box reads may recover it.
         invoice = _invoice_column_counts(counts(True))
     if not invoice and (len(columns) < 2 or columns[0] < 2 or len(set(columns)) != 1):
