@@ -54,9 +54,26 @@ jobs:
       - name: Require that every case ran in both editors
         run: |
           python - <<'PY'
+          import ast
+          import re
           import xml.etree.ElementTree as ET
+          # The cases are the test functions of the file, each one run once per editor: counting them here
+          # keeps the check right when a case is added, and still fails if one did not run in both editors.
+          source = open('tests/test_h542_two_hosts.py', encoding='utf-8').read()
+          tests = {node.name for node in ast.parse(source).body
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith('test_')}
+          editors = {'neovim', 'emacs'}
           cases = list(ET.parse('h542-editors-junit.xml').getroot().iter('testcase'))
           bad = [case.get('name') for case in cases if any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))]
-          print('H542 editors:', len(cases) - len(bad), 'of', len(cases), bad)
-          assert len(cases) == 8 and not bad
+          ran = {}
+          for case in cases:
+              match = re.fullmatch(r'(test_\w+)\[(\w+)\]', case.get('name') or '')
+              key = match and (match[1], match[2])
+              ran.setdefault(key and key[0], []).append(key and key[1])
+          missing = sorted(name for name in tests if sorted(ran.get(name, [])) != sorted(editors))
+          stray = sorted(str(name) for name in ran if name not in tests)
+          print('H542 editors:', len(cases) - len(bad), 'of', len(cases), 'for', len(tests), 'cases x', len(editors), 'editors', bad)
+          assert tests and len(cases) == len(tests) * len(editors), (len(cases), len(tests))
+          assert not missing and not stray, ('not run once in each editor:', missing, 'unknown:', stray)
+          assert not bad, bad
           PY
