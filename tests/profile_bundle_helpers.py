@@ -74,11 +74,11 @@ roster_path().write_text(json.dumps({"schema": 1, "agents": {
                "archetype": "Custom agent", "created_at": 1.0, "revisions": []}}}), encoding="utf-8")
 souls = paths.user_souls_dir()
 (souls / "scribe").mkdir(parents=True)
-(souls / "scribe" / "SOUL.local.md").write_text(persona, encoding="utf-8")
+(souls / "scribe" / "SOUL.local.md").write_text(persona, encoding="utf-8", newline="\\n")
 folder = paths.user_skills_dir() / "minutes"
 folder.mkdir(parents=True)
-(folder / "SKILL.md").write_text(skill, encoding="utf-8")
-(folder / "main.py").write_text("def get_commands():\\n    return ['minutes']\\n", encoding="utf-8")
+(folder / "SKILL.md").write_text(skill, encoding="utf-8", newline="\\n")
+(folder / "main.py").write_text("def get_commands():\\n    return ['minutes']\\n", encoding="utf-8", newline="\\n")
 store = JobStore()
 weekly = store.create(name="Weekly review", schedule_text="every day at 7:00",
                       action={"type": "remind", "message": "Review the week"}, options={})
@@ -152,6 +152,8 @@ with sqlite3.connect(root / "settings.db") as conn:
 conn.close()
 save_approved("tts", "house", {"argv": ["/srv/studio/code/say"]}, expected_revision=0)
 (root / "monday.json").write_text(json.dumps({"session_id": "monday", "turns": []}), encoding="utf-8")
+for _lock in root.rglob("*.selection.lock"):
+    _lock.unlink()
 '''
 
 #: On top of SEED: what a real profile holds that an import once refused. Prints each job's cron.
@@ -303,7 +305,8 @@ def cheap() -> Iterator[None]:
             _kept.append(tempfile.TemporaryDirectory(prefix="built-"))
             _built[key] = (made.rename(Path(_kept[-1].name) / "profile"), report)
         stage = Path(tempfile.mkdtemp(prefix=importer._STAGE, dir=base))
-        shutil.copytree(_built[key][0], stage, dirs_exist_ok=True)
+        shutil.copytree(_built[key][0], stage, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("*.selection.lock"))
         return stage, json.loads(json.dumps(_built[key][1]))
 
     with pytest.MonkeyPatch.context() as patch:

@@ -68,8 +68,8 @@ the list closes. Where the terminal cannot draw a list (`TERM=dumb`), they print
   running finishes first. Neither approves anything.
 - **From another device.** You can stop, guide and redirect a reply that you started elsewhere, with any of
   your sign-ins. A guest reaches only replies of their own.
-- **Close.** It ends the reply being written, a background task, sub-agents, [background
-  programs](#processes--programs-that-run-in-the-background-h302) and the code session of the conversation, pauses its loop and
+- **Close.** It ends the reply being written, a background task, sub-agents,
+  [background programs](#processes--programs-that-run-in-the-background-h302) and the code session of the conversation, pauses its loop and
   its recurring instruction, and archives it. Nothing you wrote is deleted, and a request that waits for your yes
   stays in Approvals. When something could not be ended, the answer names it and the conversation stays in the list.
   `nerva sessions close ID` does the same.

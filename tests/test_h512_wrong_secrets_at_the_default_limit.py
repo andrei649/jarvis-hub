@@ -561,6 +561,10 @@ DOORS = {
     "GET /v1/responses/{response_id}": (_v1("get", "/v1/responses/r1"), "user", "invalid", ""),
     "DELETE /v1/responses/{response_id}": (_v1("delete", "/v1/responses/r1"), "user", "invalid", ""),
     "GET /v1/models": (_v1("get", "/v1/models"), "user", "invalid", ""),
+    "GET /v1/toolsets": (_v1("get", "/v1/toolsets"), "user", "invalid", ""),
+    "GET /v1/skills": (_v1("get", "/v1/skills"), "user", "invalid", ""),
+    "GET /v1/toolsets [hub sign-in]": (_header("/v1/toolsets", "X-User-Token"), "user", "invalid", ""),
+    "GET /v1/skills [hub sign-in]": (_header("/v1/skills", "X-User-Token"), "user", "invalid", ""),
     "GET /v1/nous/models": (_v1("get", "/v1/nous/models"), "user", "invalid", ""),
     "POST /v1/nous/chat/completions": (_v1("post", "/v1/nous/chat/completions", _CHAT), "user", "invalid", ""),
     "POST /api/room-peers/peer/accept": (_peer_accept, "service", "invalid", "room_peer"),
@@ -723,6 +727,8 @@ def test_a_guest_who_guesses_the_owner_secret_is_counted_and_the_right_one_still
 #: those whose handler asks for the owner for a part of what they do.
 COMPARED_TWICE = {
     "POST /chat": ("/chat", {"message": "hi"}),
+    "GET /v1/toolsets": ("/v1/toolsets", None),
+    "GET /v1/skills": ("/v1/skills", None),
     **{route: probe[:2] for route, probe in STEP_UP_PROBES.items()},
     "GET /api/dashboard/today/entries": ("/api/dashboard/today/entries?references=true", None),
     "GET /api/dashboard/today/entries/{entry_id}": (
@@ -747,7 +753,7 @@ def test_one_guess_is_one_row_however_many_places_compare_it(trail, monkeypatch,
     path, body = _second_look(route, monkeypatch)
     c = _phone() if peer is PHONE else TestClient(web.app, base_url="http://127.0.0.1:8080", client=LOOPBACK)
     answer = c.request(route.split()[0], path, headers={**GUESTS, "X-Admin-Token": CANARY}, **body)
-    assert route == "POST /chat" or answer.status_code == 401, answer.text
+    assert route in ("POST /chat", "GET /v1/toolsets", "GET /v1/skills") or answer.status_code == 401, answer.text
     failures = [r for k, r in trail.rows(peer[0]) if k == "auth_failure"]
     assert [(r["tier"], r["reason"]) for r in failures] == [("admin", "invalid")]
 
@@ -758,6 +764,7 @@ def test_every_guest_route_that_asks_for_the_owner_in_its_handler_is_tried():
     assert {site.rsplit(":", 1)[1] for site in IN_HANDLER_GUARD_SITES} == {
         "memory_consolidate_apply", "_selected_owner_scope",     # IN_HANDLER_STEP_UP
         "dashboard_today_entries", "dashboard_today_entry",      # with references=true
+        "_caller",                                               # GET /v1/toolsets, /v1/skills (hub sign-in)
         "get_session_presence", "events", "websocket_rpc", "_send_events", "terminal_socket", "_hear", "_show",      # the owner's own
         "_ticketed_request"}     # /chat/wire asks for a guest's sign-in, never for the owner's
 
