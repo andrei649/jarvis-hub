@@ -855,6 +855,7 @@ class MoACommitteeBackend(LLMBackend):
         call = ModelCalls(model, route, endpoint=billed_by(backend))
         shown, dispatch, tokens = prompt, None, max_tokens
         seconds = budget.advisor_seconds(self.preset.timeout_s)
+        part = None
         try:
             with (committee_budget.asking(budget, advisor=True) as asking,
                   part_usage_scope(model=model, route="local" if route.startswith("local") else route) as part,
@@ -899,16 +900,27 @@ class MoACommitteeBackend(LLMBackend):
                 if reason is None and not part.snapshot()["api_calls"]:
                     note_unseen_call()
         finally:                      # also when the turn is stopped: what a provider counted is billed
+            from agents.core.orchestrator import _billable_from_usage
+
+            used = (
+                part.snapshot()
+                if part is not None
+                else {"api_calls": 0, "input_tokens": None, "output_tokens": None, "estimated_cost_usd": None}
+            )
+            call.api_calls += int(used.get("api_calls") or 0)
             call.answered = reason is None and bool(text)
-            if call.usage is None:
-                call.sent, call.unreported = estimate_tokens(shown), estimate_tokens(text) if call.answered else 0
+            if _billable_from_usage(call.usage) is None:
+                call.sent = max(call.sent, estimate_tokens(f"{system}\n\n{ADVISOR_NOTE}\n{shown}".strip()))
+                if call.answered:
+                    known = call.usage.output_tokens if call.usage is not None else 0
+                    call.unreported = max(call.unreported, estimate_tokens(text) - known)
             self._bill(call)
         note_turn_progress()
         if callable(on_activity):
             with contextlib.suppress(Exception):
                 on_activity()
-        used = part.snapshot()
-        budget.wrote(part, tokens, finished=reason is None, cut=reason == "timeout" and bool(used["api_calls"]))
+        if part is not None:
+            budget.wrote(part, tokens, finished=reason is None, cut=reason == "timeout" and bool(used["api_calls"]))
         row = {
             "mark": mark, "spec": spec, "model": model, "route": route, "ok": reason is None,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -1075,6 +1087,8 @@ class MoACommitteeBackend(LLMBackend):
 
         budget, late, spent = run.budget, False, ""
         t0, reply, failures = time.perf_counter(), None, []
+        asking = part = None
+        answered, text = False, ""
         try:
             with (committee_budget.asking(budget, advisor=False) as asking,
                   part_usage_scope(model=self._agg_model,
@@ -1104,21 +1118,33 @@ class MoACommitteeBackend(LLMBackend):
         else:
             why = f"{writer} did not write the reply" + (f" ({failures[-1].message()})" if failures else "")
         finally:
+            from agents.core.orchestrator import _billable_from_usage
+
+            used = (
+                part.snapshot()
+                if part is not None
+                else {"api_calls": 0, "input_tokens": None, "output_tokens": None, "estimated_cost_usd": None}
+            )
             run.agg_ms = round(run.agg_ms + (time.perf_counter() - t0) * 1000.0, 2)
             budget.seconds = (run.wall_ms + run.agg_ms) / 1000.0
-            wrote = budget.wrote(part, tokens, finished=answered, cut=late)
-            if asking.refused and not answered:
+            wrote = budget.wrote(part, tokens, finished=answered, cut=late) if part is not None else 0
+            if asking is not None and asking.refused and not answered:
                 spent = asking.refused
-            if not spent or part.snapshot()["api_calls"]:
-                run.written.append(part.snapshot())
+            if not spent or used["api_calls"]:
+                run.written.append(used)
             if spent:
                 why = f"{writer} was not asked{' again' if run.written else ''}: {spent}. Raise the preset's budget"
             if answered and self._cut_by_budget(tokens, self._asked_for(self._agg_route, max_tokens), wrote):
                 record_turn_notice(CUT_NOTICE, f"The reply used everything that the budget of moa:{self.preset.name} "
                                                "let it write, so it may stop early. Raise that budget.")
+            run.call.api_calls += int(used.get("api_calls") or 0)
             run.call.answered = run.call.answered or answered
-            if run.call.usage is None and answered:
-                run.call.unreported = estimate_tokens(text or "")
+            if _billable_from_usage(run.call.usage) is None:
+                if used["api_calls"] or answered:
+                    run.call.sent += estimate_tokens(sent())
+                if answered:
+                    known = run.call.usage.output_tokens if run.call.usage is not None else 0
+                    run.call.unreported += max(0, estimate_tokens(text or "") - known)
             if not run.billed:
                 run.billed = True
                 self._bill(run.call)

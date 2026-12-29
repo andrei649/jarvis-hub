@@ -101,6 +101,7 @@ class ModelCalls:
     unreported: int = 0               # estimated output of rounds without provider counts
     sent: int = 0                     # estimated size of a text request
     endpoint: tuple | str | None = None     # who bills: a named endpoint with its declared price, or a provider's id
+    api_calls: int = 0                # transport requests dispatched for this model
 
     def add(self, usage):
         from agents.core.orchestrator import _sum_usage

@@ -4749,14 +4749,57 @@ class Orchestrator:
         runs = [*maps.pop("_last_model_calls", {}).items(), *maps.pop("_committee_calls", {}).items()]
         if merged := maps.pop("_last_merge_calls", None):
             runs.append(("jarvis", merged))
+        def _has_observed_tokens(usage) -> bool:
+            return usage is not None and bool(
+                usage.reported
+                or usage.input_tokens
+                or usage.output_tokens
+                or usage.cache_read
+                or usage.cache_write
+            )
+
         bill: dict[str, list[dict]] = {}
         try:
             for agent_id, rows in runs:
-                paid = [row for row in rows if not route_bills_nothing(row.route)
-                        and (row.answered or (row.usage is not None and row.usage.reported))]
+                paid = [
+                    row
+                    for row in rows
+                    if not route_bills_nothing(row.route)
+                    and (
+                        row.answered
+                        or getattr(row, "api_calls", 0) > 0
+                        or _has_observed_tokens(row.usage)
+                    )
+                ]
                 if paid:
                     bill.setdefault(agent_id, []).extend(Orchestrator._model_call_rows(
                         self, agent_id, paid, estimate_tokens(text), 0, purpose))
+                if purpose == "moa":
+                    local_rows = [
+                        row
+                        for row in rows
+                        if route_bills_nothing(row.route) and getattr(row, "api_calls", 0) > 0
+                    ]
+                    measured_local = [
+                        row for row in local_rows if _billable_from_usage(row.usage) is not None
+                    ]
+                    if measured_local:
+                        bill.setdefault(agent_id, []).extend(Orchestrator._model_call_rows(
+                            self, agent_id, measured_local, estimate_tokens(text), 0, purpose))
+                    unmeasured_calls = sum(
+                        int(getattr(row, "api_calls", 0) or 0)
+                        for row in local_rows
+                        if _billable_from_usage(row.usage) is None
+                    )
+                    if unmeasured_calls > 0:
+                        bill.setdefault(agent_id, []).append({
+                            "agent_name": agent_id,
+                            "model": "",
+                            "purpose": purpose,
+                            "session_id": "",
+                            "unanswered": unmeasured_calls,
+                            "held": False,
+                        })
         except Exception:
             logger.warning("cost record of an unrecorded turn skipped", exc_info=True)
         return bill
@@ -4781,7 +4824,9 @@ class Orchestrator:
             finally:
                 cost_tracker.arrived(ticket)
 
-        return after_turn.bills_of(self).submit(self.session_id, [("cost", lambda: asyncio.to_thread(write))])
+        return after_turn.bills_of(self).submit(
+            getattr(self, "session_id", None), [("cost", lambda: asyncio.to_thread(write))]
+        )
 
     @asynccontextmanager
     async def _own_bill(self, text: str, purpose: str):
