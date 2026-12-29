@@ -6,7 +6,7 @@ H154: a bulk "clear pending" for a flooded inbox, admin-only and audited.
 import asyncio
 import logging
 import time
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
@@ -72,7 +72,7 @@ async def pairing_request(body: PairingRequestBody, request: Request = None):
 
 
 @router.get("/api/channels/pairing", dependencies=[Depends(admin_guard)])
-async def pairing_list(status: Optional[str] = None, channel: Optional[str] = Query(None, max_length=64)):
+async def pairing_list(status: Optional[str] = None, channel: Annotated[Optional[str], Query(max_length=64)] = None):
     """The senders and what the owner decided about each; of one *channel* when it is named (H201).
 
     ``heard`` says whether a message of theirs is answered now. That is not always the status: the

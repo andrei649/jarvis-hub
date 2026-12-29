@@ -118,7 +118,12 @@ def test_a_script_sends_an_approved_file_and_a_refused_one_sends_nothing(hub, tm
 
 def _link(root, to):
     (root / "outputs/link.pdf").unlink(missing_ok=True)
-    (root / "outputs/link.pdf").symlink_to(to)
+    try:
+        (root / "outputs/link.pdf").symlink_to(to)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlinks require Windows Developer Mode or SeCreateSymbolicLinkPrivilege")
+        raise
     return "outputs/link.pdf"
 
 
