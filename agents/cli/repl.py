@@ -2099,8 +2099,10 @@ class Repl:
 
     def _terminal_client(self) -> Any:
         """The hub's client, saying what this terminal shows and which prompts it answers (H226)."""
+        from .client import HubClient
+
         client = self.ctx.client()
-        with contextlib.suppress(AttributeError):
+        if isinstance(client, HubClient):
             client.shows_text = True
             client.answers = ("approval", "confirmation")
         return client

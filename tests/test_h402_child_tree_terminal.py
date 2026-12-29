@@ -157,7 +157,7 @@ def hub(tmp_path_factory):
         with TestClient(web.app) as client:
             yield Hub(client, web.orch, app, model)
     model.stop()
-    shutil.rmtree(place)
+    shutil.rmtree(place, onexc=lambda fn, path, _: (os.chmod(path, 0o600), fn(path)))
     os.environ.clear()
     os.environ.update(before)
 

@@ -1201,10 +1201,16 @@ class LineEditor:
             self._drawn[-1] += width(new)
         else:
             lines = [self._row_text(layout[number], number == 0) for number in window]
+            clear = (
+                "\x1b[K"
+                if len(lines) == 1 and not below and len(self._drawn) <= 1
+                and (self._last is None or self._last[5][0] == size[0])
+                else "\x1b[J"
+            )
             self._drawn = [layout[number].first + width(draft.text[layout[number].start:layout[number].end])
                            for number in window] + [size[0] - 1] * len(below)
             up = len(lines) + len(below) - 1 - (at - window[0])
-            self.terminal.write(self._to_top(size[0]) + "\x1b[J" + "\r\n".join([*lines, *below])
+            self.terminal.write(self._to_top(size[0]) + clear + "\r\n".join([*lines, *below])
                                 + (f"\x1b[{up}A" if up else "") + "\r" + (f"\x1b[{col}C" if col else ""))
             self._row = at - window[0]
         self._last = state
@@ -1235,7 +1241,9 @@ class LineEditor:
 
     def _erase(self) -> None:
         if self._last is not None:
-            self.terminal.write(self._to_top(self.terminal.size()[0]) + "\x1b[J")
+            cols = self.terminal.size()[0]
+            clear = "\x1b[K" if len(self._drawn) <= 1 and self._last[5][0] == cols else "\x1b[J"
+            self.terminal.write(self._to_top(cols) + clear)
         self._drawn, self._row, self._last = [], 0, None
         self._clicks, self._asked_row, self._origin = [], None, None
 

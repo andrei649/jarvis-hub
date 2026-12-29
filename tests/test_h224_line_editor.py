@@ -849,9 +849,24 @@ def said(hub, chat):
     return [turn["content"] for turn in view["turns"] if turn["role"] == "user"]
 
 
-def answer_where(chat):
+def cursor_row(text: str) -> int:
+    if os.name == "nt":
+        text = re.sub(r"\x1b\]0;[^\x07]*\x07|\x1b\[\d*X", "", text)
+        text = re.sub(r"\x1b\[(\d+);(\d+)H",
+                      lambda m: "\x1b[H" + "\n" * (int(m[1]) - 1) + (f"\x1b[{int(m[2]) - 1}C" if int(m[2]) > 1 else ""),
+                      text)
+        text = re.sub(r"\x1b\[(\d*)G",
+                      lambda m: "\r" + (f"\x1b[{int(m[1] or 1) - 1}C" if int(m[1] or 1) > 1 else ""),
+                      text)
+    screen = Screen(160, 40)
+    screen.write(text)
+    return screen.row
+
+
+def answer_where(chat, before: int = 0, col: int = 0):
     """What a terminal says when it is asked where the cursor is; the console of Windows answers itself."""
     if os.name == "nt":
+        until(lambda: f";{col + 1}H" in chat.text[before:], said=lambda: chat.screen)
         return
     until(lambda: L.WHERE in chat.text, said=lambda: chat.screen)
     screen = Screen(160, 40)
@@ -877,10 +892,9 @@ def test_the_keys_and_the_mouse_in_the_program_while_an_answer_is_written(hub, t
         chat.shows("nerva (running)> ")
         chat.type("hello world")
         chat.shows("hello world")
-        row = Screen(160, 40)
-        row.write(chat.text)
-        chat.type(click(row.row, len("nerva (running)> hello")).decode())
-        answer_where(chat)
+        row, col, before = cursor_row(chat.text), len("nerva (running)> hello"), len(chat.text)
+        chat.type(click(row, col).decode())
+        answer_where(chat, before, col)
         chat.type(", dear")
         chat.shows("hello, dear world")
         hub.model.go.set()
@@ -964,7 +978,9 @@ def test_readline_can_be_chosen_and_a_dumb_terminal_gets_it(hub, tmp_path):
     hub.model.play(["Here."])
     with Chat(hub, tmp_path, NERVA_CHAT_EDITOR="readline") as chat:
         chat.send("/keys")
-        assert "/mouse on" not in chat.shows("history")
+        shown = chat.shows("/quit")
+        assert ("what you typed in this window" if os.name == "nt" else "history") in shown
+        assert "/mouse on" not in shown
         chat.send("anyone?")
         chat.shows("Here.")
         chat.send("/exit")
