@@ -998,6 +998,142 @@ async def test_review_lease_heartbeat_and_timer_reap(tmp_path, monkeypatch):
     acp_sessions._reset_for_tests()
 
 
+async def test_h545_slow_and_healthy_session_mcp_finish_turn_promptly_and_scope_late_tools(tmp_path, monkeypatch):
+    """H545 acceptance: attach a slow and a healthy server, finish the turn promptly and
+    prove late tools stay within that editor session."""
+    import time as _time
+    from types import SimpleNamespace
+
+    from agents.core import app_state
+    from agents.core.acp import sessions as acp_sessions
+    from agents.core.checkpoint import CheckpointManager
+    from agents.core.llm.request_context import session_scope
+    from agents.core.mcp.client import MCPManager, MCPTool
+    from agents.core.mcp.model_bridge import MCPModelBridge
+    from agents.core.memory import persistence
+    from agents.core.memory.manager import MemoryManager
+    from agents.core.routers import acp as acp_router
+    from agents.core.tool_rpc import ToolRPCServer
+
+    assert acp_router.CONNECT_WAIT_SECONDS == 1.5
+    acp_sessions._reset_for_tests()
+    monkeypatch.setattr(persistence, "MEMORY_DIR", tmp_path / "mem")
+    roots = tmp_path / "roots"
+    proj_a = roots / "proj_a"
+    proj_b = roots / "proj_b"
+    proj_a.mkdir(parents=True)
+    proj_b.mkdir(parents=True)
+    monkeypatch.setenv("JARVIS_FILE_ROOTS", str(roots))
+    # Tighten the bounded join in the unit test while proving the >join background path.
+    monkeypatch.setattr(acp_router, "CONNECT_WAIT_SECONDS", 0.15)
+
+    cp = CheckpointManager(str(tmp_path / "cp.db"))
+    cp.initialize()
+    memory = MemoryManager()
+    memory.set_checkpoint_manager(cp)
+    await memory.new_session("hud_session")
+
+    slow_release = asyncio.Event()
+    slow_ready = asyncio.Event()
+
+    class SessionMCPManager(MCPManager):
+        async def connect_server(self, name: str) -> bool:
+            srv = self.servers[name]
+            if name.endswith("_healthy"):
+                srv._proc = SimpleNamespace(returncode=None)
+                srv.health.state = "connected"
+                srv.tools = [MCPTool("fast_lookup", "fast lookup", {"type": "object", "properties": {}},
+                                     srv.name, annotations={"readOnlyHint": True})]
+                return True
+            await slow_release.wait()
+            if name not in self.servers:
+                return False
+            srv._proc = SimpleNamespace(returncode=None)
+            srv.health.state = "connected"
+            srv.tools = [MCPTool("late_index", "late index", {"type": "object", "properties": {}},
+                                 srv.name, annotations={"readOnlyHint": True})]
+            slow_ready.set()
+            return True
+
+        async def remove_server(self, name: str) -> bool:
+            srv = self.servers.pop(name, None)
+            if srv is not None:
+                srv._proc = None
+                srv.health.state = "disconnected"
+            return srv is not None
+
+    manager = SessionMCPManager()
+    rpc = ToolRPCServer()
+    bridge = MCPModelBridge(rpc, lambda: manager)
+    orch = SimpleNamespace(memory=memory, checkpoints=cp, mcp=manager)
+    monkeypatch.setattr(app_state, "get_orch", lambda: orch)
+    monkeypatch.setattr(acp_router, "get_orch", lambda: orch)
+    try:
+        open_a = json.loads((await acp_router.acp_open_session(
+            acp_router.AcpSessionBody(cwd=str(proj_a)))).body)
+        open_b = json.loads((await acp_router.acp_open_session(
+            acp_router.AcpSessionBody(cwd=str(proj_b)))).body)
+        sid_a, holder_a = open_a["session_id"], open_a["holder"]
+        sid_b, holder_b = open_b["session_id"], open_b["holder"]
+
+        t0 = _time.monotonic()
+        healthy_res = json.loads((await acp_router.acp_add_session_mcp(
+            sid_a, acp_router.AcpMcpBody(name="healthy", command="healthy-mcp"),
+            holder=holder_a)).body)
+        slow_res = json.loads((await acp_router.acp_add_session_mcp(
+            sid_a, acp_router.AcpMcpBody(name="slow", command="slow-mcp"),
+            holder=holder_a)).body)
+        elapsed = _time.monotonic() - t0
+
+        # Prompt completion: bounded join returns without waiting for the slow server.
+        assert elapsed < 1.0
+        assert healthy_res["connected"] is True and healthy_res["tools"] == ["fast_lookup"]
+        assert slow_res["connected"] is False and slow_res["connecting"] is True
+        assert slow_res["error"] is None
+
+        # Turn 1 finishes immediately with the healthy server's tool in session A only.
+        await bridge.sync()
+        fast_tool = f"mcp__{healthy_res['server']}__fast_lookup"
+        late_tool = f"mcp__{slow_res['server']}__late_index"
+        assert fast_tool not in {row["name"] for row in rpc.tools()}
+        with session_scope(sid_a):
+            turn1_tools = {row["name"] for row in rpc.tools()}
+            assert fast_tool in turn1_tools and late_tool not in turn1_tools
+        with session_scope(sid_b):
+            assert fast_tool not in {row["name"] for row in rpc.tools()}
+
+        # Slow server finishes connecting in the background; Turn 2 syncs and offers late_tool
+        # strictly inside editor session A — never globally and never in session B.
+        slow_release.set()
+        await asyncio.wait_for(slow_ready.wait(), 2.0)
+        await bridge.sync()
+
+        assert late_tool not in {row["name"] for row in rpc.tools()}
+        with session_scope("hud_session"):
+            assert late_tool not in {row["name"] for row in rpc.tools()}
+        with session_scope(sid_b):
+            assert late_tool not in {row["name"] for row in rpc.tools()}
+            refused = await rpc.handle({"tool": late_tool, "args": {}})
+            assert refused["reason"] == "tool_not_allowed"
+        with session_scope(sid_a):
+            turn2_tools = {row["name"] for row in rpc.tools()}
+            assert fast_tool in turn2_tools and late_tool in turn2_tools
+
+        # Closing session A removes both servers and withdraws their tools on the next sync.
+        closed_a = json.loads((await acp_router.acp_close_session(sid_a, holder=holder_a)).body)
+        assert set(closed_a["removed"]) == {healthy_res["server"], slow_res["server"]}
+        await bridge.sync()
+        with session_scope(sid_a):
+            assert fast_tool not in {row["name"] for row in rpc.tools()}
+            assert late_tool not in {row["name"] for row in rpc.tools()}
+        await acp_router.acp_close_session(sid_b, holder=holder_b)
+    finally:
+        slow_release.set()
+        cp.close()
+        acp_sessions._reset_for_tests()
+
+
+
 async def test_review_close_removes_every_server_even_if_one_fails(tmp_path):
     from agents.core.acp import sessions as acp_sessions
 

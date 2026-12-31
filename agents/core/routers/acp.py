@@ -63,9 +63,10 @@ router = APIRouter(tags=["acp"])
 
 _SESSION_ID = r"^acp_[0-9a-f]{24}$"
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
-#: How long the route waits for a session server's first connect before answering; a
-#: slower one keeps connecting and its tools join the offer at a later turn.
-CONNECT_WAIT_SECONDS = 15.0
+#: How long the route waits for a session server's first connect before answering (H545
+#: 1.5 s bounded discovery join); a slower one keeps connecting in the background and its
+#: tools join the offer on a later turn via MCPModelBridge.sync().
+CONNECT_WAIT_SECONDS = 1.5
 #: A conversation's file larger than this holds messages.
 EMPTY_SNAPSHOT_BYTES = 4096
 
@@ -461,16 +462,22 @@ async def acp_add_session_mcp(session_id: str, body: AcpMcpBody,
     else:
         manager.servers[name] = server
     server.wanted = True          # the supervisor retries it while the session lives
+    connect_task = asyncio.create_task(manager.connect_server(name))
+    acp_sessions.track_connect(session_id, name, connect_task)
+    connecting = False
     try:
-        connected = await asyncio.wait_for(manager.connect_server(name), CONNECT_WAIT_SECONDS)
+        connected = await asyncio.wait_for(asyncio.shield(connect_task), CONNECT_WAIT_SECONDS)
     except TimeoutError:
         connected = False
+        connecting = not connect_task.done()
     except Exception:
         logger.warning("editor MCP server did not connect", exc_info=True)
         connected = False
     tools = [tool.name for tool in server.all_tools()] if connected else []
-    return nocache_json({"ok": True, "server": name, "connected": bool(connected), "trust": trust,
-                         "tools": tools[:200], "error": None if connected else server.last_error})
+    return nocache_json({"ok": True, "server": name, "connected": bool(connected),
+                         "connecting": bool(connecting), "trust": trust,
+                         "tools": tools[:200],
+                         "error": None if (connected or connecting) else server.last_error})
 
 
 @router.delete("/api/acp/sessions/{session_id}", dependencies=[Depends(admin_guard)])
