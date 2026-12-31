@@ -53,15 +53,21 @@ export function TalkMenu({ label, ariaLabel, menuLabel, open: controlled, onOpen
     const area = root.current?.closest('.n-areapage__body');
     if (!panel || !area) return;
     // The page header clips the first options even when the panel fits the viewport.
+    let frame = 0;
     const fit = () => {
       const room = panel.getBoundingClientRect().bottom - Math.max(0, area.getBoundingClientRect().top);
       panel.style.maxHeight = `min(62vh, 560px, ${Math.max(0, Math.floor(room))}px)`;
     };
+    const scheduleFit = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { frame = 0; fit(); });
+    };
     fit();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleFit);
     observer?.observe(area);
     window.addEventListener('resize', fit);
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       observer?.disconnect();
       window.removeEventListener('resize', fit);
       panel.style.removeProperty('max-height');

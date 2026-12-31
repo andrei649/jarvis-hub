@@ -190,7 +190,9 @@ export function useComposerImages(prompt='',agent='jarvis',sessionId='',selected
       if(!file.size || file.size>MAX_BYTES){errors.push(`${file.name}: ${say.size}`);continue;}
       if(records.current.length+activeCount>=MAX_IMAGES){errors.push(say.many);continue;}
       const reader=new FileReader();
-      const entry:Draft={id:++serial.current,name:file.name||'image',identity,url:URL.createObjectURL(file),reader};
+      let url='';
+      try { if(typeof URL!=='undefined' && typeof URL.createObjectURL==='function') url=URL.createObjectURL(file); } catch { url=''; }
+      const entry:Draft={id:++serial.current,name:file.name||'image',identity,url,reader};
       // Reserve synchronously; later paste/drop events count unfinished reads.
       records.current.push(entry);changed=true;
       reader.onload=()=>{if(!records.current.includes(entry))return;entry.data=typeof reader.result==='string'?reader.result:undefined;if(!entry.data)entry.error=say.unread;publish();};

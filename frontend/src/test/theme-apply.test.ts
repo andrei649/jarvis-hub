@@ -41,7 +41,8 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('applyAppearanceToDocument', () => {
   it('puts every axis on <html>, defaulting to Ledger · dark, and returns the resolved scheme', () => {
-    expect(window.matchMedia).toBeUndefined();   // src/test/setup.ts has no polyfill: tolerated
+    vi.stubGlobal('matchMedia', undefined);
+    expect(window.matchMedia).toBeUndefined();   // tolerated when matchMedia is absent
     expect(applyAppearanceToDocument({}, null)).toBe('dark');
     expect(attrs()).toEqual({ 'data-look': 'ledger', 'data-scheme': 'dark', 'data-font': 'theme', 'data-density': 'normal', 'data-motion': 'lively' });
     expect(root().style.colorScheme).toBe('dark');
@@ -173,6 +174,7 @@ describe('applyInitialAppearance', () => {
 
 describe('the OS colour scheme', () => {
   it('reads dark, light or unknown', () => {
+    vi.stubGlobal('matchMedia', undefined);
     expect(readPrefersDark()).toBeNull();
     const media = stubMedia({});
     expect(readPrefersDark()).toBeNull();
@@ -183,6 +185,7 @@ describe('the OS colour scheme', () => {
   });
 
   it('notifies changes until unsubscribed, and is inert without matchMedia', () => {
+    vi.stubGlobal('matchMedia', undefined);
     expect(subscribePrefersDark(() => {})).toBeTypeOf('function');
     const media = stubMedia({ '(prefers-color-scheme: dark)': true });
     const seen: Array<boolean | null> = [];
