@@ -299,7 +299,7 @@ def _unusable_profile() -> str | None:
     return None
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(environ: Mapping[str, str] | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nerva",
         # `--prof work` must not pass for `--profile work`: the verb's own argv
@@ -1757,7 +1757,147 @@ def build_parser() -> argparse.ArgumentParser:
 
     completion = verbs.add_parser("completion", help="print a shell completion script")
     completion.add_argument("shell", choices=("bash", "zsh", "fish"))
+    _register_approved_extension_commands(verbs, environ)
     return parser
+
+
+def _acquisition_enabled_in_root(root: Path, env: Mapping[str, str]) -> bool:
+    """Read-only check whether ``acquisition.enabled`` is True for *root* (H001/H570)."""
+    from agents.core import settings_db
+
+    candidates = [root / "settings.db"]
+    if env.get("JARVIS_HOME") == os.environ.get("JARVIS_HOME") and settings_db.DB_PATH not in candidates:
+        candidates.append(Path(settings_db.DB_PATH))
+    db_path = next((p for p in candidates if p.is_file() and not p.is_symlink()), None)
+    if db_path is None:
+        return False
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            "SELECT value FROM settings WHERE category='acquisition' AND key='enabled'"
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+    if not row or not isinstance(row[0], str):
+        return False
+    try:
+        return json.loads(row[0]) is True
+    except ValueError:
+        return False
+
+
+def _approved_extension_commands(environ: Mapping[str, str] | None = None) -> tuple[dict[str, Any], ...]:
+    """Data-only discovery of owner-approved extension commands for *environ* (H001/H570).
+
+    Mirrors ``RestoredExtensionCommands.restore`` without importing or executing any
+    extension code: requires safe mode off, ``acquisition.enabled`` True, non-colliding
+    canonical/hyphen spellings, matching ``declared_digest`` and ``grant_revision``, and
+    the ``commands`` capability in the current consent grant.
+    """
+    env = os.environ if environ is None else environ
+    raw_safe = str(env.get("NERVA_SAFE_MODE") or env.get("JARVIS_SAFE_MODE") or "").strip().lower()
+    if raw_safe in {"1", "true", "yes", "on"}:
+        return ()
+    try:
+        from agents.core.paths import data_root
+
+        root = data_root(env)
+    except Exception:
+        return ()
+    hints_path = root / "extensions" / "activation_hints.json"
+    consent_path = root / "extensions" / "consent.json"
+    if (not hints_path.is_file() or hints_path.is_symlink()
+            or not consent_path.is_file() or consent_path.is_symlink()):
+        return ()
+    if not _acquisition_enabled_in_root(root, env):
+        return ()
+    try:
+        from agents.core.commands import build_default_registry
+        from agents.core.extensions.activation_hints import ActivationHintStore
+        from agents.core.extensions.consent import ExtensionConsentStore
+        from agents.core.extensions.manifest import ExtensionManifest
+        from agents.core.extensions.restored_commands import RestoredExtensionCommands
+
+        hints = tuple(ActivationHintStore(hints_path).read_all())
+        if not hints:
+            return ()
+        consent = ExtensionConsentStore(consent_path)
+        reserved_slash = {cmd.name for cmd in build_default_registry().commands()}
+    except Exception:
+        return ()
+
+    id_counts: dict[str, int] = {}
+    spelling_owners: dict[str, set[str]] = {}
+    for hint in hints:
+        manifest = getattr(hint, "manifest", None)
+        ext_id = getattr(manifest, "id", None)
+        commands = getattr(manifest, "commands", ())
+        if isinstance(ext_id, str):
+            id_counts[ext_id] = id_counts.get(ext_id, 0) + 1
+        if not isinstance(ext_id, str) or not isinstance(commands, (tuple, list)):
+            continue
+        for name in commands:
+            if isinstance(name, str):
+                for spelling in {name, name.replace("_", "-")}:
+                    spelling_owners.setdefault(spelling, set()).add(ext_id)
+    colliding_ids = {name for owners in spelling_owners.values() if len(owners) > 1 for name in owners}
+
+    out: list[dict[str, Any]] = []
+    for hint in hints:
+        manifest = getattr(hint, "manifest", None)
+        ext_id = getattr(manifest, "id", None)
+        if (not isinstance(manifest, ExtensionManifest) or not isinstance(ext_id, str)
+                or id_counts.get(ext_id) != 1 or ext_id in colliding_ids
+                or not manifest.commands or not RestoredExtensionCommands._hint_well_formed(hint)):
+            continue
+        try:
+            decision = consent.check(manifest)
+        except Exception:
+            continue
+        granted = getattr(decision, "granted_capabilities", None)
+        if not (getattr(decision, "allowed", False) is True
+                and getattr(decision, "declared_digest", getattr(decision, "digest", None))
+                == hint.declared_digest
+                and getattr(decision, "grant_revision", None) == hint.grant_revision
+                and (granted is None or "commands" in granted)):
+            continue
+        if any(name in reserved_slash or name.replace("_", "-") in reserved_slash for name in manifest.commands):
+            continue
+        for cmd_name in manifest.commands:
+            out.append({
+                "name": cmd_name,
+                "extension_id": ext_id,
+                "requires_args": cmd_name in manifest.command_requires_args,
+            })
+    out.sort(key=lambda row: row["name"])
+    return tuple(out)
+
+
+def _register_approved_extension_commands(verbs: argparse._SubParsersAction,
+                                          environ: Mapping[str, str] | None) -> None:
+    taken = set(verbs.choices)
+    for row in _approved_extension_commands(environ):
+        cmd_name = row["name"]
+        if cmd_name in taken:
+            continue
+        hyphen = cmd_name.replace("_", "-")
+        aliases = [hyphen] if hyphen != cmd_name and hyphen not in taken else []
+        taken.add(cmd_name)
+        taken.update(aliases)
+        ext_sub = verbs.add_parser(
+            cmd_name,
+            aliases=aliases,
+            help=f"run approved command /{cmd_name} from extension {row['extension_id']}",
+        )
+        ext_sub.add_argument("extension_args", nargs=argparse.REMAINDER, default=[],
+                             help="arguments forwarded to the extension command")
+        ext_sub.set_defaults(
+            _extension_command=cmd_name,
+            _extension_id=row["extension_id"],
+            _extension_requires_args=bool(row["requires_args"]),
+        )
 
 
 def command_tree(parser: argparse.ArgumentParser | None = None) -> dict[str, list[str]]:
@@ -11589,7 +11729,44 @@ def completion_script(shell: str, parser: argparse.ArgumentParser | None = None,
 
 
 def cmd_completion(ns: argparse.Namespace, ctx: Context) -> int:
-    ctx.out.write(completion_script(ns.shell))
+    ctx.out.write(completion_script(ns.shell, build_parser(ctx.environ)))
+    return EXIT_OK
+
+
+def cmd_extension_command(ns: argparse.Namespace, ctx: Context) -> int:
+    """H001 — dispatch an approved extension command through the governed hub ``/chat`` door."""
+    cmd_name = getattr(ns, "_extension_command", None)
+    approved = {row["name"]: row for row in _approved_extension_commands(ctx.environ)}
+    meta = approved.get(cmd_name) if isinstance(cmd_name, str) else None
+    if meta is None:
+        ctx.err.write(f"extension command {cmd_name!r} is no longer approved in this profile\n")
+        return EXIT_FAILED
+    raw_args = list(getattr(ns, "extension_args", None) or [])
+    if raw_args and raw_args[0] == "--":
+        raw_args = raw_args[1:]
+    if any(any(ch in token for ch in ("\r", "\n", "\x00")) for token in raw_args):
+        ctx.err.write("extension command arguments cannot contain control line breaks or NUL bytes\n")
+        return EXIT_USAGE
+    joined = " ".join(raw_args).strip()
+    if meta["requires_args"] and not joined:
+        ctx.err.write(f"/{cmd_name} requires arguments\n")
+        return EXIT_USAGE
+    if len(joined) > 2_000:
+        ctx.err.write("extension command arguments are too long\n")
+        return EXIT_USAGE
+    slash_line = f"/{cmd_name}" + (f" {joined}" if joined else "")
+    reply = ctx.client().post("/chat", {"message": slash_line})
+    if not isinstance(reply, Mapping) or not isinstance(reply.get("reply"), str):
+        ctx.err.write("extension command result unavailable: malformed hub reply\n")
+        return EXIT_FAILED
+    answer = _answer_text(reply["reply"]).strip()
+    if answer == "This extension command requires the owner.":
+        ctx.err.write(answer + "\n")
+        return EXIT_AUTH
+    if answer.startswith(("Command error:", "Unknown command:")):
+        ctx.err.write(answer + "\n")
+        return EXIT_FAILED
+    _write_answer(ctx, answer)
     return EXIT_OK
 
 
@@ -12172,7 +12349,15 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
         if gone:
             sys.stderr.write(gone + "\n")
             return EXIT_USAGE
-    parser = build_parser()
+        parser = build_parser()
+    else:
+        from agents.core.paths import PROFILE_ENV, profile_error
+
+        parse_env = dict(ambient)
+        lead_profile = _leading_profile(raw)
+        if lead_profile is not None and lead_profile == lead_profile.strip() and not profile_error({PROFILE_ENV: lead_profile}):
+            parse_env[PROFILE_ENV] = lead_profile
+        parser = build_parser(parse_env)
     try:
         ns = parser.parse_args(raw)
     except SystemExit as exc:
@@ -12194,7 +12379,13 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     try:
         if _LOCAL_EDITS.get(ns.verb, lambda ns: False)(ns):
             ctx.say_profile()
-        return _VERBS[ns.verb](ns, ctx)
+        handler = _VERBS.get(ns.verb)
+        if handler is None and getattr(ns, "_extension_command", None):
+            handler = cmd_extension_command
+        if handler is None:
+            ctx.err.write(f"unknown verb: {ns.verb}\n")
+            return EXIT_USAGE
+        return handler(ns, ctx)
     except HubUnavailable as exc:
         ctx.err.write(
             f"{exc.reason}. Start the hub (`nerva hub start`, or python serve.py) or point NERVA_HUB_URL at it "

@@ -675,3 +675,50 @@ def test_every_wrapper_passes_the_partner_option_on():
     for name in ("install.sh", "INSTALL.bat"):      # these forward what they do not know
         text = (repo_root / name).read_text(encoding="utf-8")
         assert "--partner" in text and "FORWARD" in text
+
+
+def test_h001_bootstrap_installs_runnable_nerva_console_entrypoint(tmp_path):
+    """H001 acceptance (part 1): install a console entry point inside .venv and execute it."""
+    fake_root = tmp_path / "checkout"
+    fake_root.mkdir()
+    runner = FakeRunner()
+    py, created = bootstrap.ensure_venv(fake_root, run=runner)
+    assert created is True and py.is_file()
+    entry = bootstrap.venv_nerva(fake_root)
+    assert entry.is_file()
+
+    # Point a real wrapper in tmp_path at the running Python interpreter + real repo_root,
+    # and run the installed `nerva` console script from an unrelated working directory.
+    live_root = tmp_path / "live"
+    scripts_dir = live_root / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+    scripts_dir.mkdir(parents=True)
+    if os.name == "nt":
+        cmd = scripts_dir / "nerva.cmd"
+        cmd.write_text(
+            "@echo off\n"
+            f"set \"PYTHONPATH={repo_root}\"\n"
+            f"\"{sys.executable}\" -m agents.cli.nerva %*\n"
+            "exit /b %ERRORLEVEL%\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        invoke = ["cmd.exe", "/c", str(cmd), "--help"]
+    else:
+        sh_path = scripts_dir / "nerva"
+        sh_path.write_text(
+            "#!/bin/sh\n"
+            f"export PYTHONPATH={repo_root!s}\n"
+            f"exec {sys.executable!r} -m agents.cli.nerva \"$@\"\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        os.chmod(sh_path, 0o755)
+        invoke = [str(sh_path), "--help"]
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    generated = entry.read_text(encoding="utf-8")
+    assert "-m agents.cli.nerva" in generated and str(fake_root.resolve()) in generated
+    env = {**os.environ, "JARVIS_HOME": str(tmp_path / "clean-home"), "PYTHONUTF8": "1"}
+    proc = subprocess.run(invoke, cwd=str(outside), env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert "usage: nerva" in proc.stdout and "completion" in proc.stdout

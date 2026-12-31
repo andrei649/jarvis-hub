@@ -48,6 +48,7 @@ import importlib.util
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess  # nosec B404 - fixed argv only, no shell; the installer runs pip and the smoke test
 import sys
@@ -118,6 +119,56 @@ def venv_python(root: Path) -> Path:
     if os.name == "nt":
         return root / VENV_DIR / "Scripts" / "python.exe"
     return root / VENV_DIR / "bin" / "python"
+
+
+def venv_nerva(root: Path) -> Path:
+    """Path of the installed ``nerva`` console entry point inside ``<root>/.venv`` (H001)."""
+    root = Path(root)
+    if os.name == "nt":
+        return root / VENV_DIR / "Scripts" / "nerva.cmd"
+    return root / VENV_DIR / "bin" / "nerva"
+
+
+def install_cli_entrypoint(root: Path) -> Path:
+    """Install the ``nerva`` console entry point inside ``<root>/.venv`` (H001).
+
+    Stdlib-only, Python 3.8 grammar safe, and confined strictly inside ``.venv`` so no
+    editable pip build or extra top-level checkout file is needed.
+    """
+    root_path = Path(root)
+    resolved_root = root_path.resolve()
+    py_path = venv_python(resolved_root)
+    sh_body = (
+        "#!/bin/sh\n"
+        f"export PYTHONPATH={shlex.quote(str(resolved_root))}${{PYTHONPATH:+:$PYTHONPATH}}\n"
+        f"exec {shlex.quote(str(py_path))} -m agents.cli.nerva \"$@\"\n"
+    )
+    entry = venv_nerva(root_path)
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        sh_entry = root_path / VENV_DIR / "Scripts" / "nerva"
+        for candidate in (entry, sh_entry):
+            if os.path.islink(candidate):
+                raise BootstrapError("venv_ownership_refused", "console entrypoint is a symlink")
+        cmd_body = (
+            "@echo off\n"
+            "setlocal\n"
+            "if defined PYTHONPATH (\n"
+            f"  set \"PYTHONPATH={resolved_root};%PYTHONPATH%\"\n"
+            ") else (\n"
+            f"  set \"PYTHONPATH={resolved_root}\"\n"
+            ")\n"
+            "\"%~dp0python.exe\" -m agents.cli.nerva %*\n"
+            "exit /b %ERRORLEVEL%\n"
+        )
+        entry.write_text(cmd_body, encoding="utf-8", newline="\n")
+        sh_entry.write_text(sh_body, encoding="utf-8", newline="\n")
+        return entry
+    if os.path.islink(entry):
+        raise BootstrapError("venv_ownership_refused", "console entrypoint is a symlink")
+    entry.write_text(sh_body, encoding="utf-8", newline="\n")
+    os.chmod(entry, 0o755)
+    return entry
 
 
 def _preflight_venv(root: Path) -> None:
@@ -199,6 +250,7 @@ def ensure_venv(root: Path, python: str = sys.executable, run=subprocess.run) ->
         problem = python_problem(target, run=run)
         if not problem:
             _anchor_macos_venv(root / VENV_DIR, python=python)
+            install_cli_entrypoint(root)
             return target, False
         _set_aside(root / VENV_DIR, problem)
     proc = run([python, "-m", "venv", str(root / VENV_DIR)], check=False)
@@ -208,6 +260,7 @@ def ensure_venv(root: Path, python: str = sys.executable, run=subprocess.run) ->
     if not target.exists():
         raise BootstrapError("venv_create_failed", f"no interpreter at {target}")
     _anchor_macos_venv(root / VENV_DIR, python=python)
+    install_cli_entrypoint(root)
     return target, True
 
 
@@ -407,6 +460,11 @@ def setup_command() -> str:
             else ".venv/bin/python scripts/nerva.py setup")
 
 
+def cli_command() -> str:
+    """The installed ``nerva`` console entry point inside ``.venv`` (H001)."""
+    return r".venv\Scripts\nerva" if os.name == "nt" else ".venv/bin/nerva"
+
+
 def print_next_step(url: str = NEXT_STEP_URL, root: Path = REPO_ROOT, out=None) -> str:
     """The single line an install ends on: how to start, and where the cockpit is."""
     out = out or sys.stdout
@@ -416,6 +474,7 @@ def print_next_step(url: str = NEXT_STEP_URL, root: Path = REPO_ROOT, out=None) 
         f"  Then open:  {url}   (the Command Center; loopback only — see docs/PHONE_ACCESS.md "
         "for a second device)\n"
         f"  No browser: {setup_command()}   (starts it and sets it up in this terminal, also over SSH)\n"
+        f"  CLI:        {cli_command()} --help\n"
         "  Check-up:   python scripts/doctor.py\n"
     )
     print(text, file=out, end="")

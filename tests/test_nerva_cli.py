@@ -1913,3 +1913,77 @@ def test_config_edit_refuses_other_launch_errors_without_writing_or_leaking(
     assert 'internal-editor-detail' not in out + err
     assert settings_db.get_value('llm', 'tool_loop_max_iterations') == previous
     assert temporary_files and all(not path.exists() for path in temporary_files)
+
+
+def test_h001_approved_extension_commands_join_shared_help_completion_and_dispatch(tmp_path, monkeypatch):
+    """H001 acceptance (part 2): register approved extension commands in shared help/completion,
+    route execution through the governed hub door, and drop unapproved/revoked commands."""
+    from agents.core.extensions.activation_hints import ActivationHintStore
+    from agents.core.extensions.consent import ExtensionConsentStore
+    from agents.core.extensions.manifest import parse_manifest
+
+    home = tmp_path / "profile_home"
+    home.mkdir()
+    db_file = home / "settings.db"
+    monkeypatch.setattr(settings_db, "DB_PATH", db_file)
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    monkeypatch.setattr(settings_db, "_wal_set", False)
+    settings_db.put_category("acquisition", {"enabled": True})
+
+    hints = ActivationHintStore(home / "extensions" / "activation_hints.json")
+    consent = ExtensionConsentStore(home / "extensions" / "consent.json")
+
+    def _ext_manifest(ext_id: str, *cmds: str, requires_args: tuple[str, ...] = ()):
+        return parse_manifest({
+            "manifest_version": 1,
+            "api_version": 1,
+            "id": ext_id,
+            "version": "1.0.0",
+            "capabilities": ["commands"],
+            "tools": [],
+            "commands": list(cmds),
+            "command_requires_args": list(requires_args),
+            "events": [],
+            "requires": {"extensions": {}, "python": {}},
+        })
+
+    approved_manifest = _ext_manifest("harbor_ops", "boat_report", requires_args=("boat_report",))
+    grant = consent.grant(approved_manifest)
+    hints.put(approved_manifest, "a" * 64, grant.grant_revision)
+
+    # Unapproved drift: hint lists an extra command the owner never consented to.
+    drifted_agreed = consent.grant(_ext_manifest("ferry_ops", "ferry_status"))
+    hints.put(_ext_manifest("ferry_ops", "ferry_status", "ferry_drop"), "b" * 64, drifted_agreed.grant_revision)
+
+    env = {"JARVIS_HOME": str(home)}
+    parser = build_parser(env)
+    tree = command_tree(parser)
+    assert "boat_report" in tree and "boat-report" in tree
+    assert "ferry_status" not in tree and "ferry_drop" not in tree
+
+    # Shared --help includes the approved extension command.
+    help_text = parser.format_help()
+    assert "boat_report" in help_text and "harbor_ops" in help_text
+    assert "ferry_status" not in help_text
+
+    # Shared shell completions (bash, zsh, fish) all offer the approved extension command.
+    for shell in ("bash", "zsh", "fish"):
+        code, comp_out, comp_err, _ = _run(["completion", shell], environ=env)
+        assert code == EXIT_OK, comp_err
+        assert "boat_report" in comp_out and "boat-report" in comp_out
+        assert "ferry_status" not in comp_out
+
+    # Required-args enforcement and governed /chat dispatch (both canonical and hyphen alias).
+    code, _out, err, unused = _run(["boat_report"], environ=env)
+    assert code == EXIT_USAGE and "requires arguments" in err and not unused.calls
+
+    hub = _FakeHub({"POST /chat": lambda body: {"reply": f"harbor ok: {body['message']}"}})
+    code, out, err, _ = _run(["boat-report", "pier-7", "--fast"], hub, environ=env)
+    assert code == EXIT_OK, err
+    assert out.strip() == "harbor ok: /boat_report pier-7 --fast"
+    assert hub.calls == [("POST", "/chat", {"message": "/boat_report pier-7 --fast"})]
+
+    # Safe mode and consent revocation immediately hide and refuse the extension command.
+    assert "boat_report" not in command_tree(build_parser({**env, "JARVIS_SAFE_MODE": "1"}))
+    consent.revoke("harbor_ops")
+    assert "boat_report" not in command_tree(build_parser(env))
