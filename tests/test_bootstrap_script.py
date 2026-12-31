@@ -712,7 +712,7 @@ def test_h001_bootstrap_installs_runnable_nerva_console_entrypoint(tmp_path):
             encoding="utf-8",
             newline="\n",
         )
-        os.chmod(sh_path, 0o755)
+        os.chmod(sh_path, 0o700)
         invoke = [str(sh_path), "--help"]
     outside = tmp_path / "elsewhere"
     outside.mkdir()

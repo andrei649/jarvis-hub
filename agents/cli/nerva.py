@@ -8,6 +8,7 @@ Exit codes: 0 ok · 1 the verb failed (the hub said no, or a check is red) · 2 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import json
 import os
@@ -1855,9 +1856,10 @@ def _approved_extension_commands(environ: Mapping[str, str] | None = None) -> tu
                 or id_counts.get(ext_id) != 1 or ext_id in colliding_ids
                 or not manifest.commands or not RestoredExtensionCommands._hint_well_formed(hint)):
             continue
-        try:
+        decision = None
+        with contextlib.suppress(Exception):
             decision = consent.check(manifest)
-        except Exception:
+        if decision is None:
             continue
         granted = getattr(decision, "granted_capabilities", None)
         if not (getattr(decision, "allowed", False) is True

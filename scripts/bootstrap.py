@@ -167,7 +167,7 @@ def install_cli_entrypoint(root: Path) -> Path:
     if os.path.islink(entry):
         raise BootstrapError("venv_ownership_refused", "console entrypoint is a symlink")
     entry.write_text(sh_body, encoding="utf-8", newline="\n")
-    os.chmod(entry, 0o755)
+    os.chmod(entry, 0o700)
     return entry
 
 

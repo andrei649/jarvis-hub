@@ -469,35 +469,50 @@ process.stdin.on('data', (chunk) => {
     if (buf.length < end + 4 + len) break;
     const body = JSON.parse(buf.slice(end + 4, end + 4 + len).toString('utf8'));
     buf = buf.slice(end + 4 + len);
-    handle(body);
+    handle(body).catch((err) => {
+      try { fs.writeFileSync('crash.txt', String(err && err.stack || err), 'utf8'); } catch {}
+      process.exit(1);
+    });
   }
 });
 """
 
 
 @pytest.mark.skipif(not confine_windows.available(), reason="needs a working Windows AppContainer")
-async def test_on_windows_a_node_server_in_an_appcontainer_survives_pyrights_startup_probes(tmp_path, monkeypatch):
+async def test_on_windows_a_node_server_in_an_appcontainer_survives_pyrights_startup_probes(monkeypatch):
+    import shutil
+    import tempfile
+
+    # Place the workspace and tools under Path.home() (like test_h055_lsp_native.py) rather
+    # than RUNNER_TEMP (D:\a\_temp on GitHub Actions Windows runners, where AppContainers
+    # lack traverse access above the ephemeral scratch mount).
+    base = Path(tempfile.mkdtemp(prefix="nerva-h055-probe-", dir=Path.home())).resolve()
     monkeypatch.setenv("JARVIS_LSP", "1")
     monkeypatch.delenv("JARVIS_LSP_REQUIRE_SANDBOX", raising=False)
-    root = (tmp_path / "shop").resolve()
+    root = (base / "shop").resolve()
     (root / ".git").mkdir(parents=True)
     (root / "app.py").write_text("x = 1\n", encoding="utf-8")
-    (tmp_path / "secret.txt").write_text("the owner's", encoding="utf-8")
-    tools = (tmp_path / "tools").resolve()
+    (base / "secret.txt").write_text("the owner's", encoding="utf-8")
+    tools = (base / "tools").resolve()
     modules = tools / "node" / "pyright" / "node_modules"
     (modules / "pyright").mkdir(parents=True)
     (modules / "pyright" / "package.json").write_text('{"bin": {"pyright-langserver": "server.js"}}', encoding="utf-8")
     (modules / "pyright" / "server.js").write_text(_APPCONTAINER_SERVER, encoding="utf-8", newline="\n")
     npm_fetch._link(modules, "pyright-langserver", npm_fetch.entry_point(modules, "pyright-langserver", "pyright"))
-    manager = LspManager(tools=tools, timeout=10.0, search_path="", trust_file=tmp_path / "trust.json")
+    manager = LspManager(tools=tools, timeout=10.0, search_path="", trust_file=base / "trust.json")
+    state_dir = manager.state_dir("pyright", root)
     try:
         await manager.trust_workspace(root)
         client = await manager.client("pyright", root)
         assert client.isolation == "appcontainer"
         uri, version, seq = await client.sync(root / "app.py", "BAD = 1\n", "python")
-        diagnostics = await client.wait_diagnostics(uri, version, seq)
+        try:
+            diagnostics = await client.wait_diagnostics(uri, version, seq)
+        except Exception as exc:
+            crash = (state_dir / "crash.txt").read_text(encoding="utf-8") if (state_dir / "crash.txt").is_file() else ""
+            raise AssertionError(f"wait_diagnostics failed ({exc}); crash.txt={crash!r}") from exc
         assert len(diagnostics) == 1 and diagnostics[0]["message"] == "type mismatch"
-        checks = json.loads((manager.state_dir("pyright", root) / "checks.json").read_text(encoding="utf-8"))
+        checks = json.loads((state_dir / "checks.json").read_text(encoding="utf-8"))
         assert checks == {
             "realMatch": True,
             "secretResolved": False,
@@ -508,3 +523,4 @@ async def test_on_windows_a_node_server_in_an_appcontainer_survives_pyrights_sta
         assert await manager.stop() == 1
     finally:
         confine.forget_workspace(root, tools)
+        shutil.rmtree(base, ignore_errors=True)
