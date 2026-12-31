@@ -1955,7 +1955,7 @@
 - agents/cli/mcp_manage.py (403L) by:2 sym:register_actions:32,in_its_words:145 tst:test_h556_flaky_mcp_server — ``nerva mcp`` — the owner's MCP servers from
 - agents/cli/moa.py (301L) by:1 sym:register_parser:12,run:208 — `nerva moa` — Mixture-of-Agents committee pre
 - agents/cli/model_picker.py (651L) by:1 sym:run:502 tst:test_h369_model_metadata+3 — Review one exact model choice on the connecte
-- agents/cli/nerva.py (12431L) by:38 sym:Context:96,build_parser:304 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+287 — `nerva` — the command tree. See the package d
+- agents/cli/nerva.py (12431L) by:38 sym:Context:97,build_parser:305 env:NERVA_ACP_PERMISSION_TIMEOUT tst:test_agent_roster_routes+287 — `nerva` — the command tree. See the package d
 - agents/cli/nous_auth.py (111L) by:3 sym:configure_parser:19,run:56 — Owner-side Nous device login; access and refr
 - agents/cli/open_chats.py (154L) by:1 sym:OpenChat:41,left_open:113 tst:test_h223_crash_resume — H223 — which terminal chats are open on this
 - agents/cli/outbound_webhooks.py (127L) by:1 sym:register_parser:14,run:61 — `nerva webhook outbound`: send lifecycle even
@@ -2002,7 +2002,7 @@
 - __init__.py (13L) by:1 tst:test_coach_pack — coach — 0.43 Learning Coach Pack (spaced repe
 - cards.py (151L) by:1 sym:card_from_fact:99,check_answer:131 caps:MAX_ANSWER_CHARS=1000,MAX_FACT_CHARS=2000 — cards.py — question-and-answer cards for the
 - pack.py (169L) by:2 sym:review:32,is_due:79 — pack.py — 0.43 Learning Coach Pack (spaced re
-### Domain: codeintel [agents/core/codeintel/*] (17 modules, 4,391 LOC)
+### Domain: codeintel [agents/core/codeintel/*] (17 modules, 4,433 LOC)
 - __init__.py (36L) by:2 sym:project_index:24,reindex:32 tst:test_codeintel+3 — codeintel — 0.31 Code Intelligence: a read-on
 - changes.py (406L) by:1 sym:analyse_changes:381 caps:MAX_PASSED_CHARS=80,MAX_SOURCE_CHARS=1000000 — changes.py — which functions a diff changed,
 - index.py (177L) by:2 sym:walk_symbols:42,build_index:128 tst:test_codeintel — index.py — 0.31 Code Intelligence: a read-onl
@@ -2010,7 +2010,7 @@
 - lsp/client.py (711L) by:4 sym:LspError:56,path_to_uri:63 env:SYSTEMROOT caps:MAX_FRAME_BYTES=8388608,MAX_HEADER_BYTES=8192 tst:test_h055_lsp_native+3 — client.py — one language server process speak
 - lsp/confine.py (410L) by:9 sym:ConfinementRefused:57,isolation:86 env:HOME caps:DEFAULT_MEMORY_MB=2048 tst:test_h055_lsp_cross_os+7 — confine.py — how a language server (third-par
 - lsp/confine_macos.py (124L) by:1 sym:profile:57,command:89 tst:test_h055_lsp_cross_os+1 — confine_macos.py — the sandbox of a language
-- lsp/confine_windows.py (309L) by:1 sym:NotBoxable:155,container_name:165 env:SYSTEMROOT tst:test_h055_lsp_cross_os — confine_windows.py — the sandbox of a languag
+- lsp/confine_windows.py (351L) by:1 sym:NotBoxable:197,container_name:207 env:SYSTEMROOT tst:test_h055_lsp_cross_os — confine_windows.py — the sandbox of a languag
 - lsp/diff.py (277L) by:2 sym:text_lines:45,line_map:52 caps:MAX_MESSAGE_CHARS=300 tst:test_h564_edit_diagnostics+1 — diff.py — which diagnostics an edit introduce
 - lsp/install.py (340L) by:2 sym:InstallRefused:57,install_state:79 tst:test_h055_lsp_cross_os+5 — install.py — installing a language server: an
 - lsp/manager.py (595L) by:5 sym:enabled:65,disabled_servers:69 env:PATH caps:DEFAULT_IDLE_SECONDS=600,DEFAULT_TIMEOUT_SECONDS=10.0 tst:test_h055_lsp_cross_os+7 — manager.py — discover, start, stop and reap l

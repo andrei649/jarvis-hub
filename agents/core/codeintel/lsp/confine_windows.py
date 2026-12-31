@@ -40,7 +40,9 @@ NODE_OPTIONS = ("--preserve-symlinks", "--preserve-symlinks-main")
 #: 1. Windows rewrites ``TEMP``/``TMP`` in the container to ``%LOCALAPPDATA%\Packages\<name>\AC\Temp``;
 #:    restoring them from ``TMPDIR`` points ``os.tmpdir()`` back at ``state_dir\tmp``, which exists and is writable.
 #: 2. Node's JS ``fs.realpath``/``realpathSync`` walks ``lstat('C:\\')`` and fails with ``EPERM``;
-#:    ``realpath*.native`` uses ``GetFinalPathNameByHandleW``, succeeding only on allowed paths.
+#:    ``realpath*.native`` uses ``GetFinalPathNameByHandleW``, and when a Windows Server or secondary
+#:    volume root denies ``VOLUME_NAME_DOS`` mount resolution inside the container, a verified ``fs.stat``
+#:    on the target falls back to ``path.resolve`` only for paths the container is allowed to read.
 #: 3. ``libuv``'s Windows pipe helper spins forever on ``CreateNamedPipeW("\\\\?\\pipe\\uv\\...")``
 #:    returning ``ERROR_ACCESS_DENIED`` inside an AppContainer (which permits ``\\.\pipe\LOCAL\`` only),
 #:    freezing servers like Pyright when they probe ``python`` with ``execFileSync``. Refusing spawns
@@ -52,7 +54,9 @@ const { EventEmitter } = require('events');
 const fs = require('fs');
 const mod = require('module');
 const os = require('os');
+const pathMod = require('path');
 const { PassThrough } = require('stream');
+const { fileURLToPath } = require('url');
 const util = require('util');
 
 if (process.env.TMPDIR) {
@@ -60,20 +64,58 @@ if (process.env.TMPDIR) {
 }
 try { fs.mkdirSync(os.tmpdir(), { recursive: true }); } catch {}
 
+function toPathString(p) {
+  if (Buffer.isBuffer(p)) return p.toString('utf8');
+  if (p && typeof p === 'object' && p.href) return fileURLToPath(p);
+  return String(p);
+}
+
+function encodeRealpath(resolved, options) {
+  const enc = typeof options === 'string' ? options : (options && options.encoding);
+  return enc === 'buffer' ? Buffer.from(resolved, 'utf8') : resolved;
+}
+
 if (typeof fs.realpathSync === 'function' && typeof fs.realpathSync.native === 'function') {
   const nativeSync = fs.realpathSync.native;
-  nativeSync.native = nativeSync;
-  fs.realpathSync = nativeSync;
+  const safeRealpathSync = (p, options) => {
+    try {
+      return options === undefined ? nativeSync(p) : nativeSync(p, options);
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        try {
+          fs.statSync(p);
+          return encodeRealpath(pathMod.resolve(toPathString(p)), options);
+        } catch {}
+      }
+      throw err;
+    }
+  };
+  safeRealpathSync.native = safeRealpathSync;
+  fs.realpathSync = safeRealpathSync;
 }
 if (typeof fs.realpath === 'function' && typeof fs.realpath.native === 'function') {
   const nativeAsync = fs.realpath.native;
-  nativeAsync.native = nativeAsync;
-  fs.realpath = nativeAsync;
+  const safeRealpath = (p, options, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    const opts = typeof options === 'function' ? undefined : options;
+    const done = (err, resolved) => {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        fs.stat(p, (statErr) => {
+          if (statErr) cb(err);
+          else cb(null, encodeRealpath(pathMod.resolve(toPathString(p)), opts));
+        });
+        return;
+      }
+      cb(err, resolved);
+    };
+    if (opts === undefined) nativeAsync(p, done);
+    else nativeAsync(p, opts, done);
+  };
+  safeRealpath.native = safeRealpath;
+  fs.realpath = safeRealpath;
   if (fs.promises) {
     fs.promises.realpath = (p, options) => new Promise((resolve, reject) => {
-      const done = (err, resolved) => (err ? reject(err) : resolve(resolved));
-      if (options === undefined) nativeAsync(p, done);
-      else nativeAsync(p, options, done);
+      safeRealpath(p, options, (err, resolved) => (err ? reject(err) : resolve(resolved)));
     });
   }
 }

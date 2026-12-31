@@ -14,6 +14,8 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import tarfile
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
@@ -524,3 +526,64 @@ async def test_on_windows_a_node_server_in_an_appcontainer_survives_pyrights_sta
     finally:
         confine.forget_workspace(root, tools)
         shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_windows_appcontainer_preload_falls_back_when_volume_root_denies_native_realpath(tmp_path):
+    """Windows Server and secondary drives deny GetFinalPathNameByHandleW volume resolution inside an AppContainer."""
+    allowed = tmp_path / "shop"
+    allowed.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("owner", encoding="utf-8")
+    preload = tmp_path / "preload.cjs"
+    preload.write_text(confine_windows.PRELOAD_JS, encoding="utf-8", newline="\n")
+    probe = tmp_path / "probe.cjs"
+    probe.write_text(
+        """
+        const fs = require('fs');
+        const origStatSync = fs.statSync.bind(fs);
+        const origStat = fs.stat.bind(fs);
+        const allowedPath = process.argv[2];
+        const secretPath = process.argv[3];
+        const eperm = (syscall, p) => Object.assign(new Error(`${syscall} ${p}`), { code: 'EPERM' });
+        fs.realpathSync.native = (p) => { throw eperm('realpath', p); };
+        fs.realpath.native = (p, opts, cb) => {
+          const done = typeof opts === 'function' ? opts : cb;
+          process.nextTick(() => done(eperm('realpath', p)));
+        };
+        fs.statSync = (p, ...rest) => {
+          if (String(p).includes('secret.txt')) throw eperm('stat', p);
+          return origStatSync(p, ...rest);
+        };
+        fs.stat = (p, opts, cb) => {
+          const done = typeof opts === 'function' ? opts : cb;
+          if (String(p).includes('secret.txt')) return process.nextTick(() => done(eperm('stat', p)));
+          return origStat(p, opts, cb);
+        };
+        require(process.argv[4]);
+        (async () => {
+          const syncRoot = fs.realpathSync(allowedPath);
+          const asyncRoot = await fs.promises.realpath(allowedPath);
+          let secretBlocked = false;
+          try { fs.realpathSync(secretPath); } catch (e) { secretBlocked = e.code === 'EPERM'; }
+          let asyncSecretBlocked = false;
+          try { await fs.promises.realpath(secretPath); } catch (e) { asyncSecretBlocked = e.code === 'EPERM'; }
+          console.log(JSON.stringify({ syncRoot, asyncRoot, secretBlocked, asyncSecretBlocked }));
+        })();
+        """,
+        encoding="utf-8",
+        newline="\n",
+    )
+    out = subprocess.run(
+        [shutil.which("node") or "node", str(probe), str(allowed), str(secret), str(preload)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15,
+    )
+    parsed = json.loads(out.stdout.strip())
+    assert parsed["syncRoot"].lower() == str(allowed.resolve()).lower()
+    assert parsed["asyncRoot"] == parsed["syncRoot"]
+    assert parsed["secretBlocked"] is True
+    assert parsed["asyncSecretBlocked"] is True
+

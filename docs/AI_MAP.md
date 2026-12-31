@@ -55,8 +55,8 @@
 | learning | 11 | 5,212 | 0 | memory_proposals.py(17), direct_memory.py(7), held_writes.py(7) |
 | jarvis-os | 8 | 4,810 | 0 | server.py(0), vault_fs.py(0), local_map.py(0) |
 | media | 12 | 4,736 | 0 | image_source.py(11), image_generation_runtime.py(10), image_cancel.py(9) |
+| codeintel | 17 | 4,433 | 0 | __init__.py(11), confine.py(9), registry.py(7) |
 | creative | 10 | 4,392 | 0 | video_providers.py(11), __init__.py(10), render_job.py(4) |
-| codeintel | 17 | 4,391 | 0 | __init__.py(11), confine.py(9), registry.py(7) |
 | blender-office | 7 | 4,316 | 0 | local_docs.py(8), office_export.py(2), document_formats.py(2) |
 | ambient | 12 | 3,896 | 0 | contracts.py(9), policy.py(8), runtime.py(7) |
 | desktop_drivers | 13 | 3,323 | 0 | contract.py(13), __init__.py(8), actions.py(6) |

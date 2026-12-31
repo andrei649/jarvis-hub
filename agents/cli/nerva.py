@@ -10771,7 +10771,7 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 # after the prefetch) and on stderr, so stdout stays exactly the answer.
                 for line in _recall_lines(reply):
                     _write_answer(ctx, line, stream=ctx.err)
-                try:
+                with contextlib.suppress(Exception):
                     from agents.core.env_alias import normalized as _norm_env
                     from agents.core.paths import data_root as _skin_data_root
                     from agents.core.skins import (
@@ -10795,8 +10795,6 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                         flush_err = getattr(ctx.err, "flush", None)
                         if callable(flush_err):
                             flush_err()
-                except Exception:
-                    pass
                 ctx.say(str(raw))
                 for line in [*_failure_lines(reply), *_context_lines(reply)]:      # H394: on stderr, like the notices
                     _write_answer(ctx, line, stream=ctx.err)
