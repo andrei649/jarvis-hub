@@ -495,7 +495,12 @@ def _width(char: str) -> int:
     return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
 
 
+_ANSI_SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def width(text: str) -> int:
+    if "\x1b[" in text:
+        text = _ANSI_SGR_RE.sub("", text)
     return len(text) if text.isascii() and "\t" not in text else sum(map(_width, text))
 
 

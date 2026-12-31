@@ -10626,6 +10626,32 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 # after the prefetch) and on stderr, so stdout stays exactly the answer.
                 for line in _recall_lines(reply):
                     _write_answer(ctx, line, stream=ctx.err)
+                try:
+                    from agents.core.env_alias import normalized as _norm_env
+                    from agents.core.paths import data_root as _skin_data_root
+                    from agents.core.skins import (
+                        DEFAULT_SKIN_NAME,
+                        _color_enabled,
+                        ansi_fg,
+                        get_active_skin,
+                    )
+
+                    _chat_skin = get_active_skin(
+                        env=ctx.environ,
+                        directory=_skin_data_root(_norm_env(ctx.environ)) / "skins",
+                    )
+                    if _chat_skin.name != DEFAULT_SKIN_NAME and _is_tty(ctx.out) and _is_tty(ctx.err):
+                        _label = f"{_chat_skin.branding['assistant_label']}:"
+                        if _color_enabled(ctx.environ):
+                            _fg = ansi_fg(_chat_skin.colors["assistant_name"], env=ctx.environ)
+                            if _fg:
+                                _label = f"{_fg}{_label}\x1b[0m"
+                        ctx.err.write(_label + "\n")
+                        flush_err = getattr(ctx.err, "flush", None)
+                        if callable(flush_err):
+                            flush_err()
+                except Exception:
+                    pass
                 ctx.say(str(raw))
                 for line in [*_failure_lines(reply), *_context_lines(reply)]:      # H394: on stderr, like the notices
                     _write_answer(ctx, line, stream=ctx.err)

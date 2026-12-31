@@ -290,6 +290,7 @@ async def test_h052_h591_cli_and_slash_skin_and_pets_verbs(
     assert switched is not None and switched.status == "answered" and "solar-dawn" in switched.reply
     listed = await reg.dispatch("/skin list", orch=orch, principal=owner)
     assert listed is not None and "* solar-dawn" in listed.reply
+    reset_active_skin(directory=isolated_home / "skins")
 
     # `nerva pets list|install|select|show|off|scale|remove|doctor` offline fallback
     pet_store = PetStore(isolated_home / "pets.json")
@@ -1072,3 +1073,225 @@ async def test_h012_codex_migration_cleanup_and_nerva_import_cli(
     assert not (codex / "skills" / "sql-audit").exists()
     # Unrelated user file in ~/.codex was preserved untouched!
     assert unrelated.is_file() and unrelated.read_text(encoding="utf-8") == '{"turn": 1}\n'
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# page-skins — Custom CLI skin in `nerva chat` (prompt, labels, tools, colours)
+# ═════════════════════════════════════════════════════════════════════════════
+
+
+def test_page_skins_custom_skin_changes_nerva_chat_chrome_and_preserves_behavior(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+    from collections.abc import Mapping
+
+    from agents.cli import line_editor, nerva
+    from agents.cli import repl as R
+    from agents.core.skins import ansi_fg, reset_active_skin
+
+    isolated_home = tmp_path / "nerva_home"
+    skins_dir = isolated_home / "skins"
+    skins_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("NERVA_HOME", str(isolated_home))
+    monkeypatch.setenv("JARVIS_HOME", str(isolated_home))
+
+    custom_yaml = skins_dir / "aurora-ops.yaml"
+    custom_yaml.write_text(
+        "description: Custom aurora operator skin\n"
+        "colors:\n"
+        "  prompt: '#12ab34'\n"
+        "  user_name: '#34cd56'\n"
+        "  assistant_name: '#56ef78'\n"
+        "  tool_prefix: '#ab12cd'\n"
+        "  ui_label: '#cd34ef'\n"
+        "  banner_title: '#ef5612'\n"
+        "branding:\n"
+        "  product_name: Aurora Ops Chat\n"
+        "  prompt_symbol: 'aurora>>'\n"
+        "  user_label: pilot\n"
+        "  assistant_label: aurora-bot\n"
+        "tool_prefix: '::tool::'\n"
+        "tool_emojis:\n"
+        "  web_search: '[W]'\n",
+        encoding="utf-8",
+    )
+
+    class _TTYBuffer(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    class _FakeStreamHub:
+        base_url = "http://127.0.0.1:8080"
+
+        def __init__(self) -> None:
+            self.stream_calls: list[tuple[str, dict[str, Any]]] = []
+            self.post_calls: list[tuple[str, dict[str, Any]]] = []
+
+        def get(self, path: str) -> dict[str, Any]:
+            if path.startswith("/api/commands"):
+                return {"commands": []}
+            return {"questions": []}
+
+        def post(self, path: str, body: dict[str, Any] | None = None, **_kw: Any) -> dict[str, Any]:
+            payload = dict(body or {})
+            self.post_calls.append((path, payload))
+            return {"reply": "All systems nominal.", "session_id": "sess_skin_1"}
+
+        def stream(
+            self,
+            path: str,
+            body: dict[str, Any],
+            *,
+            timeout: float | None = None,
+            headers: dict[str, str] | None = None,
+            stopped: Any = None,
+        ):
+            self.stream_calls.append((path, dict(body)))
+            yield {"type": "start", "session_id": "sess_skin_1"}
+            yield {
+                "type": "tool",
+                "event": {"event": "tool_started", "tool": "web_search", "call_id": "c1", "status": "running"},
+            }
+            yield {
+                "type": "tool",
+                "event": {"event": "tool_result", "tool": "web_search", "call_id": "c1", "status": "ok"},
+            }
+            yield {"type": "token", "text": "All systems "}
+            yield {"type": "token", "text": "nominal."}
+            yield {"type": "end", "text": "All systems nominal.", "session_id": "sess_skin_1"}
+
+    def _exercise_repl(*, tty: bool, extra_env: Mapping[str, str]) -> tuple[_FakeStreamHub, str, str, str, int]:
+        hub = _FakeStreamHub()
+        out = _TTYBuffer() if tty else io.StringIO()
+        err = _TTYBuffer() if tty else io.StringIO()
+        inp = _TTYBuffer() if tty else io.StringIO()
+        env_map = {
+            "NERVA_HOME": str(isolated_home),
+            "JARVIS_HOME": str(isolated_home),
+            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+            "TERM": "xterm-256color",
+            **extra_env,
+        }
+        ctx = nerva.Context(
+            environ=env_map,
+            out=out,
+            err=err,
+            inp=inp,
+            client_factory=lambda _e: hub,
+        )
+        prompts_seen: list[str] = []
+        lines = ["check status", "/exit"]
+        repl_holder: list[R.Repl] = []
+
+        def reader(prompt_text: str) -> str:
+            if repl_holder and lines and lines[0] == "/exit":
+                r = repl_holder[0]
+                with r._wake:
+                    deadline = time.monotonic() + 5.0
+                    while (r.queue or r.running) and time.monotonic() < deadline:
+                        r._wake.wait(timeout=0.05)
+                prompt_text = r.prompt()
+            prompts_seen.append(prompt_text)
+            if not lines:
+                raise EOFError
+            return lines.pop(0)
+
+        repl = R.Repl(ctx, reader=reader, history=False)
+        repl_holder.append(repl)
+        rc = repl.run()
+        return hub, prompts_seen[0], out.getvalue(), err.getvalue(), rc
+
+    def _exercise_oneshot(*, tty: bool, extra_env: Mapping[str, str]) -> tuple[_FakeStreamHub, str, str, int]:
+        hub = _FakeStreamHub()
+        out = _TTYBuffer() if tty else io.StringIO()
+        err = _TTYBuffer() if tty else io.StringIO()
+        env_map = {
+            "NERVA_HOME": str(isolated_home),
+            "JARVIS_HOME": str(isolated_home),
+            "TERM": "xterm-256color",
+            **extra_env,
+        }
+        ctx = nerva.Context(
+            environ=env_map,
+            out=out,
+            err=err,
+            inp=io.StringIO(),
+            client_factory=lambda _e: hub,
+        )
+        rc = nerva.main(["chat", "check status"], context=ctx)
+        return hub, out.getvalue(), err.getvalue(), rc
+
+    try:
+        # 1. Baseline with default skin (`nerva-obsidian`)
+        reset_active_skin(directory=skins_dir)
+        base_hub, base_prompt, base_out, _base_err, base_rc = _exercise_repl(tty=True, extra_env={})
+        base_1_hub, base_1_out, _base_1_err, base_1_rc = _exercise_oneshot(tty=True, extra_env={})
+        assert base_rc == 0 and base_1_rc == 0
+        assert base_prompt == "nerva> "
+
+        # 2. Validate and select the custom user YAML skin via `nerva skin`
+        base_env = {"NERVA_HOME": str(isolated_home), "JARVIS_HOME": str(isolated_home), "NO_COLOR": "1"}
+        v_rc, v_out, v_err = _run_cli(["skin", "validate", str(custom_yaml), "--json"], env=base_env)
+        assert v_rc == 0, v_err
+        assert json.loads(v_out)["ok"] is True
+        u_rc, _u_out, u_err = _run_cli(["skin", "use", "aurora-ops"], env=base_env)
+        assert u_rc == 0, u_err
+
+        # 3. Interactive `nerva chat` on a colour-enabled TTY applies custom colours, prompt, labels & tools
+        tty_hub, tty_prompt, tty_out, tty_err, tty_rc = _exercise_repl(tty=True, extra_env={})
+        assert tty_rc == base_rc == 0
+        assert tty_out == base_out == "All systems nominal.\n"
+        assert tty_hub.stream_calls == base_hub.stream_calls
+        assert "aurora>>" in tty_prompt
+        assert ansi_fg("#12ab34", env={"TERM": "xterm-256color"}) in tty_prompt
+        # LineEditor visible column width strips ANSI SGR codes cleanly
+        assert line_editor.width(tty_prompt) == len("aurora>> ")
+        assert "Aurora Ops Chat" in tty_err
+        assert "pilot:" in tty_err and ansi_fg("#34cd56", env={"TERM": "xterm-256color"}) in tty_err
+        assert "aurora-bot:" in tty_err and ansi_fg("#56ef78", env={"TERM": "xterm-256color"}) in tty_err
+        assert "::tool::" in tty_err and "[W] web_search" in tty_err
+        assert ansi_fg("#ab12cd", env={"TERM": "xterm-256color"}) in tty_err
+
+        # 4. Colour disabled (`NO_COLOR=1`) and redirected output (`tty=False`) emit plain custom labels
+        import re
+
+        sgr_re = re.compile(r"\x1b\[[0-9;]*m")
+        nocolor_hub, nocolor_prompt, nocolor_out, nocolor_err, nocolor_rc = _exercise_repl(
+            tty=True,
+            extra_env={"NO_COLOR": "1"},
+        )
+        redir_hub, redir_prompt, redir_out, redir_err, redir_rc = _exercise_repl(
+            tty=False,
+            extra_env={},
+        )
+        for hub_i, prompt_i, out_i, err_i, rc_i in (
+            (nocolor_hub, nocolor_prompt, nocolor_out, nocolor_err, nocolor_rc),
+            (redir_hub, redir_prompt, redir_out, redir_err, redir_rc),
+        ):
+            assert rc_i == base_rc == 0
+            assert out_i == base_out == "All systems nominal.\n"
+            assert hub_i.stream_calls == base_hub.stream_calls
+            assert prompt_i == "aurora>> "
+            assert not sgr_re.search(prompt_i) and not sgr_re.search(out_i) and not sgr_re.search(err_i)
+            assert "Aurora Ops Chat" in err_i
+            assert "pilot:" in err_i and "aurora-bot:" in err_i
+            assert "::tool::" in err_i and "[W] web_search" in err_i
+        # Redirected streams carry zero terminal escape sequences of any kind (no SGR and no CSI \x1b[K).
+        assert "\x1b" not in redir_prompt and "\x1b" not in redir_out and "\x1b" not in redir_err
+
+        # 5. One-shot `nerva chat MESSAGE` preserves requests, stdout answer, and exit code
+        one_tty_hub, one_tty_out, one_tty_err, one_tty_rc = _exercise_oneshot(tty=True, extra_env={})
+        one_nc_hub, one_nc_out, one_nc_err, one_nc_rc = _exercise_oneshot(tty=True, extra_env={"NO_COLOR": "1"})
+        one_red_hub, one_red_out, one_red_err, one_red_rc = _exercise_oneshot(tty=False, extra_env={})
+
+        assert one_tty_rc == one_nc_rc == one_red_rc == base_1_rc == 0
+        assert one_tty_out == one_nc_out == one_red_out == base_1_out == "All systems nominal.\n"
+        assert one_tty_hub.post_calls == one_nc_hub.post_calls == one_red_hub.post_calls == base_1_hub.post_calls
+        assert "aurora-bot:" in one_tty_err and ansi_fg("#56ef78", env={"TERM": "xterm-256color"}) in one_tty_err
+        assert "aurora-bot:" in one_nc_err and "\x1b[" not in one_nc_err
+        assert "\x1b[" not in one_red_out and "\x1b[" not in one_red_err
+    finally:
+        reset_active_skin(directory=skins_dir)
+

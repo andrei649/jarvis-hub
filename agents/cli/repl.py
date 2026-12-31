@@ -654,6 +654,11 @@ class Repl:
         with self._quiet():
             return compose_in_editor(self.ctx.environ, draft, err=self.ctx.err)
 
+    def _tty_err(self) -> bool:
+        from .nerva import _is_tty
+
+        return _is_tty(self.ctx.err) and (self.ctx.environ.get("TERM") or "").lower() != "dumb"
+
     def say(self, text: str = "") -> None:
         with self._above():
             if self._unsaid is not None:
@@ -661,7 +666,7 @@ class Repl:
                 return
             stream = self.ctx.err
             try:
-                if self._reading and self._ed is None:
+                if self._reading and self._ed is None and self._tty_err():
                     stream.write("\r\x1b[K")
                 stream.write(text + "\n")
                 stream.flush()
@@ -676,7 +681,7 @@ class Repl:
             if self._unsaid is not None:
                 self._unsaid.append((self.answer, text))
                 return
-            if self._reading and self._ed is None:
+            if self._reading and self._ed is None and self._tty_err():
                 with contextlib.suppress(OSError, ValueError):
                     self.ctx.err.write("\r\x1b[K")
             try:
@@ -714,7 +719,7 @@ class Repl:
         """Put the prompt and the draft back under what was just written (the caller holds the
         lock). By hand: GNU readline's own redisplay sees nothing changed and draws nothing, and
         libedit's starts a history search at the next key."""
-        if not self._reading or self._ed is not None:
+        if not self._reading or self._ed is not None or not self._tty_err():
             return
         from .nerva import _answer_text
 
@@ -2107,9 +2112,52 @@ class Repl:
             client.answers = ("approval", "confirmation")
         return client
 
+    def _active_custom_skin(self) -> Any:
+        """Return the active CLI :class:`Skin` when a non-default or user YAML skin is selected."""
+        try:
+            from agents.core.env_alias import normalized
+            from agents.core.paths import data_root
+            from agents.core.skins import DEFAULT_SKIN_NAME, get_active_skin
+
+            skins_dir = data_root(normalized(self.ctx.environ)) / "skins"
+            skin = get_active_skin(env=self.ctx.environ, directory=skins_dir)
+            return None if skin.name == DEFAULT_SKIN_NAME else skin
+        except Exception:
+            return None
+
+    def _skin_color_on(self) -> bool:
+        """Colour is drawn only when colour is enabled and neither output stream is redirected."""
+        from .nerva import _is_tty
+
+        if not (_is_tty(self.ctx.err) and _is_tty(self.ctx.out)):
+            return False
+        try:
+            from agents.core.skins import _color_enabled
+
+            return _color_enabled(self.ctx.environ)
+        except Exception:
+            return False
+
+    def _paint_skin(self, text: str, hex_color: str) -> str:
+        if not self._skin_color_on():
+            return text
+        from agents.core.skins import ansi_fg
+
+        code = ansi_fg(hex_color, env=self.ctx.environ)
+        return f"{code}{text}\x1b[0m" if code else text
+
+    def _speaker_header(self, skin: Any, role: str) -> str:
+        label = skin.branding["assistant_label" if role == "assistant" else "user_label"]
+        slot = "assistant_name" if role == "assistant" else "user_name"
+        return self._paint_skin(f"{label}:", skin.colors[slot])
+
     def _chat_turn(self, item: Outgoing, session: str | None, generation: int, turn_id: str) -> None:
         from .chat_prompts import POLL_SECONDS, TURN_TIMEOUT_SECONDS, _pending, _PollRefused
         from .client import HubError, HubUnavailable
+
+        skin = self._active_custom_skin()
+        if skin is not None and not item.message.lstrip().startswith("/"):
+            self.say(self._speaker_header(skin, "user"))
 
         body: dict[str, Any] = {"message": item.message}
         if item.preload_skills:
@@ -2204,6 +2252,9 @@ class Repl:
         if not streamed:
             for line in _recall_lines(reply):
                 self.say(line)
+            skin = self._active_custom_skin()
+            if skin is not None:
+                self.say(self._speaker_header(skin, "assistant"))
             self.answer(str(reply.get("reply", "")))
         for line in _failure_lines(reply):
             self.say(line)
@@ -2242,7 +2293,18 @@ class Repl:
         watcher = threading.Thread(target=self._watch_questions,
                                    args=(client, body.get("session_id"), session, done),
                                    name="nerva-chat-questions", daemon=True)
-        feed, trail = AnswerFeed(self.answer), ToolTrail()
+        skin = self._active_custom_skin()
+        announced_assistant = False
+
+        def _draw_stream_line(line: str) -> None:
+            nonlocal announced_assistant
+            if skin is not None and not announced_assistant:
+                announced_assistant = True
+                self.say(self._speaker_header(skin, "assistant"))
+            self.answer(line)
+
+        feed = AnswerFeed(_draw_stream_line)
+        trail = ToolTrail(skin=skin, paint=self._paint_skin if skin is not None else None)
         reply: dict[str, Any] | None = None
         again = path != "/chat/stream"
         events = client.stream(path, body if again else {**body, "tool_events": True}, timeout=TURN_TIMEOUT_SECONDS,
@@ -2326,6 +2388,9 @@ class Repl:
         if not drew:
             text = reply.get("reply")
             if isinstance(text, str) and text:
+                if skin is not None and not announced_assistant:
+                    announced_assistant = True
+                    self.say(self._speaker_header(skin, "assistant"))
                 self.answer(text)
         from .nerva import _recall_lines
 
@@ -2453,9 +2518,16 @@ class Repl:
 
     # main loop --------------------------------------------------------------
     def prompt(self) -> str:
+        skin = self._active_custom_skin()
+        if skin is None:
+            if self.continued:
+                return "… "
+            return "nerva (running)> " if self.running else "nerva> "
         if self.continued:
-            return "… "
-        return "nerva (running)> " if self.running else "nerva> "
+            return self._paint_skin("…", skin.colors["prompt"]) + " "
+        sym = skin.branding["prompt_symbol"]
+        head = f"{sym} (running)" if self.running else sym
+        return self._paint_skin(head, skin.colors["prompt"]) + " "
 
     def step(self) -> bool:
         """Read and handle one line; False at end of input."""
@@ -2544,7 +2616,13 @@ class Repl:
             self._worker.start()
             threading.Thread(target=self._poll_battery, name="nerva-chat-battery", daemon=True).start()
             newline = "Alt+Enter newline" if self.editor() in ("own", "readline") else "\\ and Enter newline"
-            self.say(f"Nerva chat. Enter sends · {newline} · Ctrl+C clears / stops / exits · "
+            skin = self._active_custom_skin()
+            title = (
+                self._paint_skin(skin.branding["product_name"], skin.colors["banner_title"])
+                if skin is not None
+                else "Nerva chat"
+            )
+            self.say(f"{title}. Enter sends · {newline} · Ctrl+C clears / stops / exits · "
                      "/keys for the rest")
             if self.skills:
                 self.say("preload skills: " + ", ".join(self.skills) + " (/preload clear)")
@@ -2877,10 +2955,38 @@ class ToolTrail:
     now and then one that says how long a slow call has been out. The names are the hub's, made
     card-safe and bounded; the hub sends no argument and no result here."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        skin: Any = None,
+        paint: Callable[[str, str], str] | None = None,
+    ) -> None:
         self._clock = clock
+        self._skin = skin
+        self._paint = paint
         #: call → [its state, when it started, when to say again that it is still out]
         self._calls: dict[str, list[Any]] = {}
+
+    def _format(self, state: str, tool: str, detail: str = "") -> str:
+        mark = _TOOL_MARKS[state]
+        if self._skin is None:
+            return f"  {mark} {tool}" + (f" ({detail})" if detail else "")
+        paint = self._paint or (lambda text, _hex: text)
+        colors = self._skin.colors
+        emoji = self._skin.tool_emojis.get(tool) or self._skin.tool_emojis.get("default", "•")
+        state_slot = {
+            "running": "spinner",
+            "done": "ui_ok",
+            "failed": "ui_error",
+            "waiting": "ui_warn",
+            "stopped": "ui_warn",
+        }.get(state, "accent")
+        prefix = paint(self._skin.tool_prefix, colors["tool_prefix"])
+        painted_mark = paint(mark, colors[state_slot])
+        label = paint(f"{emoji} {tool}", colors["ui_label"])
+        suffix = f" {paint(f'({detail})', colors['muted'])}" if detail else ""
+        return f"  {prefix} {painted_mark} {label}{suffix}"
 
     def line(self, event: Any) -> str | None:
         """What to draw for a stream ``tool`` event; None when it says nothing new."""
@@ -2901,18 +3007,18 @@ class ToolTrail:
         if state == "running":
             if call is None or (call[0] != "running" and kind == "tool_started"):   # a name used again
                 self._calls[key] = ["running", now, TOOL_STILL_SECONDS]
-                return f"  {_TOOL_MARKS[state]} {tool}"
+                return self._format(state, tool)
             if call[0] != "running" or now - call[1] < call[2]:
                 return None
             call[2] = 2 * (now - call[1])
-            return f"  {_TOOL_MARKS[state]} {tool} (no result yet, {_spent(now - call[1])})"
+            return self._format(state, tool, f"no result yet, {_spent(now - call[1])}")
         if call is not None and call[0] == state:
             return None
         began = call[1] if call is not None and call[0] == "running" else now
         self._calls[key] = [state, now, 0.0]
         why = _TOOL_WORDS.get(kind if state == "stopped" else status, status)
         took = f", {_spent(now - began)}" if now - began >= TOOL_STILL_SECONDS else ""
-        return f"  {_TOOL_MARKS[state]} {tool}" + (f" ({why}{took})" if why else "")
+        return self._format(state, tool, f"{why}{took}" if why else "")
 
 
 def _spent(seconds: float) -> str:
