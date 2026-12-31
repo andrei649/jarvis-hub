@@ -15,6 +15,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -332,13 +333,28 @@ def _reader_module(tree, parents, call):
     return None
 
 
+_FORCED_SUBKEY_RE = re.compile(
+    r"""(?:['"](?:"""
+    + "|".join(re.escape(k) for k in sorted({key.partition(".")[2] for key in safe_mode.FORCED_SETTINGS}))
+    + r""")['"]|\\[xuU])"""
+)
+_FORCED_CAT_RE = re.compile(
+    r"""(?:['"](?:"""
+    + "|".join(re.escape(k) for k in sorted({key.partition(".")[0] for key in safe_mode.FORCED_SETTINGS}))
+    + r""")['"]|\\[xuU])"""
+)
+
+
 def _raw_forced_reads():
     """Every ``(category, key)`` read of a forced setting under agents/ whose reader is
     not ``safe_mode.get_value``."""
     found = set()
     for path in sorted((REPO / "agents").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        text = path.read_text(encoding="utf-8")
+        if not (_FORCED_CAT_RE.search(text) and _FORCED_SUBKEY_RE.search(text)):
+            continue
+        tree = ast.parse(text)
+        parents = None
         for call in ast.walk(tree):
             if not (isinstance(call, ast.Call) and len(call.args) >= 2):
                 continue
@@ -346,15 +362,20 @@ def _raw_forced_reads():
             if not all(isinstance(a, ast.Constant) and isinstance(a.value, str) for a in (first, second)):
                 continue
             key = f"{first.value}.{second.value}"
+            if key not in safe_mode.FORCED_SETTINGS:
+                continue
+            if parents is None:
+                parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
             module = _reader_module(tree, parents, call) or ""
-            if key in safe_mode.FORCED_SETTINGS and module.rpartition(".")[2] != "safe_mode":
+            if module.rpartition(".")[2] != "safe_mode":
                 found.add((path.relative_to(REPO).as_posix(), key, call.lineno))
     return found
 
 
 def test_no_forced_setting_is_read_past_safe_mode():
-    raw = {(rel, key) for rel, key, _ in _raw_forced_reads()}
-    assert raw - _REVIEWED_RAW_READS == set(), sorted(_raw_forced_reads())
+    reads = _raw_forced_reads()
+    raw = {(rel, key) for rel, key, _ in reads}
+    assert raw - _REVIEWED_RAW_READS == set(), sorted(reads)
     assert raw >= _REVIEWED_RAW_READS                                     # no stale entry
 
 
