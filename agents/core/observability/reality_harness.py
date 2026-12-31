@@ -29,6 +29,7 @@ import asyncio
 import logging
 import os
 import threading
+import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -84,14 +85,21 @@ def reality_coverage_gaps(records: list, cases: list[RealityCase]) -> dict[str, 
 
 
 _ONE_CASE = threading.Lock()
+CASE_LOCK_TIMEOUT_SECONDS = 30.0
+CASE_PROBE_TIMEOUT_SECONDS = 60.0
 
 
 @asynccontextmanager
-async def _one_case_at_a_time() -> AsyncIterator[None]:
+async def _one_case_at_a_time(timeout: float | None = None) -> AsyncIterator[None]:
     """Many probes set ``JARVIS_ACTION_KERNEL`` and other names in ``os.environ`` and put back what they
     found. Two at once would put back each other's values, and a hub can run a case while it serves.
-    A thread lock, tried again and again: a run may be on another event loop."""
+    A thread lock, tried again and again up to *timeout*: a run may be on another event loop, and a
+    wedged probe must not freeze subsequent runs forever."""
+    limit = CASE_LOCK_TIMEOUT_SECONDS if timeout is None else float(timeout)
+    deadline = time.monotonic() + max(0.01, limit)
     while not _ONE_CASE.acquire(blocking=False):
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"reality harness lock timed out after {limit:g}s")
         await asyncio.sleep(0.01)
     try:
         yield
@@ -100,7 +108,13 @@ async def _one_case_at_a_time() -> AsyncIterator[None]:
 
 
 async def run_reality(
-    cases: list[RealityCase], *, promote: bool = True, now: str | None = None, live: bool | None = None
+    cases: list[RealityCase],
+    *,
+    promote: bool = True,
+    now: str | None = None,
+    live: bool | None = None,
+    lock_timeout: float | None = None,
+    probe_timeout: float | None = None,
 ) -> dict:
     """Run *cases*, skipping live cases unless enabled. *live* decides that for this run alone;
     left out, ``JARVIS_REALITY_HARNESS`` does. On a pass, promote the capability
@@ -124,8 +138,13 @@ async def run_reality(
             )
             continue
         try:
-            async with _one_case_at_a_time():
-                probe_result = await case.probe()
+            case_limit = (
+                float(probe_timeout)
+                if probe_timeout is not None
+                else float(case.metadata.get("timeout_seconds", CASE_PROBE_TIMEOUT_SECONDS))
+            )
+            async with _one_case_at_a_time(timeout=lock_timeout):
+                probe_result = await asyncio.wait_for(case.probe(), timeout=max(0.01, case_limit))
             probe_metadata = {}
             if isinstance(probe_result, Mapping):
                 passed = probe_result.get("passed") is True

@@ -242,3 +242,55 @@ def test_what_a_heartbeat_file_says_stands_beside_the_registrys_interval(http, h
     scheduled = {call.kwargs["id"].removeprefix("heartbeat-") for call in made.return_value.add_job.call_args_list}
     assert {"stark", "gecko", "steve"} <= scheduled
     assert not scheduled & {"pepper", "athena", "vision", "friday", "ultron", "howard"}
+
+
+def test_agent_card_skill_count_includes_general_and_excludes_gated_skills(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from agents.core import settings_db
+    from agents.core.skills.loader import Skill, SkillLoader
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    monkeypatch.setattr(settings_db, "_initialized", False)
+    settings_db.init_db(force=True)
+
+    loader = SkillLoader()
+
+    def _mk(name: str, *, agents=None, sandboxed=False, trusted=True, platforms=None) -> Skill:
+        manifest = {"description": "synthetic skill"}
+        if agents is not None:
+            manifest["agents"] = list(agents)
+        if platforms is not None:
+            manifest["platforms"] = list(platforms)
+        sk = Skill(name, tmp_path / name, manifest)
+        sk.sandboxed = sandboxed
+        sk.trusted = trusted
+        sk.signature_reason = "valid" if trusted else "invalid_signature"
+        return sk
+
+    from agents.core.skills import switches as skill_switches
+
+    loader.skills = {
+        "general_ok": _mk("general_ok", agents=[]),
+        "all_ok": _mk("all_ok", agents=["all"]),
+        "frigga_ok": _mk("frigga_ok", agents=["frigga"]),
+        "thor_only": _mk("thor_only", agents=["thor"]),
+        "disabled_one": _mk("disabled_one", agents=["frigga"]),
+        "sandboxed_one": _mk("sandboxed_one", agents=["frigga"], sandboxed=True),
+        "untrusted_one": _mk("untrusted_one", agents=["frigga"], trusted=False),
+        "unsupported_os": _mk("unsupported_os", agents=["frigga"], platforms=["plan9"]),
+    }
+    monkeypatch.setattr(
+        skill_switches,
+        "state",
+        lambda: {"disabled": ["disabled_one"], "channel_disabled": {}},
+    )
+
+    orch = SimpleNamespace(skills=loader, config=SimpleNamespace(agents={}), agents={})
+    assert [s.name for s in loader.get_skills_for_agent("frigga")] == [
+        "general_ok",
+        "all_ok",
+        "frigga_ok",
+    ]
+    assert agent_card.card(orch, "frigga")["skill_count"] == 3

@@ -34,6 +34,60 @@ def _expected(ra: float, rb: float) -> float:
     return 1.0 / (1.0 + 10 ** ((rb - ra) / 400.0))
 
 
+def normalize_candidates(candidates: object) -> dict[str, str]:
+    """Normalize dict or list text candidates into ``{model_id: response_text}``."""
+    out: dict[str, str] = {}
+    if isinstance(candidates, dict):
+        for raw_key, raw_val in candidates.items():
+            if not isinstance(raw_key, str) or not raw_key.strip():
+                raise ValueError("candidate names must be non-empty strings")
+            key = raw_key.strip()
+            text = (
+                raw_val.get("response")
+                if isinstance(raw_val, dict) and raw_val.get("response") is not None
+                else raw_val.get("text")
+                if isinstance(raw_val, dict) and raw_val.get("text") is not None
+                else raw_val.get("content")
+                if isinstance(raw_val, dict)
+                else raw_val
+            )
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(f"candidate {key!r} response must be non-empty text")
+            if key in out:
+                raise ValueError(f"duplicate candidate {key!r}")
+            out[key] = text
+    elif isinstance(candidates, list):
+        for idx, item in enumerate(candidates, start=1):
+            if isinstance(item, str):
+                key, text = f"candidate-{idx}", item
+            elif isinstance(item, dict):
+                raw_name = item.get("model") or item.get("id") or item.get("name") or item.get("agent")
+                if raw_name is not None and (not isinstance(raw_name, str) or not raw_name.strip()):
+                    raise ValueError("candidate model/id must be a non-empty string")
+                key = raw_name.strip() if isinstance(raw_name, str) else f"candidate-{idx}"
+                text = (
+                    item.get("response")
+                    if item.get("response") is not None
+                    else item.get("text")
+                    if item.get("text") is not None
+                    else item.get("content")
+                )
+            else:
+                raise ValueError("each candidate must be a text string or {model, response} object")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError(f"candidate {key!r} response must be non-empty text")
+            if key in out:
+                raise ValueError(f"duplicate candidate {key!r}")
+            out[key] = text
+    else:
+        raise ValueError("candidates must be a mapping or a list of text candidates")
+    if len(out) < 2:
+        raise ValueError("need at least 2 candidates")
+    if len(out) > len(_LABELS):
+        raise ValueError(f"at most {len(_LABELS)} candidates are supported")
+    return out
+
+
 class Arena(JsonStore):
     _matches: dict[str, dict]
     _ratings: dict[str, dict]   # model -> {elo, wins, losses, games}
@@ -55,20 +109,22 @@ class Arena(JsonStore):
 
     # ── create (blind) ───────────────────────────────────────────────────────
 
-    def create_match(self, query: str, candidates: dict[str, str],
+    def create_match(self, query: str, candidates: dict[str, str] | list[str | dict],
                      rng: Optional[random.Random] = None, *, guest: bool = False) -> dict:
-        """Create a blind match. *candidates* = {model: response}. Labels are
-        shuffled so the displayed A/B order doesn't reveal the model. *guest*: a guest asked."""
-        if len(candidates) < 2:
-            raise ValueError("need at least 2 candidates")
+        """Create a blind match. *candidates* = {model: response} or a list of text
+        candidates. Labels are shuffled so the displayed A/B order doesn't reveal the
+        model. *guest*: a guest asked."""
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query required")
+        normalized = normalize_candidates(candidates)
         rng = rng or random.Random()
-        models = list(candidates.keys())
+        models = list(normalized.keys())
         rng.shuffle(models)
         entries, mapping = [], {}
         for i, model in enumerate(models):
             label = _LABELS[i]
             mapping[label] = model
-            entries.append({"label": label, "response": candidates[model]})
+            entries.append({"label": label, "response": normalized[model]})
         match_id = uuid.uuid4().hex[:12]
         with self._lock:
             self._matches[match_id] = {

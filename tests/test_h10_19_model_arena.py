@@ -90,3 +90,37 @@ def test_arena_endpoints():
         assert vote.status_code == 200 and vote.json()["match"]["voted"] is True
         lb = c.get("/api/arena/leaderboard")
         assert lb.status_code == 200 and len(lb.json()["leaderboard"]) == 2
+
+        # Plain text candidate lists and candidate object lists succeed with 200 (never 500),
+        # while malformed payloads return clean 400 validation errors.
+        run_list = c.post("/api/arena/run", json={
+            "query": "summarize",
+            "candidates": ["first text candidate", "second text candidate"],
+        })
+        assert run_list.status_code == 200, run_list.text
+        match_list = run_list.json()["match"]
+        assert len(match_list["entries"]) == 2
+        voted_list = c.post("/api/arena/vote", json={
+            "match_id": match_list["id"],
+            "winner": match_list["entries"][0]["label"],
+        })
+        assert voted_list.status_code == 200
+        assert set(voted_list.json()["match"]["mapping"].values()) == {"candidate-1", "candidate-2"}
+
+        run_objs = c.post("/api/arena/run", json={
+            "query": "summarize",
+            "candidates": [
+                {"model": "draft-a", "text": "concise summary"},
+                {"model": "draft-b", "response": "detailed summary"},
+            ],
+        })
+        assert run_objs.status_code == 200, run_objs.text
+
+        for bad in (
+            ["not", "a", "dict"],
+            {"query": "q", "candidates": ["only one"]},
+            {"query": "q", "candidates": ["ok", ""]},
+            {"query": "q", "candidates": {f"m{i}": f"r{i}" for i in range(10)}},
+        ):
+            resp = c.post("/api/arena/run", json=bad)
+            assert resp.status_code == 400, (bad, resp.status_code, resp.text)

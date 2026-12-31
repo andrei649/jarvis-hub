@@ -126,6 +126,31 @@ async def test_throwing_probe_is_a_failed_contract_not_a_crash():
     assert "probe error" in out["results"][0]["detail"]
 
 
+async def test_wedged_lock_or_probe_times_out_cleanly():
+    async def _hang():
+        await asyncio.Event().wait()
+
+    out_probe = await run_reality(
+        [RealityCase("plugin:x", "hang", "c", _hang)],
+        promote=False,
+        probe_timeout=0.05,
+    )
+    assert out_probe["passed"] == 0 and out_probe["total"] == 1
+    assert "probe error" in out_probe["results"][0]["detail"]
+
+    assert rh._ONE_CASE.acquire(blocking=False)
+    try:
+        out_lock = await run_reality(
+            [RealityCase("plugin:x", "locked", "c", _ok)],
+            promote=False,
+            lock_timeout=0.05,
+        )
+    finally:
+        rh._ONE_CASE.release()
+    assert out_lock["passed"] == 0 and out_lock["total"] == 1
+    assert "lock timed out" in out_lock["results"][0]["detail"]
+
+
 async def test_live_case_skipped_unless_enabled(monkeypatch):
     monkeypatch.delenv("JARVIS_REALITY_HARNESS", raising=False)
     out = await run_reality([RealityCase("plugin:x", "live", "c", _ok, live=True)])

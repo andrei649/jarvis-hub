@@ -22,7 +22,7 @@ def _shown(arena, match: dict) -> dict:
 
 @router.post("/api/arena/run", dependencies=[Depends(user_guard)])
 async def arena_run(req: Request):
-    """Create a blind match. Body: {query, candidates:{model:response}} or
+    """Create a blind match. Body: {query, candidates:{model:response}|[text,...]} or
     {query, agents:[id,...]} to run the query against those agents live."""
     orch, arena, err = require_component("arena", "arena not available")
     if err is not None:
@@ -30,20 +30,30 @@ async def arena_run(req: Request):
     try:
         body = await req.json()
     except Exception:
-        body = {}
-    query = (body or {}).get("query", "")
-    if not query:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "JSON object body required"}, status_code=400)
+    query = body.get("query", "")
+    if not isinstance(query, str) or not query.strip():
         return JSONResponse({"error": "query required"}, status_code=400)
-    candidates = (body or {}).get("candidates") or {}
-    if not candidates:
-        agents = (body or {}).get("agents") or []
-        if len(agents) < 2 or not orch:
+    has_candidates = "candidates" in body and body.get("candidates") is not None
+    raw_candidates = body.get("candidates")
+    if has_candidates and raw_candidates != {} and raw_candidates != []:
+        candidates = raw_candidates
+    else:
+        agents = body.get("agents")
+        if has_candidates and not agents:
+            return JSONResponse({"error": "need at least 2 candidates"}, status_code=400)
+        if not isinstance(agents, list) or len(agents) < 2 or not orch:
             return JSONResponse({"error": "provide candidates or >=2 agents"}, status_code=400)
+        if len(agents) > 8 or not all(isinstance(aid, str) and aid.strip() for aid in agents):
+            return JSONResponse({"error": "agents must be 2..8 non-empty agent ids"}, status_code=400)
         # H260: a refusal is not an answer to vote on, and it names the agent. One that is off is
         # known before any model is asked; a model that cannot answer, when its turn comes.
         for aid in agents:
-            if isinstance(aid, str) and (off := agent_overrides.refusal_here(orch, aid, "arena")):
+            if off := agent_overrides.refusal_here(orch, aid, "arena"):
                 return JSONResponse({"error": off}, status_code=409)
+        candidates = {}
         for aid in agents:
             try:
                 reply = await orch.handle_input(query, channel="arena", agent_override=aid)
@@ -68,10 +78,12 @@ async def arena_vote(req: Request):
     try:
         body = await req.json()
     except Exception:
-        body = {}
-    match_id = (body or {}).get("match_id", "")
-    winner = (body or {}).get("winner", "")
-    if not match_id or not winner:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "JSON object body required"}, status_code=400)
+    match_id = body.get("match_id", "")
+    winner = body.get("winner", "")
+    if not isinstance(match_id, str) or not isinstance(winner, str) or not match_id or not winner:
         return JSONResponse({"error": "match_id and winner required"}, status_code=400)
     try:
         return nocache_json({"ok": True, "match": _shown(arena, arena.vote(match_id, winner))})

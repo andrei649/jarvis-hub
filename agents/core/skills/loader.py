@@ -2582,7 +2582,16 @@ def register(skill):
         return self.skills.get(name)
 
     def get_skills_for_agent(self, agent_id: str) -> list[Skill]:
-        return [s for s in self.skills.values() if agent_id in s.agents or "all" in s.agents]
+        from . import switches as skill_switches
+        from . import visibility as skill_visibility
+
+        current = skill_switches.state()
+        vis = skill_visibility.context()
+        allowed = ("", *skill_visibility.SOFT_GATES)
+        return [
+            s for s in self.skills.values()
+            if self.catalog_gate(s, agent_id, switches=current, visibility=vis) in allowed
+        ]
 
     @staticmethod
     def of_another_agent(skill: "Skill", agent_id: Optional[str]) -> bool:
