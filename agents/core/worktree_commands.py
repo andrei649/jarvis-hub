@@ -63,7 +63,9 @@ WORKTREE_USAGE = ("Usage: /worktree new [name] [--from <branch, tag or commit>] 
                   "/worktree off · /worktree status · /worktree list · "
                   "/worktree prune [--apply] [--max-age <hours>] [--branches] · "
                   "/worktree remove <name> [--archive-ignored]")
-DELEGATIONS_USAGE = "Usage: /delegations [list] · /delegations collect · /delegations resume <id>"
+DELEGATIONS_USAGE = ("Usage: /delegations [list] · /delegations collect · /delegations resume <id> · "
+                     "/delegations save [tree_id] [--root <spawn_id>] · /delegations trees · "
+                     "/delegations load <tree_id> · /delegations diff <left_id> <right_id>")
 RECLAIM_INTERVAL_SECONDS = 3600.0
 DEFAULT_RECLAIM_MAX_AGE_HOURS = 72
 _last_reclaim = 0.0
@@ -770,12 +772,75 @@ def _resumed(out: dict, asked: str) -> str:
     return f"{asked} was not resumed: {_NOT_RESUMED.get(reason, reason.replace('_', ' ') + '.')}"
 
 
+def _delegations_archive_action(manager: Any, action: str, args: list[str]) -> str:
+    from . import spawn_tree_archive
+
+    if manager is None:
+        return "Sub-agents are not available on this hub."
+    if action == "trees":
+        if args:
+            return DELEGATIONS_USAGE
+        rows = manager.list_trees(limit=25)
+        if not rows:
+            return "No archived delegation trees saved yet."
+        note_outside_words()
+        lines = ["Archived delegation trees (newest first):"]
+        for row in rows:
+            tot = row.get("totals") or {}
+            lines.append(f"- {row['tree_id']} ({row.get('saved_at')}): "
+                         f"{tot.get('node_count', 0)} node(s), ${float(tot.get('cost_usd', 0.0)):.4f}")
+        return "\n".join(lines)
+    if action == "save":
+        tree_id: str | None = None
+        root_spawn_id: str | None = None
+        idx = 0
+        while idx < len(args):
+            if args[idx] == "--root" and idx + 1 < len(args):
+                root_spawn_id = args[idx + 1]
+                idx += 2
+            elif tree_id is None and not args[idx].startswith("-"):
+                tree_id = args[idx]
+                idx += 1
+            else:
+                return DELEGATIONS_USAGE
+        try:
+            doc = manager.save_tree(tree_id, root_spawn_id=root_spawn_id)
+        except ValueError as exc:
+            return f"Delegation tree was not saved: {exc}."
+        tot = doc.get("totals") or {}
+        return (f"Saved delegation tree {doc['tree_id']}: {tot.get('node_count', 0)} node(s), "
+                f"max depth {tot.get('max_depth', 0)}, ${float(tot.get('cost_usd', 0.0)):.4f}.")
+    if action in ("load", "replay"):
+        if len(args) != 1:
+            return DELEGATIONS_USAGE
+        try:
+            doc = manager.load_tree(args[0])
+        except KeyError:
+            return f"No archived delegation tree named {args[0]!r}."
+        except ValueError as exc:
+            return f"Invalid tree id: {exc}."
+        note_outside_words()
+        return spawn_tree_archive.render_tree(doc)
+    if len(args) != 2:
+        return DELEGATIONS_USAGE
+    try:
+        diff = manager.diff_trees(args[0], args[1])
+    except KeyError as exc:
+        return f"No archived delegation tree named {exc.args[0]!r}."
+    except ValueError as exc:
+        return f"Invalid tree id: {exc}."
+    note_outside_words()
+    return spawn_tree_archive.render_tree_diff(diff)
+
+
 async def delegations_command(ctx: Any) -> str:
     orch = ctx.orch
     manager = getattr(orch, "subagents", None)
     queue = getattr(orch, "autonomy_queue", None)
     asked = (ctx.args or "").split()
     action = asked[0].lower() if asked else "list"
+    if action in ("trees", "save", "load", "replay", "diff", "replay-diff"):
+        return await asyncio.to_thread(_delegations_archive_action, manager, action, asked[1:])
     if action == "resume" and len(asked) == 2:
         if manager is None:
             return "Sub-agents are not available on this hub."

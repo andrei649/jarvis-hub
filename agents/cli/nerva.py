@@ -20,6 +20,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -79,6 +80,7 @@ EXIT_UNAVAILABLE = 5
 EXIT_INTERRUPTED = 130
 
 _OSV_DEFAULT = "https://api.osv.dev"
+_PARSER_ENVIRON: ContextVar[Mapping[str, str] | None] = ContextVar("nerva_parser_environ", default=None)
 
 _SECRET_KINDS = frozenset({"secret", "password"})
 _SECRET_HINTS = ("token", "secret", "password", "api_key", "apikey", "private")
@@ -1796,7 +1798,8 @@ def _approved_extension_commands(environ: Mapping[str, str] | None = None) -> tu
     canonical/hyphen spellings, matching ``declared_digest`` and ``grant_revision``, and
     the ``commands`` capability in the current consent grant.
     """
-    env = os.environ if environ is None else environ
+    contextual = _PARSER_ENVIRON.get()
+    env = environ if environ is not None else (contextual if contextual is not None else os.environ)
     raw_safe = str(env.get("NERVA_SAFE_MODE") or env.get("JARVIS_SAFE_MODE") or "").strip().lower()
     if raw_safe in {"1", "true", "yes", "on"}:
         return ()
@@ -11729,7 +11732,12 @@ def completion_script(shell: str, parser: argparse.ArgumentParser | None = None,
 
 
 def cmd_completion(ns: argparse.Namespace, ctx: Context) -> int:
-    ctx.out.write(completion_script(ns.shell, build_parser(ctx.environ)))
+    tok = _PARSER_ENVIRON.set(ctx.environ)
+    try:
+        parser = build_parser()
+    finally:
+        _PARSER_ENVIRON.reset(tok)
+    ctx.out.write(completion_script(ns.shell, parser))
     return EXIT_OK
 
 
@@ -11781,6 +11789,7 @@ def cmd_prompt_size(ns: argparse.Namespace, ctx: Context) -> int:
     import json as _json
     from pathlib import Path
 
+    from agents.core.llm.tokenizer import offline_vocabulary
     from agents.core.prompt_size import breakdown, render, render_provider_counts
     from agents.core.token_calibration import CALIBRATION, StoreUnreadable
 
@@ -11795,7 +11804,8 @@ def cmd_prompt_size(ns: argparse.Namespace, ctx: Context) -> int:
         # report: the personas are the dominant term and they are always readable.
         specs = []
 
-    report = breakdown(agents_root=root, tool_specs=specs, skills=())
+    with offline_vocabulary():
+        report = breakdown(agents_root=root, tool_specs=specs, skills=())
     if not specs:
         report.notes.append(
             "Tool schemas are not included: the registry is populated at boot, and "
@@ -12357,7 +12367,11 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
         lead_profile = _leading_profile(raw)
         if lead_profile is not None and lead_profile == lead_profile.strip() and not profile_error({PROFILE_ENV: lead_profile}):
             parse_env[PROFILE_ENV] = lead_profile
-        parser = build_parser(parse_env)
+        tok = _PARSER_ENVIRON.set(parse_env)
+        try:
+            parser = build_parser()
+        finally:
+            _PARSER_ENVIRON.reset(tok)
     try:
         ns = parser.parse_args(raw)
     except SystemExit as exc:

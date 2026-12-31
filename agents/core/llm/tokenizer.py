@@ -8,10 +8,22 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import tempfile
+from contextvars import ContextVar
 from pathlib import Path
 
 _UNREAD = object()
 _ENCODING = _UNREAD
+_OFFLINE_VOCABULARY: ContextVar[bool] = ContextVar("nerva_offline_vocabulary", default=False)
+
+
+@contextlib.contextmanager
+def offline_vocabulary():
+    """Use cached vocabulary files if already on disk, never fetching over the network."""
+    token = _OFFLINE_VOCABULARY.set(True)
+    try:
+        yield
+    finally:
+        _OFFLINE_VOCABULARY.reset(token)
 #: The vocabulary in the data folder, and the digest the library itself holds it to.
 VOCABULARY_FILE = "token_vocabulary.tiktoken"
 VOCABULARY_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
@@ -37,7 +49,7 @@ def _vocabulary(address: str, _digest: str | None = None) -> bytes:
             words = copy.read_bytes()
             if hashlib.sha256(words).hexdigest() == VOCABULARY_SHA256:
                 return words
-    if env_flag("JARVIS_STRICT_LOCAL", False):
+    if _OFFLINE_VOCABULARY.get() or env_flag("JARVIS_STRICT_LOCAL", False):
         raise OSError("not fetched: everything stays local")
     words = b""
     with outbound.download(address, "download:vocabulary", timeout=15.0) as body:
@@ -66,6 +78,8 @@ def load_encoding():
             tiktoken.load.read_file_cached = _vocabulary
             _ENCODING = tiktoken.get_encoding("cl100k_base")
         except Exception:
+            if _OFFLINE_VOCABULARY.get():
+                return None
             _ENCODING = None
     return _ENCODING
 

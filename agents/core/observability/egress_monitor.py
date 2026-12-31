@@ -280,6 +280,13 @@ class EgressLedgerStore:
             with contextlib.suppress(sqlite3.Error):
                 cached[2].close()
 
+    def close_under(self, root: Path | None = None) -> None:
+        """Close the cached write connection if its file lies under *root* (Windows cannot
+        unlink or replace ``egress_ledger.db`` while this handle stays open)."""
+        with self._write_lock:
+            if self._writer is not None and _under(Path(self._writer[0]), root):
+                self._close_writer()
+
     def append(self, boot: str, event: dict, seq: int = 0) -> None:
         """Write one event and its row's tally (see :meth:`append_many`). Raises on failure."""
         self.append_many(boot, [event], seq=seq)
@@ -695,6 +702,20 @@ class EgressMonitor:
                     self._unsaved_total = 0
                     self._store_error = ""
                 self._cv.notify_all()
+            self._store.close_under(root_path)
+            yield
+
+    @contextlib.contextmanager
+    def restoring(self, root: str | Path):
+        """Flush and release any open ``egress_ledger.db`` writer under *root* while an
+        in-place backup restore replaces files on Windows."""
+        if self._store is None:
+            yield
+            return
+        root_path = Path(root)
+        self.flush(_EXIT_FLUSH_S)
+        with self._flush_lock:
+            self._store.close_under(root_path)
             yield
 
     def flush(self, timeout: float | None = None) -> bool:

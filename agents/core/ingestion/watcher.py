@@ -66,7 +66,7 @@ class IngestionWatcher:
             for path in self.data_root.glob(ext):
                 if path.is_file():
                     try:
-                        rel = str(path.relative_to(self.data_root))
+                        rel = path.relative_to(self.data_root).as_posix()
                         current[rel] = path.stat().st_mtime
                     except Exception as e:
                         logger.warning(f"Failed to stat {path}: {e}")
