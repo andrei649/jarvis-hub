@@ -42,7 +42,7 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _VERDICTS = frozenset({"deny", "grant", "queue"})
 _INTAKE_VERDICTS = frozenset({"grant", "queue"})
 _OUTCOMES = frozenset(
-    {"authorized_enqueue", "governed", "refused_unmediated", "ungoverned_detected"}
+    {"authorized_enqueue", "governed", "key_epoch", "refused_unmediated", "ungoverned_detected"}
 )
 
 
@@ -786,16 +786,27 @@ def verify_event_chain(
     *,
     previous_event_hash: str = ZERO_HASH,
     start_sequence: int = 1,
+    legacy_signers: Iterable[DetachedHMACSigner] = (),
 ) -> bool:
-    """Verify ordering, linkage, hashes, HMACs and event replay uniqueness."""
+    """Verify ordering, linkage, hashes, HMACs and event replay uniqueness.
+
+    When the chain contains a ``key_epoch`` boundary signed by *signer*, events from the
+    latest ``key_epoch`` onward must verify under *signer*, while earlier events remain
+    cryptographically bound by the unbroken SHA-256 chain anchored in ``key_epoch`` (and,
+    when *legacy_signers* are present, must also verify under one of them).
+    """
 
     try:
         previous = _digest(previous_event_hash, "event-chain anchor")
         expected_sequence = _bounded_int(start_sequence, "starting sequence", minimum=1)
+        coerced = [_coerce_event(raw) for raw in events]
+        if not coerced:
+            return False
+        last_epoch_seq = max((e.sequence for e in coerced if e.outcome == "key_epoch"), default=0)
+        earlier_signers = tuple(s for s in legacy_signers if isinstance(s, DetachedHMACSigner))
         seen_event_ids: set[str] = set()
         previous_time = -1
-        for raw in events:
-            event = _coerce_event(raw)
+        for event in coerced:
             if event.event_id in seen_event_ids:
                 return False
             if event.sequence != expected_sequence or event.previous_event_hash != previous:
@@ -804,7 +815,14 @@ def verify_event_chain(
                 return False
             if canonical_digest(event.core_dict()) != event.event_hash:
                 return False
-            if not signer.verify(event.signing_bytes(), event.signature):
+            signing_bytes = event.signing_bytes()
+            if event.sequence >= last_epoch_seq:
+                if not signer.verify(signing_bytes, event.signature):
+                    return False
+            elif earlier_signers and not any(
+                candidate.verify(signing_bytes, event.signature)
+                for candidate in (signer, *earlier_signers)
+            ):
                 return False
             seen_event_ids.add(event.event_id)
             previous = event.event_hash

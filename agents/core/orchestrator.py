@@ -1361,9 +1361,16 @@ class Orchestrator:
         from .autonomy.consent_head_store import make_consent_head_anchor
         from .autonomy.terminal_consent_categories import terminal_consent_catalog
 
+        _intent_log_obj = getattr(self, "intent_log", None)
         _task_mediation_signer = DetachedHMACSigner(
-            getattr(getattr(self, "intent_log", None), "sign_detached", None)
+            getattr(_intent_log_obj, "sign_detached", None)
         )
+        _legacy_file_fns = (
+            _intent_log_obj.previous_file_signers()
+            if callable(getattr(_intent_log_obj, "previous_file_signers", None))
+            else ()
+        )
+        _task_mediation_legacy = tuple(DetachedHMACSigner(fn) for fn in _legacy_file_fns)
         # B7 evidence, shipped dark: JARVIS_TASK_MEDIATION is unset by default →
         # mode "off" → classification short-circuits and behaviour is unchanged.
         # The durable head anchor is wired regardless, because enforce/hold fail
@@ -1372,6 +1379,7 @@ class Orchestrator:
         self.autonomy_queue = TaskQueue(
             mediation_mode=resolve_task_mediation_mode(),
             mediation_signer=_task_mediation_signer,
+            mediation_legacy_signers=_task_mediation_legacy,
             mediation_head_anchor=make_task_mediation_anchor(),
             mediation_scope="*",
             mediation_policy_revision="nerva.action.v1",

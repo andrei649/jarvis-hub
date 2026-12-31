@@ -708,11 +708,30 @@ async def autonomy_decide(task_id: int, body: AutonomyDecisionBody):
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
+    from agents.core.autonomy.approval_contract import approval_mode_refusal
     from agents.core.autonomy.queue import EditHoldsMask, TaskQueueError, decision_refusal
+
+    action_word = body.action.strip().lower()
+    if action_word == "accept":
+        queue = getattr(orch, "autonomy_queue", None)
+        waiting_task = queue.get(task_id) if queue is not None else None
+        if (
+            waiting_task is not None
+            and str(getattr(waiting_task.status, "value", waiting_task.status)) in {"proposed", "blocked", "deferred"}
+            and (blocked_by_mode := approval_mode_refusal(orch, waiting_task)) is not None
+        ):
+            return JSONResponse(
+                {
+                    "error": blocked_by_mode[0],
+                    "detail": blocked_by_mode[0],
+                    "reason": "approval_mode_blocks_execution",
+                },
+                status_code=409,
+            )
     try:
         with responder_scope(Responder.owner_web()):
             task = await orch.autonomy.apply_decision(
-                task_id, body.action.strip().lower(), decided_by="admin", payload=body.payload,
+                task_id, action_word, decided_by="admin", payload=body.payload,
                 reason=body.reason,
             )
     except EditHoldsMask as e:

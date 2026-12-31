@@ -60,7 +60,7 @@ from . import project_context
 from .action_origin import INBOUND_ACTION_ORIGIN, current_action_origin
 from .automation_contracts import ContractTemplate, predicate
 from .autonomy.consent_registration import trusted_registration_key
-from .autonomy.queue import KernelRefused, TaskNotSignable, UnattendedRefused
+from .autonomy.queue import KernelRefused, TaskNotSignable, TaskQueueError, UnattendedRefused
 from .capability_manifests import RISK_LEVELS, RollbackContract
 from .kernel.unattended import closed_door
 from .security.quarantine import (
@@ -1296,6 +1296,9 @@ class ToolRPCServer:
                 except KernelRefused as exc:
                     self._record("toolrpc.kernel_denied", f"{name}: {exc.kernel_reason}", agent=effective_actor)
                     return refused("kernel_denied", detail=str(exc))
+                except TaskQueueError as exc:
+                    logger.warning("tool-rpc bound intake queue refused: %s", exc)
+                    return refused("enqueue_failed", detail=str(exc))
                 except Exception:
                     logger.warning("tool-rpc bound intake failed", exc_info=True)
                     return refused("enqueue_failed")
@@ -1407,6 +1410,9 @@ class ToolRPCServer:
             except KernelRefused as exc:
                 self._record("toolrpc.kernel_denied", f"{name}: {exc.kernel_reason}", agent=effective_actor)
                 return refused("kernel_denied", detail=str(exc))
+            except TaskQueueError as exc:
+                logger.warning("tool-rpc gated enqueue queue refused: %s", exc)
+                return refused("enqueue_failed", detail=str(exc))
             except Exception:
                 logger.warning("tool-rpc gated enqueue failed", exc_info=True)
                 return refused("enqueue_failed")

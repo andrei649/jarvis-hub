@@ -78,13 +78,13 @@ A line with `file changes of one turn` stands for all the file changes of one me
 ## Limits
 
 - What you approve starts at Nerva's next round, up to a minute later, unless an open terminal chat waits for it. `system.autonomy_tick` sets the pause.
-- Commands, steps in a browser and undos run only while the mode is **Auto**. If you approve one under **Ask** or **Off**, it fails and is gone. Go back to **Auto** and have Nerva ask again. A change to a file does run after your yes in every mode.
+- Commands, steps in a browser and undos run only while the mode is **Auto**. Under **Ask** or **Off**, Nerva holds your approval back and tells you to switch to **Auto** first, so the request stays waiting instead of failing. A change to a file does run after your yes in every mode.
 - Undo covers what Nerva's file tools changed. For commands that delete or move files, here or on a machine you reach over SSH, set `NERVA_TERMINAL_CHECKPOINTS=1`. Other programs, web pages and sent messages have no undo. [What is kept, and how to clear it](../FLAGS.md#jarvis_terminal_checkpoints). A request to write a file says "cannot be undone" even so.
 - Putting a file back needs `NERVA_ACTION_KERNEL=1` and `NERVA_TASK_MEDIATION=enforce`; without them Nerva shows the difference and nothing more. The first also lets steps that can be undone run without a request. With the second, requests from before you set it do not run. The undo takes the last exchange out of the chat, and it is refused if you write there before it has run.
 - There are two stops. **Stop all agents** ends under **Trust → Emergency stop**, where you type `DISENGAGE`. The one of `/pause` and `nerva estop engage` ends with `/resume` or `nerva estop resume`. Neither lifts the other. Both hold back new work, but a step that is already running goes on and chats still answer. Both end [programs in the background](files-and-code.md). `/stop` does the same and also ends the answer of the chat it is typed in.
 - File edits without asking end with a restart. They also end when the chat holds more than your own words, the model's answers and files of that folder: a web page, an attached file, the result of a search.
 - A request that holds something like a password, or that is too long to show, cannot be approved in a chat. Open it under **Decisions**.
-- As shipped the record has no key: it shows damage, but somebody who can write in Nerva's folder could rebuild it. `NERVA_AUDIT_KEY`, a long secret of your own, closes that. Set it before `NERVA_TASK_MEDIATION`, and never change it or take it out: Nerva then refuses every new request.
+- As shipped the record uses a key file on this computer: it shows damage, but somebody who can reach that folder could rebuild it. `NERVA_AUDIT_KEY`, a long secret of your own kept outside it, closes that (if you add it later, Nerva starts a new signed part of the record from where the old one ended). Once set, keep the same `NERVA_AUDIT_KEY`: if you change it or take it out, Nerva refuses new requests until you put it back.
 - Nerva moves no money. **Trust → Payments** keeps budgets and answers only.
 
 ## More

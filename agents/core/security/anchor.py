@@ -28,7 +28,7 @@ import re
 import secrets
 import stat
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Optional
 
@@ -252,6 +252,29 @@ class IntentLog(JsonStore):
             return sign_with_key(self._key, payload)
         except Exception:
             return None
+
+    def previous_file_signers(self) -> tuple[Callable[[bytes], str | None], ...]:
+        """Detached HMAC signers for persisted per-install key files superseded by
+        ``JARVIS_AUDIT_KEY``, used solely to authenticate an unbroken pre-key chain before
+        appending a ``key_epoch`` transition."""
+        out: list[Callable[[bytes], str | None]] = []
+        seen: set[bytes] = {self._key}
+        for candidate_path in signing_key_paths(self.path, os.environ):
+            try:
+                raw = candidate_path.read_text(encoding="utf-8").strip().encode("utf-8")
+            except OSError:
+                continue
+            if not raw or raw in seen:
+                continue
+            seen.add(raw)
+
+            def _sign_legacy(payload: bytes, key_bytes: bytes = raw) -> str | None:
+                if not isinstance(payload, bytes) or not payload or len(payload) > 65_536:
+                    return None
+                return sign_with_key(key_bytes, payload)
+
+            out.append(_sign_legacy)
+        return tuple(out)
 
     @staticmethod
     def _body(prev_hash: str, entry: dict) -> str:

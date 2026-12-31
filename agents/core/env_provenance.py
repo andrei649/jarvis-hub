@@ -1220,6 +1220,23 @@ def hub_value(key: str, environ: Mapping[str, str] | None = None) -> str | None:
     return _folded_value(parsed[1], merged, key)
 
 
+def store_key_from_process_only() -> bool:
+    """True when ``JARVIS_SECRET_KEY`` is fixed by the external process environment or an
+    administrator pin (rather than coming solely from a ``.env`` file of this hub)."""
+    from . import managed_scope
+
+    key = "JARVIS_SECRET_KEY"
+    env = env_alias.normalized(os.environ)
+    if managed_scope.env_pins(env, strict=False).get(key) is not None:
+        return True
+    if _HUB_LOADED is not None:
+        row = _TABLE.get(key)
+        if row is not None:
+            return row["layer"] not in (REPO_ENV, USER_ENV)
+        return key in env_alias.normalized(successor_environ(os.environ))
+    return key in env
+
+
 def store_key() -> str:
     """The key (or passphrase) of the encrypted store as the hub has it, or "" when none is set. A command that
     works on the files beside the hub has not loaded ``.env``, where the key may be alone: without it the command

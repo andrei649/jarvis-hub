@@ -170,7 +170,30 @@ def _signing_key(environ: Mapping[str, str], data_root: Path) -> tuple[str, str,
     return "none_yet", str(paths[0]), None
 
 
-def _start_up(data_root: Path, target: str, key: bytes, read: Callable[[bytes], str]) -> tuple[_Rehearsal, bool]:
+def _legacy_file_signers(environ: Mapping[str, str], data_root: Path, active_key: bytes) -> tuple[DetachedHMACSigner, ...]:
+    if not environ.get("JARVIS_AUDIT_KEY"):
+        return ()
+    signers: list[DetachedHMACSigner] = []
+    seen = {active_key}
+    for path in signing_key_paths(data_root / "security" / "intent_log.json", environ):
+        try:
+            raw = path.read_text(encoding="utf-8").strip().encode("utf-8")
+        except OSError:
+            continue
+        if not raw or raw in seen:
+            continue
+        seen.add(raw)
+        signers.append(DetachedHMACSigner(lambda payload, k=raw: sign_with_key(k, payload)))
+    return tuple(signers)
+
+
+def _start_up(
+    data_root: Path,
+    target: str,
+    key: bytes,
+    read: Callable[[bytes], str],
+    legacy_signers: tuple[DetachedHMACSigner, ...] = (),
+) -> tuple[_Rehearsal, bool]:
     """The queue started on a copy, and whether its signed record is whole. A running hub
     moves the head file and the database one after the other, so a mismatch is read again."""
     signer = DetachedHMACSigner(lambda payload: sign_with_key(key, payload))
@@ -192,6 +215,7 @@ def _start_up(data_root: Path, target: str, key: bytes, read: Callable[[bytes], 
 
         queue = _Rehearsal(copy or sqlite3.connect(":memory:", check_same_thread=False),
                            mediation_mode=target, mediation_signer=signer,
+                           mediation_legacy_signers=legacy_signers,
                            mediation_head_anchor=MonotonicHeadAnchor(lambda held=held: held[0], move))
         try:
             queue.initialize()
@@ -275,7 +299,8 @@ def preflight(environ: Mapping[str, str], data_root: Path) -> Preflight:
     whole = False
     try:
         # With no key to read, any key shows what an unsigned row meets.
-        queue, whole = _start_up(data_root, found.target, b"no key yet" if key is None else key, read)
+        legacy = _legacy_file_signers(environ, data_root, key) if key is not None else ()
+        queue, whole = _start_up(data_root, found.target, b"no key yet" if key is None else key, read, legacy)
     except _NotReadable as exc:
         add(Problem("queue_not_checked", f"waiting tasks were not checked: {exc}", "repair it, then run this again"))
         queue = _Rehearsal(None, mediation_mode=found.target)      # it still knows the kinds

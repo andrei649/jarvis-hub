@@ -425,6 +425,10 @@ class AuditLogger:
                           "was rewritten, or the key was set on a chain that predates it "
                           "and nothing has been logged since. Log an event to re-anchor, "
                           "or investigate.")
+            elif not key_configured and keyed_rows:
+                reason = (f"entries starting at #{first_bad} are signed with JARVIS_AUDIT_KEY, "
+                          "which is not set now — restore JARVIS_AUDIT_KEY to verify and "
+                          "continue the chain.")
             else:
                 reason = f"chain broken at entry {first_bad}"
 

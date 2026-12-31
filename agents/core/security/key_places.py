@@ -152,17 +152,42 @@ def _others(root: Path) -> Iterator[Path]:
                 yield path
 
 
+def _other_stores(root: Path) -> Iterator[Path]:
+    """Every encrypted store file in *root* other than the main ``security/secrets.enc``."""
+    main_store = root.joinpath(*MAIN).with_suffix("")
+    seen: set[Path] = set()
+    for key_file in _others(root):
+        store = key_file.with_suffix("")
+        if store != main_store and store not in seen:
+            seen.add(store)
+            yield store
+    for folder, folders, files in os.walk(root):
+        folders[:] = [name for name in folders if name not in _NOT_LOOKED_INTO]
+        for name in files:
+            candidate_key = Path(folder, f"{name}.key")
+            store = Path(folder, name)
+            if _is_ours(candidate_key) and store != main_store and store not in seen and not store.is_symlink():
+                seen.add(store)
+                yield store
+
+
 def _given() -> bool:
     from agents.core.env_provenance import store_key
 
     return bool(store_key())
 
 
-def _refuse_given() -> None:
+def _given_by_process() -> bool:
+    from agents.core.env_provenance import store_key, store_key_from_process_only
+
+    return bool(store_key()) and store_key_from_process_only()
+
+
+def _refuse_given(*, allow_env_file: bool = False) -> None:
     from agents.core.managed_scope import check_env_write
 
     check_env_write("JARVIS_SECRET_KEY")         # G1: an administrator who fixes the key fixes its place
-    if _given():
+    if _given_by_process() or (not allow_env_file and _given()):
         raise KeychainError("NERVA_SECRET_KEY gives the key of the stored secrets, so the hub reads it from nowhere else")
 
 
@@ -234,12 +259,93 @@ def _chosen(name: str) -> str:
         f"; {os_keychain.label(each)}: {why}" for each, why in known.items()))
 
 
+def _prepare_env_secret_removal() -> tuple[str, Callable[[], None]] | None:
+    """When ``JARVIS_SECRET_KEY`` is set in a ``.env`` file of this hub (not in the process
+    environment), validate that every ``.env`` file holding it can be cleaned without breaking
+    another variable, and return ``(secret_value, remove_callback)``."""
+    from agents.core import env_provenance as ep
+    from agents.core import owner_config as oc
+    from agents.core.secrets import SecretStoreError, names_secret
+
+    secret = ep.store_key()
+    if not secret:
+        return None
+    if names_secret(secret):
+        raise SecretStoreError("the key of the secret store may not name a stored secret")
+    base_env = oc.live_environ() if ep._HUB_LOADED is not None else dict(os.environ)
+    target = oc.Target("JARVIS_SECRET_KEY", oc.ENV_FILE, oc.RESTART, secret=True)
+    every = [(label, file) for _layer_id, label, file in ep.hub_env_files(base_env)]
+    files = [(label, file) for label, file in every if set(oc._spelled("JARVIS_SECRET_KEY")) & set(ep.env_file_keys(file))]
+    if not files:
+        raise KeychainError("NERVA_SECRET_KEY gives the key of the stored secrets, so the hub reads it from nowhere else")
+    try:
+        for label, file in files:
+            oc._read_env(target.shown, label, file)
+        active_layer = (oc._layer("JARVIS_SECRET_KEY", base_env) or ("", ""))[1]
+        if other := oc._another_key("JARVIS_SECRET_KEY", secret, active_layer, files):
+            raise KeychainError(f"{target.shown} stays: {other} has another key under this name, which is not in use. "
+                                "Keep it elsewhere or take that line out first. Nothing was changed")
+        if user := oc._refers_to("JARVIS_SECRET_KEY", every):
+            raise KeychainError(f"{target.shown} stays: the value of {user} is made with it and would be empty. "
+                                "Change that line first. Nothing was changed")
+    except oc.Refused as exc:
+        raise KeychainError(str(exc)) from None
+
+    def remove_from_env() -> None:
+        still = [line for label, file in every for line in oc._clear_copies(target, secret.strip(), label, file)]
+        other_vars = [row["text"] for row in still if row.get("name") and row["name"] != "a comment"]
+        if other_vars:
+            raise KeychainError(f"{other_vars[0]}. Remove that copy first")
+        for label, file in files:
+            oc._edit_file(target.shown, "JARVIS_SECRET_KEY", None, label, file)
+        if ep._HUB_LOADED is not None:
+            ep.refresh_names(["JARVIS_SECRET_KEY"])
+        else:
+            for spelling in oc._spelled("JARVIS_SECRET_KEY"):
+                os.environ.pop(spelling, None)
+
+    return secret, remove_from_env
+
+
+def _keys_from_env_secret(root: Path, secret: str) -> dict[Path, bytes]:
+    """Derive or read the 44-character Fernet key of every store in *root* opened by *secret*."""
+    from agents.core.secrets import SecretStore, _looks_like_fernet_key
+
+    main_key_path = root.joinpath(*MAIN)
+    main_store_path = main_key_path.with_suffix("")
+    keys: dict[Path, bytes] = {}
+    if main_store_path.is_file() or main_store_path.with_suffix(".enc.salt").is_file() or _looks_like_fernet_key(secret):
+        store = SecretStore(main_store_path, key=secret)
+        if main_store_path.is_file():
+            for entry_name in store._load():
+                store.get(entry_name)
+        keys[main_key_path] = store._key_b64
+    else:
+        keys[main_key_path] = base64.urlsafe_b64encode(_random.token_bytes(32))
+    for store_path in _other_stores(root):
+        key_path = store_path.with_suffix(store_path.suffix + ".key")
+        if store_path.is_file():
+            store = SecretStore(store_path, key=secret)
+            for entry_name in store._load():
+                store.get(entry_name)
+            keys[key_path] = store._key_b64
+        elif key_path.is_file():
+            keys[key_path] = opened(key_path.read_bytes().strip())
+    return keys
+
+
 def _move(root: Path, name: str, *, anew: bool = False) -> dict:
-    _refuse_given()
+    _refuse_given(allow_env_file=not anew)
     name = _chosen(name)
     with _locked():
+        env_migration = None if anew else _prepare_env_secret_removal()
         main = root.joinpath(*MAIN)
-        before, keys = _line(main), _keys(root)
+        if env_migration is not None:
+            secret, remove_from_env = env_migration
+            before, keys = None, _keys_from_env_secret(root, secret)
+        else:
+            remove_from_env = None
+            before, keys = _line(main), _keys(root)
         if before is not None and before["name"] == name and not anew:
             item = before["item"]                            # only what was made or put back since then
             keys = {path: key for path, key in keys.items() if (line := _line(path)) is None or line["item"] != item}
@@ -252,6 +358,8 @@ def _move(root: Path, name: str, *, anew: bool = False) -> dict:
         for path in reversed(keys):                          # the main one last: until then the folder counts as before
             _put_file(path, f"nerva-keychain:v1:{name}:{item}".encode() if path == main else _wrapped(name, item, keys[path].decode()))
             _checked(path, keys[path])
+        if remove_from_env is not None:
+            remove_from_env()
         _drop(_made_for(root, old))
     logger.info("the key that opens the store is kept in %s now", os_keychain.label(name))
     return status(root)
