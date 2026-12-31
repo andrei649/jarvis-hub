@@ -1708,6 +1708,7 @@ class TelegramChannel(ChannelAdapter):
         file, which file, the kernel and the receipts are judged as in any turn. *inbound* names
         the turn: the same name again is the same turn, handled twice."""
         from ..action_origin import bind_turn_action_origin, reset_action_origin
+        from ..kernel.budget import one_caller
         from ..orchestrator import bind_turn_principal, reset_turn_principal
 
         chat = int(principal.chat)
@@ -1715,8 +1716,13 @@ class TelegramChannel(ChannelAdapter):
         running = _RUNNING_TURN.set(scope)
         origin = bind_turn_action_origin("telegram")
         speaker = bind_turn_principal(principal)
+        caller_ctx = (
+            one_caller(f"telegram:{principal.sender or chat}")
+            if not getattr(principal, "admin", False)
+            else contextlib.nullcontext()
+        )
         try:
-            with self._keyed_turn(chat, principal.sender, None, inbound):
+            with caller_ctx, self._keyed_turn(chat, principal.sender, None, inbound):
                 yield chat
         finally:
             scope.running = False

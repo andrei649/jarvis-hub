@@ -3021,6 +3021,11 @@ class Orchestrator:
                 channel, kwargs.get("client_id" if channel == "web" else "chat_id") or "default",
                 sender=kwargs.get("sender"), topic=kwargs.get("message_thread_id")))
             pending_scope.enter_context(through_channel(channel))      # H676
+            if not principal.admin and channel != "voice":
+                from .kernel.budget import one_caller
+
+                caller_id = str(principal.sender or kwargs.get("chat_id") or kwargs.get("client_id") or "guest")
+                pending_scope.enter_context(one_caller(f"{channel}:{caller_id}"))
             pending_scope.enter_context(own_message(
                 text if kwargs.get("pending_input_eligible", True) is True and not observe_only else None))
             if (not observe_only and channel == "telegram" and text == "/restart"

@@ -121,9 +121,21 @@ def released_because(result) -> str:
     return "whose claim ran out" if result.get("how") == "claim_expired" else "whose worker is gone"
 
 
+NO_TERMINAL_TRANSITION = (
+    "the worker finished without updating the card — check its run output and dispatch "
+    "the card again or move it yourself"
+)
+
+
+class _WorkerNoTerminalTransition(ValueError):
+    """Raised when a board worker ends without completing, parking, or blocking its card."""
+
+
 def _error_name(exc: BaseException) -> str:
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
         exc = exc.exceptions[0]
+    if isinstance(exc, _WorkerNoTerminalTransition):
+        return str(exc)
     return type(exc).__name__
 
 
@@ -1329,7 +1341,7 @@ class KanbanDispatcher:
                             or ended.outcome
                             not in {"completed", "review_requested", "blocked", "changes_requested"}
                         ):
-                            raise ValueError("worker returned without a terminal board transition")
+                            raise _WorkerNoTerminalTransition(NO_TERMINAL_TRANSITION)
                     with kanban_scope(owned), kb.connect_closing(board=board) as conn:
                         def cleanup_current():
                             return self._workspace_is_current(
