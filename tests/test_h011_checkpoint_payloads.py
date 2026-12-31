@@ -7,6 +7,8 @@ import json
 import os
 import shutil
 import stat
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +30,23 @@ def owned(tmp_path):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def make_private(path):
+    """POSIX keeps mkdir(mode=0o700) and copytree modes. On Windows copies inherit the
+    parent's ACL and mkdir(mode=0o700) grants OWNER RIGHTS, so give the tree the
+    protected owner-only ACL the store creates. The test process owns every object."""
+    if sys.platform != "win32":
+        return
+    from agents.core.checkpoint_windows_fs import WindowsHistoryFs
+
+    sid = WindowsHistoryFs().api._current_sid()
+    for argv in (["/inheritance:r", "/grant:r", f"*{sid}:F", "*S-1-5-18:F",
+                  "*S-1-5-32-544:F", "/T", "/Q"],
+                 ["/remove:g", "*S-1-3-4", "/T", "/Q"]):
+        result = subprocess.run(["icacls", str(path), *argv],
+                                capture_output=True, text=True, check=False)
+        assert result.returncode == 0, result.stderr
 
 
 @checkpoint_history_posix
@@ -123,6 +142,7 @@ def test_invalid_refs_and_blob_inputs_are_refusals_not_absence(tmp_path):
 def test_unmarked_unknown_namespace_and_invalid_marker_refuse(tmp_path):
     _generic, service, directory = owned(tmp_path)
     directory.mkdir(parents=True, mode=0o700)
+    make_private(directory)
     (directory / "unknown").write_bytes(b"untrusted")
     with pytest.raises(PayloadRefusal):
         service.put_blob(b"hello")
@@ -212,6 +232,7 @@ def test_root_and_child_identity_swap_refuse_even_with_copied_valid_bytes(tmp_pa
     moved_root = tmp_path / "old-snapshots"
     generic.directory.rename(moved_root)
     shutil.copytree(moved_root, generic.directory)
+    make_private(generic.directory / "checkpoint_payloads-v1")
     with pytest.raises(PayloadRefusal):
         service.put_blob(b"two")
     assert not (generic.directory / "checkpoint_payloads-v1" / "blobs" / sha(b"two")).exists()
@@ -223,6 +244,7 @@ def test_root_and_child_identity_swap_refuse_even_with_copied_valid_bytes(tmp_pa
     moved_blobs = directory / "old-blobs"
     blobs.rename(moved_blobs)
     shutil.copytree(moved_blobs, blobs)
+    make_private(blobs)
     with pytest.raises(PayloadRefusal):
         fresh.put_blob(b"three")
     assert not (blobs / sha(b"three")).exists()
@@ -293,3 +315,69 @@ def test_invalid_stored_timestamp_is_a_payload_refusal(tmp_path, timestamp):
     record.chmod(0o600)
     with pytest.raises(PayloadRefusal):
         service.load(ref)
+
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="native Windows ACL check")
+
+
+def assert_private_acl(directory, assets):
+    from agents.core.checkpoint_windows_fs import WindowsHistoryFs
+
+    fs = WindowsHistoryFs()
+    with fs.open_root(str(directory)) as namespace:
+        fs.verify_private_acl(namespace)
+        with fs.open_child(namespace, "format.json", directory=False) as marker:
+            fs.verify_private_acl(marker)
+        for name, asset in assets:
+            with fs.open_child(namespace, name, directory=True) as child:
+                fs.verify_private_acl(child)
+                with fs.open_child(child, asset, directory=False) as held:
+                    fs.verify_private_acl(held)
+
+
+def grant_everyone_read(path):
+    result = subprocess.run(["icacls", str(path), "/grant", "*S-1-1-0:R"],
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+@windows_only
+def test_windows_owned_assets_get_a_protected_owner_only_acl(tmp_path):
+    # Nothing may inherit the parent's ACL: under a shared root (a checkout outside
+    # the profile) it lets other local accounts read or replace checkpoint bytes.
+    _generic, service, directory = owned(tmp_path)
+    snap = service.take_captured(tmp_path / "workspace" / "note.txt", existed=True,
+                                 data=b"private preimage", mode=0o640, now=1.0)
+    extra = service.put_blob(b"second")
+    assert_private_acl(directory, [("records", f"{snap.ref}.json"),
+                                    ("blobs", snap.blob_sha), ("blobs", extra)])
+    assert service.load(snap.ref) == snap
+    assert service.blob(extra, len(b"second")) == b"second"
+
+
+@windows_only
+def test_windows_store_with_a_widened_acl_is_refused(tmp_path):
+    _generic, service, directory = owned(tmp_path)
+    snap = service.take_captured(tmp_path / "note.txt", existed=True, data=b"note",
+                                 mode=0o644, now=1.0)
+    grant_everyone_read(directory / "blobs" / snap.blob_sha)
+    with pytest.raises(PayloadRefusal, match="asset_invalid"):
+        service.blob(snap.blob_sha, snap.size)
+    grant_everyone_read(directory / "records")
+    with pytest.raises(PayloadRefusal, match="directory_invalid"):
+        service.load(snap.ref)
+    with pytest.raises(PayloadRefusal, match="directory_invalid"):
+        service.put_blob(b"next")
+    assert not (directory / "blobs" / sha(b"next")).exists()
+
+
+@windows_only
+def test_windows_namespace_that_inherited_its_parent_acl_is_refused(tmp_path):
+    # A namespace made before private creation carries its parent's inherited ACL.
+    generic, service, directory = owned(tmp_path)
+    directory.mkdir(parents=True)
+    with pytest.raises(PayloadRefusal, match="directory_invalid"):
+        service.take_captured(tmp_path / "note.txt", existed=True, data=b"note",
+                              mode=0o644, now=1.0)
+    assert list(directory.iterdir()) == []
+    assert generic.directory.is_dir()

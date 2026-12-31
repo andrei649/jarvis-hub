@@ -1183,10 +1183,18 @@ class AcpServer:
             tools = result.get("tools") if isinstance(result, dict) else None
             count = len(tools) if isinstance(tools, list) else 0
             connected = bool(isinstance(result, dict) and result.get("connected"))
-            await self._card_done(session, call, "completed" if connected else "failed",
-                                  f"Connected; {count} tool(s) offered to this conversation."
-                                  if connected else "Registered, but it did not connect; it is retried at "
-                                                    "the next turn and removed with the session.")
+            connecting = bool(isinstance(result, dict) and result.get("connecting"))
+            if connected:
+                status, note = "completed", f"Connected; {count} tool(s) offered to this conversation."
+            elif connecting:
+                status = "completed"
+                note = ("Connecting in the background; its tools join this conversation when ready "
+                        "and are removed with the session.")
+            else:
+                status = "failed"
+                note = ("Registered, but it did not connect; it is retried at "
+                        "the next turn and removed with the session.")
+            await self._card_done(session, call, status, note)
 
 
 def _hub_refusal(lead: str, exc: BackendRefused) -> str:

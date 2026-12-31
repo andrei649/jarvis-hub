@@ -14,6 +14,8 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
 import tarfile
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
@@ -338,7 +340,10 @@ def test_on_windows_a_container_is_given_the_workspace_with_the_trust_and_loses_
         argv, _env, isolation, state = manager._argv(BY_ID["pyright"], str(program), root)
         assert isolation == "appcontainer" and len(windows.rights[str(root)]) == 1      # written once
     asked = json.loads(argv[-1])
-    assert asked["argv"][0] == str(tools / "runtime" / "node.exe") and asked["argv"][-2:] == [str(modules / "pyright" / "server.js"), "--stdio"]
+    assert asked["argv"][0] == str(tools / "runtime" / "node.exe")
+    assert asked["argv"][-4:] == ["--require", str(tools / "runtime" / "appcontainer.cjs"),
+                                  str(modules / "pyright" / "server.js"), "--stdio"]
+    assert (tools / "runtime" / "appcontainer.cjs").is_file()
     assert asked["container"] == confine_windows.container_name(root) and asked["cwd"] == str(state)
     assert windows.rights[str(state)] == [mine.replace("(RX)", "(M)")]
     assert windows.rights[str(tools / "node")] == windows.rights[str(tools / "runtime")] == ["*S-1-15-2-1:(OI)(CI)(RX)"]
@@ -357,3 +362,228 @@ def test_on_windows_a_container_is_given_the_workspace_with_the_trust_and_loses_
     with pytest.raises(lsp_manager.LspError, match="workspace_permission_refused"):
         asyncio.run(manager.trust_workspace(root))
     assert not manager.trust.trusted(root)
+
+
+_APPCONTAINER_SERVER = r"""
+const cp = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+let buf = Buffer.alloc(0);
+const waiters = new Map();
+let nextId = 0;
+let rootPath = '';
+let ready = false;
+const pending = [];
+
+function send(msg) {
+  const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...msg }), 'utf8');
+  process.stdout.write('Content-Length: ' + body.length + '\r\n\r\n');
+  process.stdout.write(body);
+}
+
+function ask(method, params) {
+  const id = ++nextId;
+  return new Promise((resolve) => {
+    waiters.set(id, resolve);
+    send({ id, method, params });
+  });
+}
+
+function flush() {
+  if (!ready) return;
+  while (pending.length) {
+    const doc = pending.shift();
+    const bad = doc.text.includes('BAD');
+    const diagnostics = bad ? [{
+      range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } },
+      severity: 1, source: 'probe', message: 'type mismatch',
+    }] : [];
+    send({ method: 'textDocument/publishDiagnostics', params: { uri: doc.uri, version: doc.version, diagnostics } });
+  }
+}
+
+async function handle(msg) {
+  if (!msg.method && waiters.has(msg.id)) {
+    const fn = waiters.get(msg.id);
+    waiters.delete(msg.id);
+    fn(msg.result);
+    return;
+  }
+  if (msg.method === 'initialize') {
+    rootPath = msg.params.rootPath;
+    send({ id: msg.id, result: { capabilities: { textDocumentSync: 1 } } });
+  } else if (msg.method === 'initialized') {
+    await Promise.all([
+      ask('workspace/configuration', { items: [{ section: 'python' }] }),
+      ask('workspace/configuration', { items: [{ section: 'python.analysis' }] }),
+      ask('workspace/configuration', { items: [{ section: 'pyright' }] }),
+    ]);
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pyright-'));
+    fs.rmdirSync(tempDir);
+    const realRoot = fs.realpathSync(rootPath);
+    const realRootAsync = await fs.promises.realpath(rootPath);
+    let secretResolved = false;
+    try {
+      fs.realpathSync(path.join(path.dirname(rootPath), 'secret.txt'));
+      secretResolved = true;
+    } catch {}
+    let execCode = '';
+    try {
+      cp.execFileSync('python', ['-c', 'import sys; print(sys.path)'], { encoding: 'utf8' });
+    } catch (err) {
+      execCode = err && err.code || '';
+    }
+    const syncRes = cp.spawnSync('python', ['-c', 'print(1)']);
+    const asyncCode = await new Promise((resolve) => {
+      const child = cp.spawn('python', ['-c', 'print(1)']);
+      child.on('error', (err) => resolve(err && err.code || ''));
+    });
+    fs.writeFileSync('checks.json', JSON.stringify({
+      realMatch: realRoot.toLowerCase() === rootPath.toLowerCase() && realRootAsync === realRoot,
+      secretResolved,
+      execCode,
+      syncCode: syncRes.error && syncRes.error.code || '',
+      asyncCode,
+    }), 'utf8');
+    ready = true;
+    flush();
+  } else if (msg.method === 'textDocument/didOpen' || msg.method === 'textDocument/didChange') {
+    const doc = msg.params.textDocument;
+    const text = msg.method === 'textDocument/didOpen' ? doc.text : msg.params.contentChanges.at(-1).text;
+    pending.push({ uri: doc.uri, version: doc.version, text });
+    flush();
+  } else if (msg.method === 'shutdown') {
+    send({ id: msg.id, result: null });
+  } else if (msg.method === 'exit') {
+    process.exit(0);
+  }
+}
+
+process.stdin.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  while (true) {
+    const end = buf.indexOf('\r\n\r\n');
+    if (end === -1) break;
+    const match = /content-length:\s*(\d+)/i.exec(buf.slice(0, end).toString('ascii'));
+    const len = Number(match[1]);
+    if (buf.length < end + 4 + len) break;
+    const body = JSON.parse(buf.slice(end + 4, end + 4 + len).toString('utf8'));
+    buf = buf.slice(end + 4 + len);
+    handle(body).catch((err) => {
+      try { fs.writeFileSync('crash.txt', String(err && err.stack || err), 'utf8'); } catch {}
+      process.exit(1);
+    });
+  }
+});
+"""
+
+
+@pytest.mark.skipif(not confine_windows.available(), reason="needs a working Windows AppContainer")
+async def test_on_windows_a_node_server_in_an_appcontainer_survives_pyrights_startup_probes(monkeypatch):
+    import shutil
+    import tempfile
+
+    # Place the workspace and tools under Path.home() (like test_h055_lsp_native.py) rather
+    # than RUNNER_TEMP (D:\a\_temp on GitHub Actions Windows runners, where AppContainers
+    # lack traverse access above the ephemeral scratch mount).
+    base = Path(tempfile.mkdtemp(prefix="nerva-h055-probe-", dir=Path.home())).resolve()
+    monkeypatch.setenv("JARVIS_LSP", "1")
+    monkeypatch.delenv("JARVIS_LSP_REQUIRE_SANDBOX", raising=False)
+    root = (base / "shop").resolve()
+    (root / ".git").mkdir(parents=True)
+    (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (base / "secret.txt").write_text("the owner's", encoding="utf-8")
+    tools = (base / "tools").resolve()
+    modules = tools / "node" / "pyright" / "node_modules"
+    (modules / "pyright").mkdir(parents=True)
+    (modules / "pyright" / "package.json").write_text('{"bin": {"pyright-langserver": "server.js"}}', encoding="utf-8")
+    (modules / "pyright" / "server.js").write_text(_APPCONTAINER_SERVER, encoding="utf-8", newline="\n")
+    npm_fetch._link(modules, "pyright-langserver", npm_fetch.entry_point(modules, "pyright-langserver", "pyright"))
+    manager = LspManager(tools=tools, timeout=10.0, search_path="", trust_file=base / "trust.json")
+    state_dir = manager.state_dir("pyright", root)
+    try:
+        await manager.trust_workspace(root)
+        client = await manager.client("pyright", root)
+        assert client.isolation == "appcontainer"
+        uri, version, seq = await client.sync(root / "app.py", "BAD = 1\n", "python")
+        try:
+            diagnostics = await client.wait_diagnostics(uri, version, seq)
+        except Exception as exc:
+            crash = (state_dir / "crash.txt").read_text(encoding="utf-8") if (state_dir / "crash.txt").is_file() else ""
+            raise AssertionError(f"wait_diagnostics failed ({exc}); crash.txt={crash!r}") from exc
+        assert len(diagnostics) == 1 and diagnostics[0]["message"] == "type mismatch"
+        checks = json.loads((state_dir / "checks.json").read_text(encoding="utf-8"))
+        assert checks == {
+            "realMatch": True,
+            "secretResolved": False,
+            "execCode": "EACCES",
+            "syncCode": "EACCES",
+            "asyncCode": "EACCES",
+        }
+        assert await manager.stop() == 1
+    finally:
+        confine.forget_workspace(root, tools)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_windows_appcontainer_preload_falls_back_when_volume_root_denies_native_realpath(tmp_path):
+    """Windows Server and secondary drives deny GetFinalPathNameByHandleW volume resolution inside an AppContainer."""
+    allowed = tmp_path / "shop"
+    allowed.mkdir()
+    secret = tmp_path / "secret.txt"
+    secret.write_text("owner", encoding="utf-8")
+    preload = tmp_path / "preload.cjs"
+    preload.write_text(confine_windows.PRELOAD_JS, encoding="utf-8", newline="\n")
+    probe = tmp_path / "probe.cjs"
+    probe.write_text(
+        """
+        const fs = require('fs');
+        const origStatSync = fs.statSync.bind(fs);
+        const origStat = fs.stat.bind(fs);
+        const allowedPath = process.argv[2];
+        const secretPath = process.argv[3];
+        const eperm = (syscall, p) => Object.assign(new Error(`${syscall} ${p}`), { code: 'EPERM' });
+        fs.realpathSync.native = (p) => { throw eperm('realpath', p); };
+        fs.realpath.native = (p, opts, cb) => {
+          const done = typeof opts === 'function' ? opts : cb;
+          process.nextTick(() => done(eperm('realpath', p)));
+        };
+        fs.statSync = (p, ...rest) => {
+          if (String(p).includes('secret.txt')) throw eperm('stat', p);
+          return origStatSync(p, ...rest);
+        };
+        fs.stat = (p, opts, cb) => {
+          const done = typeof opts === 'function' ? opts : cb;
+          if (String(p).includes('secret.txt')) return process.nextTick(() => done(eperm('stat', p)));
+          return origStat(p, opts, cb);
+        };
+        require(process.argv[4]);
+        (async () => {
+          const syncRoot = fs.realpathSync(allowedPath);
+          const asyncRoot = await fs.promises.realpath(allowedPath);
+          let secretBlocked = false;
+          try { fs.realpathSync(secretPath); } catch (e) { secretBlocked = e.code === 'EPERM'; }
+          let asyncSecretBlocked = false;
+          try { await fs.promises.realpath(secretPath); } catch (e) { asyncSecretBlocked = e.code === 'EPERM'; }
+          console.log(JSON.stringify({ syncRoot, asyncRoot, secretBlocked, asyncSecretBlocked }));
+        })();
+        """,
+        encoding="utf-8",
+        newline="\n",
+    )
+    out = subprocess.run(
+        [shutil.which("node") or "node", str(probe), str(allowed), str(secret), str(preload)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15,
+    )
+    parsed = json.loads(out.stdout.strip())
+    assert parsed["syncRoot"].lower() == str(allowed.resolve()).lower()
+    assert parsed["asyncRoot"] == parsed["syncRoot"]
+    assert parsed["secretBlocked"] is True
+    assert parsed["asyncSecretBlocked"] is True
+

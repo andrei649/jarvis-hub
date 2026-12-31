@@ -379,7 +379,12 @@ async def kill_switch_set(req: Request):
             presented_capability(req))
         if denied is not None:
             return JSONResponse({"error": f"kernel denied: {denied}"}, status_code=403)
-        return nocache_json({"ok": True, "engaged": kill.engage(scope, body.get("reason", ""))})
+        engaged = kill.engage(scope, body.get("reason", ""))
+        processes = getattr(orch, "processes", None)
+        wake = getattr(processes, "wake_all", None)
+        if callable(wake):
+            wake()
+        return nocache_json({"ok": True, "engaged": engaged})
     from agents.core.two_stops import work_paused
 
     # What still holds work back once the agents are released, and how that is lifted.

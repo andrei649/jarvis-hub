@@ -197,7 +197,7 @@ class _RecipeFS(ConfinedFS):
     text; a project's files may hold anything, and one that does not is to cost no more than what is in it."""
 
     def read_text(self, pure, encoding: str, errors: str) -> str:
-        text = super().read_text(pure, encoding, "replace")
+        text = super().read_text(pure, encoding=encoding, errors="replace")
         if not str(pure).endswith(".json"):
             return text
         try:

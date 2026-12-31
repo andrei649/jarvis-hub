@@ -632,6 +632,57 @@ def set_expiry_minutes(orch: Any, minutes: int, *, actor: str, surface: str) -> 
     return {"was": was, "minutes": expiry_minutes(orch), "audited": audited}
 
 
+_AUTO_ONLY_APPROVAL_KINDS = frozenset({
+    "toolrpc.terminal_run",
+    "toolrpc.browser_run",
+    "checkpoint.restore",
+    "checkpoint.maintenance",
+    "hermes.runtime",
+    "hub.update",
+    "hub.restart",
+})
+
+
+def approval_mode_refusal(orch: Any, task: Any) -> tuple[str, str] | None:
+    """When *task* uses an Action Kernel approval receipt that takes effect only in ``auto``
+    mode and the effective mode is ``ask`` or ``off``, return ``(english, romanian)`` explaining
+    before the decision is recorded that nothing would run and how to switch to ``auto``."""
+    from ..kernel import kernel_enabled
+    from . import mode as mode_module
+
+    if task is None or not kernel_enabled():
+        return None
+    kind = str(getattr(task, "kind", "") or "")
+    if kind not in _AUTO_ONLY_APPROVAL_KINDS:
+        return None
+    worker = getattr(orch, "autonomy", None)
+    policy = getattr(worker, "policy", None)
+    room_fn = getattr(worker, "_room_of", None)
+    room = room_fn(task) if callable(room_fn) else None
+    try:
+        with mode_module.room_scope(room):
+            effective = (
+                policy.effective_mode(getattr(task, "agent", None))
+                if policy is not None and callable(getattr(policy, "effective_mode", None))
+                else mode_module.describe(orch, getattr(task, "agent", None))["effective"]
+            )
+    except Exception:
+        effective = "ask"
+    if effective not in ("ask", "off"):
+        return None
+    en = (
+        f"Not approved: the approval mode is {effective}, and this kind of action runs only while "
+        "the approval mode is auto. Switch the approval mode to auto (`/approvals auto` or "
+        "`nerva approvals mode auto`), then approve this request — it is still waiting."
+    )
+    ro = (
+        f"Nu a fost aprobată: modul de aprobare este {effective}, iar acest fel de acțiune rulează "
+        "doar cât modul de aprobare este auto. Treci modul pe auto (`/approvals auto` sau "
+        "`nerva approvals mode auto`), apoi aprobă cererea — ea a rămas în așteptare."
+    )
+    return en, ro
+
+
 # ── answering ────────────────────────────────────────────────────────────────
 
 async def respond(orch: Any, ref: object, approve: bool, *, responder: Responder, by: str,
@@ -668,6 +719,11 @@ async def respond(orch: Any, ref: object, approve: bool, *, responder: Responder
             raise ContractError("changed", say(
                 "Not approved: that code is not this request as it stands now.",
                 "Nu a fost aprobată: codul nu este al cererii așa cum arată ea acum."))
+        if card["store"] == "task":
+            tasks = _tasks(orch)
+            waiting_task = tasks.get(int(card["ref"])) if tasks is not None else None
+            if blocked_by_mode := approval_mode_refusal(orch, waiting_task):
+                raise ContractError("approval_mode", say(*blocked_by_mode))
     applied = None
     with responder_scope(responder):
         if card["store"] == "task":

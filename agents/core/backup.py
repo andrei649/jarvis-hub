@@ -1494,10 +1494,18 @@ def restore_backup(archive: str, target_root: str, force: bool = False,
         raise FileExistsError(
             f"target {target} is not empty — pass force=True to overwrite")
     target.mkdir(parents=True, exist_ok=True)
+    import gc
+    from contextlib import nullcontext
+
+    from agents.core.observability.egress_monitor import EGRESS_MONITOR
+
+    if os.name == "nt" and in_place:
+        gc.collect()
     keep = _keep_live_state(target) if in_place else None
     untouched = _NEVER_RESTORED + (_CREDENTIAL_DIRS if in_place and not replace_credentials else ())
     try:
-        result = _restore_into(arc, target, key, exclude=untouched, names=names)
+        with (EGRESS_MONITOR.restoring(target) if in_place else nullcontext()):
+            result = _restore_into(arc, target, key, exclude=untouched, names=names)
     finally:
         if keep is not None:
             _put_back_live_state(target, *keep)

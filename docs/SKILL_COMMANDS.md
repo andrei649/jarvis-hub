@@ -102,7 +102,11 @@ Use `/diff` as the owner to view unstaged tracked changes in the current session
 worktree, or `llm.project_dir` when no session worktree is active. `/diff staged`
 shows staged changes; `/diff all` compares staged and unstaged changes to `HEAD`.
 Add `--stat` to any mode for a compact summary. Untracked names are listed
-separately, without reading their contents. `/diff session` compares the earliest
+separately, without reading their contents. The reply stays in the conversation,
+where a model reads it later, so these modes leave out the content of a changed file
+the chat's read tools would refuse (a secret-looking name such as `.env`, a path that
+leads outside the checkout) and say how many files were left out; `--stat` still names
+them. `/diff session` compares the earliest
 retained full-project terminal checkpoint with current files, even without Git.
 It requires terminal checkpoints enabled and an allowed project root. This is an
 approximate project comparison: its baseline may predate this chat or postdate

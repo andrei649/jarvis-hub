@@ -135,7 +135,8 @@ def test_a_root_written_out_boots_from_the_process_and_from_a_file(clean, tmp_pa
 
 def test_a_literal_root_is_announced_once_by_name_and_never_by_value(clean, tmp_path, caplog, capsys):
     clean.setenv("JARVIS_FILE_ROOTS", "/")
-    repo = _write(tmp_path / ".env", "NERVA_KEY_DIR=//\nJARVIS_MEDIA_ROOTS=/srv/media\nJARVIS_TERMINAL_LOCAL_ROOTS=/tmp;/\n")
+    local_root = f"{(tmp_path / 'tmp').as_posix()};/"
+    repo = _write(tmp_path / ".env", f"NERVA_KEY_DIR=//\nJARVIS_MEDIA_ROOTS=/srv/media\nJARVIS_TERMINAL_LOCAL_ROOTS={local_root}\n")
     with caplog.at_level(logging.WARNING):
         ep.load_layered_env(repo, None)
         ep.load_layered_env(repo, None)                                  # a second load says nothing new

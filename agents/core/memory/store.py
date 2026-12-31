@@ -308,7 +308,8 @@ class InMemoryVectorStore(VectorStore):
 # ---------------------------------------------------------------------------
 
 #: Where the facts were before they had a place in the data folder.
-_IN_THE_CHECKOUT = Path(__file__).parent.parent.parent / "data" / "memory.db"
+_SHIPPED_CHECKOUT_DB = Path(__file__).parent.parent.parent / "data" / "memory.db"
+_IN_THE_CHECKOUT = _SHIPPED_CHECKOUT_DB
 #: A file named here is used in place of :func:`facts_path`.
 DEFAULT_DB_PATH: Path | None = None
 
@@ -316,13 +317,20 @@ DEFAULT_DB_PATH: Path | None = None
 def facts_path() -> Path:
     """The saved facts of the active profile: ``memory.db`` in its data folder.
 
-    An installation that already has the file inside the checkout keeps it there: it is the only copy.
-    That file is the default profile's; a named profile never opens it."""
-    from ..paths import data_path, profile_name
+    An installation that already has the file inside the checkout keeps it there when running
+    directly out of that checkout's default data folder; a frozen installation or an explicit
+    data root (``JARVIS_HOME`` / ``JARVIS_MEMORY_DIR`` / ``JARVIS_USER_HOME``) writes only inside
+    its own data folder. A named profile never opens the checkout file."""
+    from ..paths import _DEFAULT_ROOT, data_path, install_root, is_frozen, profile_name
 
     if DEFAULT_DB_PATH is not None:
         return Path(DEFAULT_DB_PATH)
-    if profile_name() is None and _IN_THE_CHECKOUT.is_file():
+    if (
+        profile_name() is None
+        and not is_frozen()
+        and _IN_THE_CHECKOUT.is_file()
+        and (_IN_THE_CHECKOUT != _SHIPPED_CHECKOUT_DB or install_root() == _DEFAULT_ROOT)
+    ):
         return _IN_THE_CHECKOUT
     return data_path("memory.db")
 

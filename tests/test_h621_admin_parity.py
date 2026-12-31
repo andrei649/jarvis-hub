@@ -512,6 +512,7 @@ def test_a_guest_who_opens_a_chat_the_owner_may_open_is_told_which_token_it_take
 #: here, and whose address it puts together where the source does not show it whole.
 LATER = {
     "POST /api/secrets/broker": "a turn of the chat asks for a secret (chat_prompts.py)",
+    "POST /autonomy/tasks/{task_id}/sudo-password": "a waiting command asks for sudo's password (chat_prompts.py)",
     "POST /api/skills/imported/update": "a newer version is shown and agreed to (skill_sources.py)",
     "PATCH /api/admin/mcp/{name}": "an option says what to change (mcp_manage.py)",
     "POST /api/admin/nous-portal/proxy": "the text to agree to is read from the hub first (portal.py)",

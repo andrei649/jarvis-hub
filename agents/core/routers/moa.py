@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import nullcontext
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -166,9 +165,12 @@ async def moa_run_preset(body: MoARunBody):
     if unavailable is not None or not hasattr(llm_router, "resolve_moa_preset"):
         return nocache_json({"error": "router_unavailable", "detail": "LLM router is not initialized"}, status_code=503)
     try:
+        from agents.core.orchestrator import Orchestrator
+
         backend, model_id, route = llm_router.resolve_moa_preset(body.agent, body.preset)
         own_bill = getattr(orch, "_own_bill", None)          # its models' cost rows, as a turn writes them
-        async with own_bill(body.prompt, "turn") if callable(own_bill) else nullcontext():
+        bill_ctx = own_bill(body.prompt, "moa") if callable(own_bill) else Orchestrator._own_bill(orch, body.prompt, "moa")
+        async with bill_ctx:
             answer, run = await backend.convene(body.prompt, body.system, body.max_tokens)
     except MoAConfigError as exc:
         return nocache_json({"error": "invalid_moa_preset", "detail": str(exc)}, status_code=422)

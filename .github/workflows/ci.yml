@@ -42,8 +42,9 @@ concurrency:
   # commit — GitHub keeps at most one *pending* run per group, so a ref-wide
   # group still replaced queued main runs (#1013 on 2026-09-02) even with
   # cancel-in-progress off. Every main commit now gets its own verified run.
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Non-ci-full `labeled` PR events skip every job and must not cancel the real PR run.
+  group: ci-${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci-full') && format('labeled-noop-{0}', github.run_id) || (github.event_name == 'pull_request' && github.ref || github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'ci-full') }}
 
 permissions:
   contents: read

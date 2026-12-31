@@ -158,7 +158,10 @@ def _speech(side: str) -> list[dict]:
 
 def _browsers() -> list[dict]:
     from agents.core.browser_broker import BrowserControlBroker
+    from agents.core.session_access import kept_apart
 
+    if kept_apart():
+        return []
     broker = getattr(get_orch(), "browser_broker", None)
     names = sorted(broker.attached()) if isinstance(broker, BrowserControlBroker) else []
     return [{"kind": "browser", "name": name, "protocol": "controller", "url": "", "models": [], "source": "attached",

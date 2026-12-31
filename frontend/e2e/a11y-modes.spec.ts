@@ -234,8 +234,8 @@ const idOf = (path: string) => (path.startsWith('/v2/console/') ? path.split('/'
 const SURFACE_EXEMPT = new Set(['color-contrast']);
 
 test.describe('HUD pages', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.addInitScript(() => {
+  test.beforeEach(async ({ context }) => {
+    await context.addInitScript(() => {
       try { localStorage.setItem('hud.firstrun.dismissed', '1'); } catch { /* ignore */ }
     });
   });
@@ -244,18 +244,30 @@ test.describe('HUD pages', () => {
     for (const vp of VIEWPORTS) {
       const lane = `${demo ? 'demo' : 'live'} · ${vp.width}x${vp.height}`;
 
-      test(`no critical/serious accessibility violations on any HUD page (${lane})`, async ({ page }) => {
+      test(`no critical/serious accessibility violations on any HUD page (${lane})`, async ({ page, context }) => {
         test.setTimeout(LANE_TIMEOUT_MS);
-        await page.setViewportSize({ width: vp.width, height: vp.height });
-        const reads = watchReads(page);
-        await page.goto(demo ? '/v2/?demo=1' : '/v2', { waitUntil: 'domcontentloaded' });
-        await expect(page.locator('#root')).not.toBeEmpty({ timeout: 20_000 });
-        await expect(page.locator('[data-frame="masthead"]')).toBeVisible({ timeout: 20_000 });
+        let currentPage = page;
+        await currentPage.setViewportSize({ width: vp.width, height: vp.height });
+        let reads = watchReads(currentPage);
+        const withDemo = (path: string) => (demo ? `${path}${path.includes('?') ? '&' : '?'}demo=1` : path);
+        const reopenAt = async (path: string) => {
+          try { if (!currentPage.isClosed()) await currentPage.close(); } catch { /* crashed tab */ }
+          currentPage = await context.newPage();
+          await currentPage.setViewportSize({ width: vp.width, height: vp.height });
+          reads = watchReads(currentPage);
+          await currentPage.goto(withDemo(path), { waitUntil: 'domcontentloaded' });
+          await expect(currentPage.locator('#root')).not.toBeEmpty({ timeout: 20_000 });
+          await expect(currentPage.locator('[data-frame="masthead"]')).toBeVisible({ timeout: 20_000 });
+        };
+
+        await currentPage.goto(demo ? '/v2/?demo=1' : '/v2', { waitUntil: 'domcontentloaded' });
+        await expect(currentPage.locator('#root')).not.toBeEmpty({ timeout: 20_000 });
+        await expect(currentPage.locator('[data-frame="masthead"]')).toBeVisible({ timeout: 20_000 });
 
         // Couple the walk to the MASTHEAD, not to a list kept in this file: the areas and their
         // landing paths are read from the page, and key N must land on the N-th of them. A tenth
         // area (or one fewer) fails here, loudly, instead of leaving a surface unscanned.
-        const areas = await page.locator(MASTHEAD_AREAS).evaluateAll((links) => links.map((a) => ({
+        const areas = await currentPage.locator(MASTHEAD_AREAS).evaluateAll((links) => links.map((a) => ({
           id: a.getAttribute('data-area') || '',
           path: new URL((a as HTMLAnchorElement).href).pathname,
         })));
@@ -270,66 +282,87 @@ test.describe('HUD pages', () => {
 
         /** Go somewhere, check the walk landed where it meant to, let the body settle, scan it. */
         const scan = async (target: Target, go: () => Promise<void>) => {
-          // Clear the settle memo BEFORE switching. It lives on `window` and its `since` stamp is
-          // reset only when the node count changes — so if a new page's first paint happens to
-          // have the same node count as the previous page's last, the quiet window would already be
-          // satisfied on entry and axe would scan a half-built DOM.
-          await page.evaluate(() => { delete (window as unknown as { __a11ySettle?: unknown }).__a11ySettle; });
-          await go();
-          // A navigation that does not land is SILENT otherwise: the previous page stays mounted
-          // and axe re-scans it under this name. Fail here, naming where the walk meant to go.
-          await expect.poll(() => page.evaluate(() => location.pathname), {
-            message: `${target.via} did not reach ${target.path} (${target.name})`, timeout: 15_000,
-          }).toBe(target.path);
+          const runOnce = async (navigate: () => Promise<void>) => {
+            // Clear the settle memo BEFORE switching. It lives on `window` and its `since` stamp is
+            // reset only when the node count changes — so if a new page's first paint happens to
+            // have the same node count as the previous page's last, the quiet window would already be
+            // satisfied on entry and axe would scan a half-built DOM.
+            await currentPage.evaluate(() => { delete (window as unknown as { __a11ySettle?: unknown }).__a11ySettle; });
+            await navigate();
+            // A navigation that does not land is SILENT otherwise: the previous page stays mounted
+            // and axe re-scans it under this name. Fail here, naming where the walk meant to go.
+            await expect.poll(() => currentPage.evaluate(() => location.pathname), {
+              message: `${target.via} did not reach ${target.path} (${target.name})`, timeout: 15_000,
+            }).toBe(target.path);
 
-          // Every page is scanned at the same scroll offset: axe's contrast rule samples only inside
-          // the viewport, so a scrolled scan is not comparable with the others. The frame does not
-          // scroll the document (registers and page bodies scroll inside), and `scrollY` goes into
-          // the artifact so that is checked rather than trusted.
-          await page.evaluate(() => window.scrollTo(0, 0));
-          const root = target.name === 'glance' ? GLANCE_BODY : PAGE_BODY;
+            // Every page is scanned at the same scroll offset: axe's contrast rule samples only inside
+            // the viewport, so a scrolled scan is not comparable with the others. The frame does not
+            // scroll the document (registers and page bodies scroll inside), and `scrollY` goes into
+            // the artifact so that is checked rather than trusted.
+            await currentPage.evaluate(() => window.scrollTo(0, 0));
+            const root = target.name === 'glance' ? GLANCE_BODY : PAGE_BODY;
 
-          if (target.name === 'cockpit' || target.name === 'admin') {
-            await waitForSurfaceReads(page, reads, target.name, demo);
+            if (target.name === 'cockpit' || target.name === 'admin') {
+              await waitForSurfaceReads(currentPage, reads, target.name, demo);
+            }
+
+            // The Admin corpus has settled above; EstopCard has its own request lifecycle, so a
+            // pending card still blocks axe even while the surrounding page is complete.
+            let adminEstop = target.name === 'admin' ? await waitForAdminEstopReadiness(currentPage) : null;
+
+            // Not a bare sleep: wait for the DOM to stop changing. It proves the page stopped
+            // changing for QUIET_MS, which is strictly better than a fixed wait and is not the same
+            // as proving it finished.
+            await waitForDomQuiet(currentPage, root);
+            // A live Admin empty state may acquire its backend mark during that quiet window and
+            // mount EstopCard. Check again immediately before axe so a new pending request cannot
+            // inherit the earlier empty outcome.
+            if (target.name === 'admin') adminEstop = await waitForAdminEstopReadiness(currentPage);
+            if (target.name === 'cockpit' || target.name === 'admin') {
+              await waitForSurfaceReads(currentPage, reads, target.name, demo);
+            }
+
+            const meta = await currentPage.evaluate((selector: string) => {
+              const body = document.querySelector(selector);
+              const txt = body ? (body.textContent || '') : '';
+              return {
+                seen: {
+                  path: location.pathname,
+                  area: document.querySelector('[data-frame="masthead"] [data-area][aria-current="page"]')?.getAttribute('data-area') ?? null,
+                  pageKey: document.querySelector('[data-frame="contents"] [aria-current="page"]')?.getAttribute('data-page') ?? null,
+                },
+                scrollY: Math.round(window.scrollY),
+                // Was an async section still resolving when axe ran? See the settle note above.
+                pending: /checking|loading|connecting…|please wait/i.test(txt),
+                nodes: body ? body.querySelectorAll('*').length : 0,
+                // the area-page empty state (frame/AreaPage.tsx AreaEmpty), not a page's own "nothing yet"
+                empty: !!body?.querySelector('[data-empty]'),
+              };
+            }, root);
+
+            const results = await new AxeBuilder({ page: currentPage })
+              .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+              .analyze();
+            return { adminEstop, meta, results };
+          };
+
+          let outcome: Awaited<ReturnType<typeof runOnce>>;
+          try {
+            outcome = await runOnce(go);
+          } catch (err) {
+            // Headless Firefox can crash its content process after ~25 sequential full-DOM axe
+            // injections (`Page crashed`). Reopen a clean tab in the same context and re-scan the
+            // exact target surface so zero surfaces are skipped.
+            if (!currentPage.isClosed() && !/Page crashed|Target page, context or browser has been closed/i.test(String(err))) {
+              throw err;
+            }
+            await reopenAt(target.name === 'glance' ? areas[0].path : target.path);
+            outcome = await runOnce(target.name === 'glance'
+              ? activate('[data-frame="masthead"] [data-anchor="glance"]')
+              : async () => {});
           }
 
-          // The Admin corpus has settled above; EstopCard has its own request lifecycle, so a
-          // pending card still blocks axe even while the surrounding page is complete.
-          let adminEstop = target.name === 'admin' ? await waitForAdminEstopReadiness(page) : null;
-
-          // Not a bare sleep: wait for the DOM to stop changing. It proves the page stopped
-          // changing for QUIET_MS, which is strictly better than a fixed wait and is not the same
-          // as proving it finished.
-          await waitForDomQuiet(page, root);
-          // A live Admin empty state may acquire its backend mark during that quiet window and
-          // mount EstopCard. Check again immediately before axe so a new pending request cannot
-          // inherit the earlier empty outcome.
-          if (target.name === 'admin') adminEstop = await waitForAdminEstopReadiness(page);
-          if (target.name === 'cockpit' || target.name === 'admin') {
-            await waitForSurfaceReads(page, reads, target.name, demo);
-          }
-
-          const meta = await page.evaluate((selector: string) => {
-            const body = document.querySelector(selector);
-            const txt = body ? (body.textContent || '') : '';
-            return {
-              seen: {
-                path: location.pathname,
-                area: document.querySelector('[data-frame="masthead"] [data-area][aria-current="page"]')?.getAttribute('data-area') ?? null,
-                pageKey: document.querySelector('[data-frame="contents"] [aria-current="page"]')?.getAttribute('data-page') ?? null,
-              },
-              scrollY: Math.round(window.scrollY),
-              // Was an async section still resolving when axe ran? See the settle note above.
-              pending: /checking|loading|connecting…|please wait/i.test(txt),
-              nodes: body ? body.querySelectorAll('*').length : 0,
-              // the area-page empty state (frame/AreaPage.tsx AreaEmpty), not a page's own "nothing yet"
-              empty: !!body?.querySelector('[data-empty]'),
-            };
-          }, root);
-
-          const results = await new AxeBuilder({ page })
-            .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-            .analyze();
+          const { adminEstop, meta, results } = outcome;
           all.push({ lane, ...target, adminEstop, ...meta, violations: results.violations, incomplete: results.incomplete });
 
           scans.push({
@@ -350,8 +383,8 @@ test.describe('HUD pages', () => {
         const pressKey = (key: string) => async () => {
           // Blur first: the hotkey handler correctly ignores keys typed in a field or in the
           // transcript's role="log" region, so a stray focus would silently keep us on one page.
-          await page.evaluate(() => { const a = document.activeElement as HTMLElement | null; if (a && a.blur) a.blur(); });
-          await page.keyboard.press(key);
+          await currentPage.evaluate(() => { const a = document.activeElement as HTMLElement | null; if (a && a.blur) a.blur(); });
+          await currentPage.keyboard.press(key);
         };
         /* DOM activation, not a mouse click: a real `click()` also tests pointer reachability, and
            a fixed layer over a link (the pointer bubble, the companion) would fail it for a reason
@@ -359,7 +392,7 @@ test.describe('HUD pages', () => {
            onClick, so the walk tests the PAGE, deterministically. That the nine areas are on screen
            and on top is status-chrome-layout.spec.ts's own test. */
         const activate = (selector: string) => async () => {
-          const link = page.locator(selector);
+          const link = currentPage.locator(selector);
           await expect(link, `nothing to click at ${selector}`).toHaveCount(1);
           await link.evaluate((el) => (el as HTMLElement).click());
         };
@@ -374,17 +407,21 @@ test.describe('HUD pages', () => {
         }
         await scan({ name: 'chat', via: 'hotkey', path: CONVERSATION.path, area: CONVERSATION.area, pageKey: 'mode:chat' }, pressKey(CONVERSATION.key));
 
+        // Recycle the tab once between the hotkey sweep and the 9-area contents sweep so headless
+        // Firefox does not accumulate 31 axe-core DOM passes in one content process.
+        await reopenAt(CONVERSATION.path);
+
         // 2. Each area through its masthead link, then its contents column: every mode page not yet
         //    scanned, and the first panel page.
         for (const area of areas) {
           await activate(`${MASTHEAD_AREAS}[data-area="${area.id}"]`)();
-          await expect.poll(() => page.evaluate(() => location.pathname), { message: `the masthead link of ${area.id}` }).toBe(area.path);
+          await expect.poll(() => currentPage.evaluate(() => location.pathname), { message: `the masthead link of ${area.id}` }).toBe(area.path);
           // Home's pages are listed beside the conversation, not on Today.
           if (area.id === 'home') {
             await pressKey(CONVERSATION.key)();
-            await expect.poll(() => page.evaluate(() => location.pathname)).toBe(CONVERSATION.path);
+            await expect.poll(() => currentPage.evaluate(() => location.pathname)).toBe(CONVERSATION.path);
           }
-          const column = page.locator(`${CONTENTS}[data-area="${area.id}"]`);
+          const column = currentPage.locator(`${CONTENTS}[data-area="${area.id}"]`);
           await expect(column, `the contents column of ${area.id}`).toHaveCount(1);
           // "N more pages": the rest of the area's listed pages are behind it.
           const more = column.locator('button[data-contents="more"][aria-expanded="false"]');
@@ -397,7 +434,7 @@ test.describe('HUD pages', () => {
             await scan({ name: idOf(link.path), via: 'contents', path: link.path, area: area.id, pageKey: link.key },
               activate(`${CONTENTS} a[data-page="${link.key}"]`));
             // A page reached from the column is drawn with its own column: open "more" again.
-            const again = page.locator(`${CONTENTS} button[data-contents="more"][aria-expanded="false"]`);
+            const again = currentPage.locator(`${CONTENTS} button[data-contents="more"][aria-expanded="false"]`);
             if (await again.count()) await again.evaluate((el) => (el as HTMLElement).click());
           }
           const firstPanel = listed.find((l) => l.key.startsWith('panel:'));
@@ -408,11 +445,11 @@ test.describe('HUD pages', () => {
 
         // 3. Glance, the one view that is not listed: the masthead's own button, full screen, no
         //    frame. Escape returns to the page it was opened from.
-        const before = await page.evaluate(() => location.pathname);
+        const before = await currentPage.evaluate(() => location.pathname);
         await scan({ name: 'glance', via: 'glance', path: '/v2/glance', area: null, pageKey: null },
           activate('[data-frame="masthead"] [data-anchor="glance"]'));
-        await page.keyboard.press('Escape');
-        await expect.poll(() => page.evaluate(() => location.pathname), { message: 'Escape out of Glance' }).toBe(before);
+        await currentPage.keyboard.press('Escape');
+        await expect.poll(() => currentPage.evaluate(() => location.pathname), { message: 'Escape out of Glance' }).toBe(before);
 
         // Surfaced, not gated (see SURFACE_EXEMPT above). This is the only place a `serious`
         // `incomplete` finding becomes visible without opening the JSON, so it goes to the console

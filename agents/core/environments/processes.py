@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -68,6 +69,7 @@ WHY = {
     "run": "the work it belonged to ended",
     "time_limit": "its time limit was reached",
     "estop": "the emergency stop ended it",
+    "kill_switch": '"Stop all agents" ended it',
     "hub_stop": "the hub stopped",
     "hub_lost": "the hub had ended without stopping it",
     "memory_limit": "it used more memory than its target allows",
@@ -300,6 +302,18 @@ class Processes:
 
         self.folder = Path(folder)
         self._estop, self._clock = estop, clock
+        try:
+            params = list(inspect.signature(estop).parameters.values()) if estop is not None else []
+            self._estop_takes_row = any(
+                p.kind in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.VAR_POSITIONAL,
+                )
+                for p in params
+            )
+        except (TypeError, ValueError):
+            self._estop_takes_row = False
         self._identity, self._probe = identity or default_proc_identity, probe or default_pid_probe
         self._live: dict[str, _Live | remote_jobs.Away] = {}
         self._ports: dict[str, int] = {}            # the port each of them was started for, from before it listens
@@ -627,10 +641,19 @@ class Processes:
             if await asyncio.to_thread(live.log.write, chunk):
                 await asyncio.to_thread(self._set, live.id, dropped=live.log.dropped)
 
+    def wake_all(self) -> None:
+        """Wake every live follower at once so an engaged stop ends programs without waiting."""
+        for live in tuple(self._live.values()):
+            wake = getattr(live, "wake", None)
+            if wake is not None:
+                wake.set()
+
     def _why(self, row: Mapping) -> str:
         try:
-            if self._estop is not None and self._estop():
-                return "estop"
+            if self._estop is not None:
+                stopped = self._estop(row) if self._estop_takes_row else self._estop()
+                if stopped:
+                    return stopped if isinstance(stopped, str) else "estop"
         except Exception:
             return "estop"                          # a stop switch that cannot be read is on
         if self._clock() >= row["ends_at"]:

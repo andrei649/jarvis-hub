@@ -30,8 +30,9 @@ type Server = 'lm-studio' | 'ollama';
 const SERVER_NAMES: Record<Server, string> = { 'lm-studio': 'LM Studio', ollama: 'Ollama' };
 // H261: `provider` is the server named for this task, or null when it follows the chat's.
 type Choice = { task: Task; model: string | null; source: typeof SOURCES[number]; fallback: string; env_name: string;
-  provider?: Server | null; origin?: string | null; failures?: TaskFailure[] };
+  withheld?: boolean; label?: string | null; provider?: Server | null; origin?: string | null; failures?: TaskFailure[] };
 type View = { profile: string; scope: 'default' | 'custom' | 'named'; revision: string; active_model: string | null;
+  active_model_withheld?: boolean; active_model_label?: string | null;
   provider: Server | null; origin: string | null; servers?: { provider: Server; origin: string | null }[]; tasks: Choice[] };
 const modelId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256 && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
 
@@ -43,15 +44,20 @@ function validView(value: unknown): value is View {
       || typeof v.revision !== 'string' || !/^[a-f0-9]{64}$/.test(v.revision)
       || !(v.provider === null || v.provider === 'lm-studio' || v.provider === 'ollama')
       || !(v.origin === null || typeof v.origin === 'string')
-      || !(v.active_model === null || modelId(v.active_model)) || !Array.isArray(v.tasks)
+      || !(v.active_model === null || modelId(v.active_model))
+      || !(v.active_model_withheld === undefined || (v.active_model_withheld === true && v.active_model === null))
+      || !(v.active_model_label === undefined || v.active_model_label === null || typeof v.active_model_label === 'string')
+      || !Array.isArray(v.tasks)
       || v.tasks.length !== TASKS.length) return false;
   return TASKS.every((task, index) => {
     const row = v.tasks![index];
     return row && row.task === task && SOURCES.includes(row.source)
       && (row.model === null || modelId(row.model)) && modelId(row.fallback)
       && row.env_name === `JARVIS_AUX_${task.toUpperCase()}_MODEL`
-      && (row.model !== null || row.source === 'active model')
-      && (row.provider == null || (row.provider in SERVER_NAMES && row.model !== null));
+      && (row.withheld === undefined || (row.withheld === true && row.model === null))
+      && (row.label === undefined || row.label === null || typeof row.label === 'string')
+      && (row.model !== null || row.source === 'active model' || row.withheld === true)
+      && (row.provider == null || (row.provider in SERVER_NAMES && (row.model !== null || row.withheld === true)));
   });
 }
 
@@ -112,6 +118,12 @@ export function TaskModels() {
 
   useEffect(() => { void load(); return () => { sequence.current++; }; }, []);
   const choice = view?.tasks.find(row => row.task === selected);
+  // An ID the hub withholds (a path or key shape) shows its file name only; a saved one can still be cleared.
+  // A file name this page cannot show (padded with spaces, too long) is left out; the view stays readable.
+  const hidden = (label?: string | null) => `${modelId(label) ? `${label} · ` : ''}${t('full ID hidden', 'ID complet ascuns')}`;
+  // A withheld active model is still the model in use: the fallback runs only when no model is active.
+  const shown = (row: Choice) => row.withheld ? hidden(row.label)
+    : row.model ?? (view?.active_model_withheld ? hidden(view.active_model_label) : view?.active_model ?? row.fallback);
   const locked = choice?.source === 'managed setting' || choice?.source === 'environment';
   const target = server ?? choice?.provider ?? '';
   const moved = target !== (choice?.provider ?? '');
@@ -188,7 +200,7 @@ export function TaskModels() {
           </select>
         </label>
         {choice && <div style={{ overflowWrap:'anywhere', padding:'8px 0' }}>
-          {t('Current choice', 'Alegerea curentă')} · <strong style={mono}>{choice.model ?? view.active_model ?? choice.fallback}</strong>
+          {t('Current choice', 'Alegerea curentă')} · <strong style={mono}>{shown(choice)}</strong>
           <br />{choice.provider ? SERVER_NAMES[choice.provider] : t('the same server as the chat', 'același server ca al conversației')}
           {(choice.provider ? choice.origin : view.origin) && <span style={mono}> {choice.provider ? choice.origin : view.origin}</span>}
           {choice.provider && !choice.origin && <span style={{ color: 'var(--amber)' }}> · {t('its address is not on this machine, so nothing is sent', 'adresa lui nu este pe acest calculator, deci nu se trimite nimic')}</span>}
@@ -237,7 +249,7 @@ export function TaskModels() {
         <summary style={{ cursor:'pointer' }}>{t('All task models', 'Toate modelele pe sarcini')}</summary>
         {view.tasks.map(row => <div key={row.task} style={{ padding:'6px 0', borderBottom:'1px solid var(--panel-line)', overflowWrap:'anywhere' }}>
           <strong>{t(...LABELS[row.task])}</strong> · {t(...SOURCE_LABELS[row.source])}
-          <br /><span style={mono}>{row.model ?? view.active_model ?? row.fallback}</span>
+          <br /><span style={mono}>{shown(row)}</span>
           {row.provider && <> · {SERVER_NAMES[row.provider]} <span style={mono}>{row.origin}</span></>}
           <TaskFailures rows={row.failures} ro={ro} />
         </div>)}

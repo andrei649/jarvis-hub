@@ -3161,6 +3161,40 @@ class SubAgentManager:
                            "spawned_this_turn": self._turn_spawns.get(turn, 0) if turn else 0}
         return out
 
+    # ── H237: delegation spawn-tree archive, reload & side-by-side diff ──────
+    def save_tree(self, tree_id: Optional[str] = None, *, root_spawn_id: Optional[str] = None,
+                  parent_session: Optional[str] = None, label: Optional[str] = None,
+                  base_dir: Optional[Path] = None) -> dict:
+        """Archive a completed delegation tree to disk (H237)."""
+        from . import spawn_tree_archive
+
+        return spawn_tree_archive.save_tree(
+            self,
+            tree_id,
+            root_spawn_id=root_spawn_id,
+            parent_session=parent_session,
+            label=label,
+            base_dir=base_dir,
+        )
+
+    def list_trees(self, *, limit: int = 50, base_dir: Optional[Path] = None) -> "list[dict]":
+        """List archived delegation trees newest-first (H237)."""
+        from . import spawn_tree_archive
+
+        return spawn_tree_archive.list_trees(limit=limit, base_dir=base_dir)
+
+    def load_tree(self, tree_id: str, *, base_dir: Optional[Path] = None) -> dict:
+        """Reload an archived delegation tree from disk (H237)."""
+        from . import spawn_tree_archive
+
+        return spawn_tree_archive.load_tree(tree_id, base_dir=base_dir)
+
+    def diff_trees(self, left_id: str, right_id: str, *, base_dir: Optional[Path] = None) -> dict:
+        """Compare two archived delegation trees side-by-side (H237)."""
+        from . import spawn_tree_archive
+
+        return spawn_tree_archive.diff_trees(left_id, right_id, base_dir=base_dir)
+
 
 __all__ = [
     "BATCH_MAX", "BLOCKED_CAPABILITY_TOOLS", "CHILD_TIMEOUT_MAX_SECONDS", "CHILD_TIMEOUT_MIN_SECONDS",

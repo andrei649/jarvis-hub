@@ -43,6 +43,17 @@ _NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?")
 _DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]{0,14})\.[0-9]{1,30}")
 _OOXML_ESCAPE = re.compile(r"_(?=[xX][0-9A-Fa-f]{4}_)")
 _BAD_SHEET_CHARS = re.compile(r"[:\\/?*\[\]\x00-\x1f]")
+_OFFICE_ZIP_DATE = (2026, 1, 1, 0, 0, 0)
+
+
+def _zip_package(parts: dict[str, bytes]) -> bytes:
+    output = BytesIO()
+    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+        for name, content in parts.items():
+            info = ZipInfo(name, date_time=_OFFICE_ZIP_DATE)
+            info.compress_type = ZIP_DEFLATED
+            archive.writestr(info, content)
+    return output.getvalue()
 
 
 def _valid_xml(text: str) -> bool:
@@ -215,7 +226,13 @@ def create_docx(text: str) -> bytes:
     flush()
     output = BytesIO()
     document.save(output)
-    return output.getvalue()
+    with ZipFile(BytesIO(output.getvalue())) as source:
+        parts = {
+            info.filename: source.read(info.filename)
+            for info in source.infolist()
+            if not info.is_dir()
+        }
+    return _zip_package(parts)
 
 
 def _column_name(number: int) -> str:
@@ -479,11 +496,7 @@ def create_xlsx_workbook(
         ),
         **parts,
     }
-    output = BytesIO()
-    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
-        for name, content in ordered_parts.items():
-            archive.writestr(name, content.encode())
-    return output.getvalue()
+    return _zip_package({name: content.encode("utf-8") for name, content in ordered_parts.items()})
 
 
 def create_xlsx(
@@ -860,11 +873,7 @@ def create_pptx(slides: list[dict[str, object]]) -> bytes:
         ),
         **parts,
     }
-    output = BytesIO()
-    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
-        for name, content in ordered_parts.items():
-            archive.writestr(name, content.encode("utf-8"))
-    return output.getvalue()
+    return _zip_package({name: content.encode("utf-8") for name, content in ordered_parts.items()})
 
 
 def create_pptx_from_markdown(text: str) -> bytes:
@@ -1076,13 +1085,7 @@ def _edit_package(data: bytes, kind: str) -> dict[str, bytes]:
 
 
 def _write_edited_package(parts: dict[str, bytes]) -> bytes:
-    output = BytesIO()
-    with ZipFile(output, "w", ZIP_DEFLATED) as archive:
-        for name, content in parts.items():
-            info = ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
-            info.compress_type = ZIP_DEFLATED
-            archive.writestr(info, content)
-    return output.getvalue()
+    return _zip_package(parts)
 
 
 def _replace_docx(parts: dict[str, bytes], target: str, replacement: str) -> None:

@@ -30,7 +30,7 @@ def started(hub, monkeypatch):
     from agents.core.commands import CommandRegistry
 
     ran: list[str] = []
-    monkeypatch.setattr(CommandRegistry, "_started", staticmethod(lambda command: ran.append(command.name)))
+    monkeypatch.setattr(CommandRegistry, "_started", staticmethod(lambda canonical: ran.append(canonical.lower())))
     return ran
 
 

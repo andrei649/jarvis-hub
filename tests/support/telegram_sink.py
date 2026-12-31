@@ -141,6 +141,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+        self.wfile.flush()
 
     def handle(self) -> None:
         with suppress(OSError):   # the hub was killed, or closed the connection
@@ -156,6 +157,7 @@ class _Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     block_on_close = False
+    request_queue_size = 64
 
     def __init__(self, sink: TelegramSink) -> None:
         self.sink = sink

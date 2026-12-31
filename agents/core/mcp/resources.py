@@ -51,7 +51,6 @@ import json
 import logging
 import os
 import re
-import sys
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable
@@ -152,22 +151,47 @@ _KEEP_CONTROLS = frozenset({"\n", "\t"})
 SCAN_INLINE_CHARS = 32_000
 
 
+#: Precomputed character class for Unicode 15.0.0 / 15.1.0 (Python 3.11–3.13) so cold
+#: compilation takes microseconds instead of walking 1.11M code points under the GIL.
+_DROP_PATTERN_15 = (
+    "[\x00-\x08\\\x0b-\x1f\x7f-\x9f\xad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891"
+    "\u08e2\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ud800-\uf8ff"
+    "\ufeff\ufff9-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3"
+    "\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f\U000f0000-\U000ffffd"
+    "\U00100000-\U0010fffd]"
+)
+#: Spans outside CJK ideographs, Hangul syllables, surrogates, private-use planes and
+#: unassigned planes 2–13: the only spans that can carry format or control characters.
+_DROP_SCAN_SPANS = ((0x0000, 0x3400), (0xA000, 0xAC00), (0xF900, 0x20000), (0xE0000, 0xE0100))
+_DROP_FIXED_SPANS = ((0xD800, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD))
+
+
 @functools.lru_cache(maxsize=1)
 def _drop_pattern() -> re.Pattern:
     """One character class for every code point :func:`clean_text` removes, built once
     from the Unicode database, so cleaning is a single C-level ``sub`` pass."""
-    ranges: list[tuple[int, int]] = []
-    for cp in range(sys.maxunicode + 1):
-        ch = chr(cp)
-        cat = unicodedata.category(ch)
-        if (cat in _DROP_CATEGORIES or cat == "Cc") and ch not in _KEEP_CONTROLS:
-            if ranges and ranges[-1][1] == cp - 1:
-                ranges[-1] = (ranges[-1][0], cp)
-            else:
-                ranges.append((cp, cp))
+    if unicodedata.unidata_version in ("15.0.0", "15.1.0"):
+        return re.compile(_DROP_PATTERN_15)
+    ranges: list[tuple[int, int]] = list(_DROP_FIXED_SPANS)
+    for start, stop in _DROP_SCAN_SPANS:
+        for cp in range(start, stop):
+            ch = chr(cp)
+            cat = unicodedata.category(ch)
+            if (cat in _DROP_CATEGORIES or cat == "Cc") and ch not in _KEEP_CONTROLS:
+                if ranges and ranges[-1][1] == cp - 1:
+                    ranges[-1] = (ranges[-1][0], cp)
+                else:
+                    ranges.append((cp, cp))
+    ranges.sort()
+    merged: list[tuple[int, int]] = []
+    for a, b in ranges:
+        if merged and merged[-1][1] >= a - 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
     parts = "".join(
         re.escape(chr(a)) if a == b else f"{re.escape(chr(a))}-{re.escape(chr(b))}"
-        for a, b in ranges
+        for a, b in merged
     )
     return re.compile(f"[{parts}]")
 
@@ -464,7 +488,21 @@ def _spill_text(server: str, texts: list[str], *, root: Path | None = None) -> d
     from agents.core.security.quarantine import strip_invisible
     from agents.core.tool_result_store import ToolResultStore
 
-    text = strip_invisible("\n\n".join(texts))[:MAX_RESULT_TEXT_CHARS]
+    pieces: list[str] = []
+    budget = MAX_RESULT_TEXT_CHARS
+    for piece in texts:
+        if budget <= 0:
+            break
+        if pieces:
+            sep = "\n\n"[:budget]
+            pieces.append(sep)
+            budget -= len(sep)
+            if budget <= 0:
+                break
+        cleaned = (piece[:budget] if piece.isascii() else strip_invisible(piece))[:budget]
+        pieces.append(cleaned)
+        budget -= len(cleaned)
+    text = "".join(pieces)
     raw = text.encode("utf-8", "replace")
     store = ToolResultStore(root)
     stream = store.open_stream(tool=f"mcp-{server}", suffix="txt", max_bytes=len(raw) + 1)
@@ -530,6 +568,7 @@ def _bound_tool_result(result: Any, *, server: str | None = None,
             blocks.append(block)
         out["content"] = blocks
     if "structuredContent" in result:
+        time.sleep(0)
         try:
             size = len(json.dumps(result["structuredContent"], default=str))
         except (TypeError, ValueError, RecursionError):

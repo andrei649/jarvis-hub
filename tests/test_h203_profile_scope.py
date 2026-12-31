@@ -222,7 +222,7 @@ READS = {"approvals": "", "memory": "approval", "personality": "kind", "verify":
 #: These read, work, act on one conversation, reload what is saved, or act on the whole installation.
 NO_SETTING = """
 agents approve bg blueprint branch btw bundle bundles cancel checkpoints commands compress context debug delegations delete deny diff
-egress goal heartbeat help insights jobs kanban learn loop moa new open pause plan proactive processes profile project queue recap refine
+egress goal heartbeat help insights jobs kanban learn loop moa new open pause plan proactive processes profile project queue recap redirect refine
 reload_mcp reload_skills remind reset restart resume retry review rollback save sessions status steer stop subgoal suggestions
 title topic undo update usage verbose version voice whoami worktree
 """
@@ -462,9 +462,28 @@ def swept(tmp_path, tmp_path_factory, monkeypatch):
     for key, value in environ.items():
         monkeypatch.setenv(key, value)
     monkeypatch.chdir(work)
+    import threading
+
+    _real_connect = socket.socket.connect
+    _real_socketpair = socket.socketpair
+    _pair_guard = threading.local()
+
+    def guarded_connect(sock, address):
+        if getattr(_pair_guard, "inside", False):
+            return _real_connect(sock, address)
+        return nothing(sock, address)
+
+    def guarded_socketpair(*args, **kwargs):
+        _pair_guard.inside = True
+        try:
+            return _real_socketpair(*args, **kwargs)
+        finally:
+            _pair_guard.inside = False
+
     monkeypatch.setattr(subprocess, "Popen", nothing)
     monkeypatch.setattr("agents.cli.nerva._run_editor", edit)
-    monkeypatch.setattr(socket.socket, "connect", nothing)
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
+    monkeypatch.setattr(socket, "socketpair", guarded_socketpair)
     monkeypatch.setattr(settings_db, "DB_PATH", root / "settings.db")
     monkeypatch.setattr("scripts.doctor.hub_env_names", lambda root: set())      # reads the whole source tree
     with monkeypatch.context() as on:

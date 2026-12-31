@@ -173,7 +173,10 @@ def _normalize_https_origin(raw_url: str, *, allow_private_urls: bool) -> str:
     cleaned = (raw_url or "").strip()
     if not cleaned:
         raise BrowserBrokerError("invalid_origin", status=400, detail="origin URL is required")
-    parsed = urlparse(cleaned)
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError as exc:
+        raise BrowserBrokerError("invalid_origin", status=400, detail="invalid origin URL") from exc
     if parsed.username or parsed.password:
         raise BrowserBrokerError("invalid_origin", status=400, detail="origin URL must not contain credentials")
     scheme = (parsed.scheme or "").lower()
@@ -292,6 +295,23 @@ def _page_address(url: str, filled: frozenset[str]) -> str:
     return (url[:cut] + _masked(url[cut:], filled))[:2000]
 
 
+def _https_origin_or_empty(raw_url: str, *, allow_private_urls: bool) -> str:
+    """The HTTPS origin of a URL, or "" when it has none a vault fill could be bound to."""
+    try:
+        return _normalize_https_origin(raw_url, allow_private_urls=allow_private_urls)
+    except BrowserBrokerError:
+        return ""
+
+
+def _wire_args(wire: Mapping[str, Any]) -> Mapping[str, Any]:
+    return (wire.get("step") or {}).get("args") or {}
+
+
+def _carries_vault_secret(wire: Mapping[str, Any]) -> bool:
+    """True for the wire payload of a password-blind vault fill."""
+    return bool(_wire_args(wire).get("password_blind"))
+
+
 class BrokerTransport(Protocol):
     """Transport-agnostic interface between the broker and a remotely driven browser."""
 
@@ -299,7 +319,12 @@ class BrokerTransport(Protocol):
 
     async def send_command(self, session_id: str, command: dict[str, Any]) -> dict[str, Any] | None:
         """Deliver a normalized command. Return an immediate result dict if synchronous/RPC,
-        or None if queued for asynchronous remote pickup."""
+        or None if queued for asynchronous remote pickup.
+
+        A human takeover cancels what the broker still holds in its own poll queue. The broker
+        cannot recall a command a controller, or a transport with its own queue, already
+        took: such a controller must drop the commands it holds when a takeover starts
+        (a poll answers ``takeover_active``) instead of running them after the handback."""
 
 
 class QueueBrokerTransport:
@@ -337,6 +362,19 @@ class QueueBrokerTransport:
     def clear(self, session_id: str) -> None:
         with self._lock:
             self._pending.pop(session_id, None)
+
+    def discard(
+        self, session_id: str, selects: Callable[[dict[str, Any]], bool]
+    ) -> list[dict[str, Any]]:
+        """Remove and return the pending commands the predicate selects."""
+        with self._lock:
+            kept: list[dict[str, Any]] = []
+            dropped: list[dict[str, Any]] = []
+            for cmd in self._pending.get(session_id, []):
+                (dropped if selects(cmd) else kept).append(cmd)
+            if dropped:
+                self._pending[session_id] = kept
+            return dropped
 
 
 class CallbackBrokerTransport:
@@ -394,8 +432,6 @@ class _ControllerSession:
     detached: bool = False
     current_url: str = ""           # where the last step sends it; reported_url once that step is over
     reported_url: str = ""          # the last address the browser, or the owner who had it, named
-    #: What waited when the owner took the browser, until somebody names its address again.
-    overtaken: set[str] = field(default_factory=set)
     takeover_active: bool = False
     takeover_owner: str | None = None
     takeover_started_at: float | None = None
@@ -403,6 +439,9 @@ class _ControllerSession:
     handback_note: str = ""
     runs_plans: bool = False
     plan: _Plan | None = None
+    # Counts takeover starts and handbacks. A non-plan command issued before the latest one is
+    # stale: it is not delivered any more and its result cannot say where the browser is now.
+    takeover_epoch: int = 0
 
 
 @dataclass
@@ -422,6 +461,8 @@ class _BrokerCommand:
     started: bool = False           # the browser was told to go on with it
     handed_at: float = 0.0          # when the browser picked it up
     passed: bool = False            # it may never be answered, but the page was named after it
+    takeover_epoch: int = 0
+    prior_url: str = ""             # active URL before a queued navigate speculatively updated it
 
 
 @dataclass
@@ -505,6 +546,236 @@ class BrowserControlBroker:
             )
             return False
         return True
+
+    def _is_plan_wire_locked(self, wire: Mapping[str, Any]) -> bool:
+        stored = self._commands.get(str(wire.get("command_id") or ""))
+        return bool(stored is not None and stored.plan_id)
+
+    def _fail_undelivered_locked(
+        self, sess: _ControllerSession, wire: Mapping[str, Any], reason: str, now: float
+    ) -> None:
+        """Settle a command that left the queue without reaching the controller."""
+        command_id = str(wire.get("command_id") or "")
+        blind = _carries_vault_secret(wire)
+        stored = self._commands.get(command_id)
+        if stored is not None and stored.status == "queued":
+            stored.status = "failed"
+            stored.completed_at = now
+            stored.error = reason
+            if blind:
+                stored.output = {"filled": False, "redacted": True}
+        if not blind:
+            return
+        if reason == "https_required":
+            event, details = "vault_fill_withheld_insecure_transport", {"command_id": command_id}
+        else:
+            event, details = "vault_fill_cancelled", {"command_id": command_id, "reason": reason}
+        self._record_audit_locked(
+            event,
+            session_id=sess.session_id,
+            principal_id=sess.principal_id,
+            now=now,
+            details=details,
+        )
+
+    def _cancel_queued_locked(
+        self,
+        sess: _ControllerSession,
+        now: float,
+        *,
+        reason: str,
+        selects: Callable[[dict[str, Any]], bool],
+    ) -> int:
+        """Take the selected commands of a session out of its poll queue and fail them."""
+        if not isinstance(sess.transport, QueueBrokerTransport):
+            return 0
+        dropped = sess.transport.discard(sess.session_id, selects)
+        for wire in dropped:
+            self._fail_undelivered_locked(sess, wire, reason, now)
+        return len(dropped)
+
+    def _pending_navigate_url_locked(self, after: _BrokerCommand, before_id: str = "") -> str:
+        """URL of the last unsettled navigate issued after one command (and before another)."""
+        seen, url = False, ""
+        for command_id, cmd in self._commands.items():
+            if command_id == before_id:
+                return url
+            if cmd is after:
+                seen = True
+            elif (
+                seen
+                and cmd.session_id == after.session_id
+                and cmd.status == "queued"
+                and not cmd.passed
+                and cmd.step.get("action") == "navigate"
+            ):
+                url = str((cmd.step.get("args") or {}).get("url") or "")
+        return "" if before_id else url
+
+    def _effective_url_at_command_locked(
+        self, sess: _ControllerSession, target: _BrokerCommand
+    ) -> str:
+        """Active URL expected when *target* reaches the head of the poll queue."""
+        seen_target = False
+        before_nav_url = ""
+        for cmd in self._commands.values():
+            if cmd is target:
+                seen_target = True
+                continue
+            if cmd.session_id != sess.session_id or cmd.status != "queued" or cmd.passed:
+                continue
+            if cmd.step.get("action") != "navigate":
+                continue
+            if not seen_target:
+                before_nav_url = str((cmd.step.get("args") or {}).get("url") or "")
+            else:
+                return before_nav_url or cmd.prior_url
+        return before_nav_url or sess.current_url
+
+    def _cancel_fills_off_origin_locked(
+        self,
+        sess: _ControllerSession,
+        origin: str,
+        now: float,
+        reporter: _BrokerCommand | None = None,
+    ) -> None:
+        """Cancel the queued vault fills approved for another origin ("" = all of them)."""
+
+        def off_origin(wire: Mapping[str, Any]) -> bool:
+            if not _carries_vault_secret(wire):
+                return False
+            expected = _wire_args(wire).get("expected_origin")
+            if origin and expected == origin:
+                return False
+            if reporter is None:
+                return True
+            upcoming = self._pending_navigate_url_locked(
+                reporter, before_id=str(wire.get("command_id") or "")
+            )
+            return expected != _https_origin_or_empty(
+                upcoming, allow_private_urls=sess.allow_private_urls
+            )
+
+        self._cancel_queued_locked(sess, now, reason="origin_changed", selects=off_origin)
+
+    def _set_active_url_locked(
+        self,
+        sess: _ControllerSession,
+        url: str,
+        now: float,
+        reporter: _BrokerCommand | None = None,
+    ) -> None:
+        """Record where the browser is now, as reported or handed back ("" = unknown)."""
+        stored_url = (
+            _page_address(_origin_of(url) if sess.runs_plans else url, self._filled)
+            if url
+            else ""
+        )
+        sess.reported_url = stored_url
+        sess.current_url = stored_url
+        origin = _https_origin_or_empty(stored_url, allow_private_urls=sess.allow_private_urls)
+        self._cancel_fills_off_origin_locked(sess, origin, now, reporter)
+
+    def _record_result_page_locked(
+        self, sess: _ControllerSession, cmd: _BrokerCommand, output: Mapping[str, Any], now: float
+    ) -> None:
+        """Update the active URL from the result of a command that has just been settled."""
+        succeeded = cmd.status == "completed" and not cmd.error
+        reported = output.get("url")
+        url = reported.strip()[:2000] if isinstance(reported, str) else ""
+        action = cmd.step.get("action")
+        if not cmd.plan_id and cmd.takeover_epoch != sess.takeover_epoch:
+            if (url and url != sess.current_url) or (not url and action in {"navigate", "back"}):
+                self._set_active_url_locked(sess, "", now)
+            return
+        rows = list(self._commands.values())
+        at = next((i for i, other in enumerate(rows) if other is cmd), len(rows))
+        opened = (
+            str((cmd.step.get("args") or {}).get("url") or "").strip()[:2000]
+            if succeeded and action == "navigate"
+            else ""
+        )
+        if url or opened:
+            self._pass_locked(sess, rows[:at])
+        if url:
+            self._set_active_url_locked(sess, url, now, reporter=cmd)
+        elif opened:
+            self._set_active_url_locked(sess, opened, now, reporter=cmd)
+        elif action == "navigate" and not succeeded:
+            fallback_origin = _https_origin_or_empty(
+                sess.reported_url, allow_private_urls=sess.allow_private_urls
+            )
+            self._cancel_fills_off_origin_locked(sess, fallback_origin, now, reporter=cmd)
+            if not self._pending_navigate_url_locked(cmd):
+                sess.current_url = sess.reported_url
+        elif action == "back" and cmd.status == "completed":
+            sess.reported_url = ""
+            self._cancel_fills_off_origin_locked(sess, "", now, reporter=cmd)
+            if not self._pending_navigate_url_locked(cmd):
+                sess.current_url = ""
+        elif not any(
+            other.session_id == sess.session_id
+            and other.status == "queued"
+            and not other.passed
+            and other.step.get("action") == "navigate"
+            and (not other.handed_at or now - other.handed_at < _STEP_ANSWER_S)
+            for other in rows
+        ):
+            sess.current_url = sess.reported_url
+
+    def _check_vault_fill_locked(
+        self, sess: _ControllerSession, expected_origin: str, now: float
+    ) -> str:
+        """Refuse a vault fill unless the agent holds the browser and it is on expected_origin."""
+        if self._is_takeover_active_locked(sess, now):
+            self._record_audit_locked(
+                "blocked_during_takeover",
+                session_id=sess.session_id,
+                principal_id=sess.principal_id,
+                now=now,
+                details={"action": "vault_fill"},
+            )
+            raise BrowserBrokerError(
+                "human_takeover_active",
+                status=409,
+                detail="human_takeover_active",
+            )
+        if sess.plan is not None:
+            raise BrowserBrokerError("browser_busy", status=409, detail="an approved plan has this browser")
+        if "type" not in sess.capabilities:
+            raise BrowserBrokerError(
+                "capability_not_granted",
+                status=403,
+                detail="controller session does not advertise capability 'type'",
+            )
+        norm_expected = _normalize_https_origin(
+            expected_origin,
+            allow_private_urls=sess.allow_private_urls,
+        )
+        if not sess.current_url:
+            raise BrowserBrokerError(
+                "browser_origin_unknown",
+                status=409,
+                detail="browser session has no active URL to verify against expected_origin",
+            )
+        norm_current = _normalize_https_origin(
+            sess.current_url,
+            allow_private_urls=sess.allow_private_urls,
+        )
+        if not hmac.compare_digest(norm_current, norm_expected):
+            self._record_audit_locked(
+                "vault_fill_origin_mismatch",
+                session_id=sess.session_id,
+                principal_id=sess.principal_id,
+                now=now,
+                details={"expected_origin": norm_expected, "active_origin": norm_current},
+            )
+            raise BrowserBrokerError(
+                "origin_mismatch",
+                status=403,
+                detail="active browser origin does not match expected HTTPS origin",
+            )
+        return norm_expected
 
     def _evict_locked(self, now: float) -> None:
         expired_artifacts = [
@@ -752,15 +1023,26 @@ class BrowserControlBroker:
             sess.takeover_active = True
             sess.takeover_owner = sess.principal_id
             sess.takeover_started_at = now
-            sess.overtaken = {cmd.command_id for cmd in self._commands.values()
-                              if cmd.session_id == session_id and cmd.status == "queued"}
             sess.takeover_expires_at = now + bounded_ttl
+            sess.takeover_epoch += 1
+            cancelled = self._cancel_queued_locked(
+                sess,
+                now,
+                reason="takeover_started",
+                selects=lambda wire: not self._is_plan_wire_locked(wire),
+            )
+            sess.current_url = ""
+            sess.reported_url = ""
             self._record_audit_locked(
                 "takeover_started",
                 session_id=session_id,
                 principal_id=sess.principal_id,
                 now=now,
-                details={"ttl_s": bounded_ttl, "reason": clean_reason},
+                details={
+                    "ttl_s": bounded_ttl,
+                    "reason": clean_reason,
+                    "cancelled_commands": cancelled,
+                },
             )
             return {"ok": True, "session": self._public_session(sess, now)}
 
@@ -782,9 +1064,21 @@ class BrowserControlBroker:
                     {"args": {"url": clean_url}},
                     allow_private_urls=sess.allow_private_urls,
                 )
-                sess.current_url = sess.reported_url = clean_url
-                sess.overtaken = set()
+            cancelled = 0
+            if sess.takeover_started_at is not None:
+                sess.takeover_started_at = None
+                sess.takeover_epoch += 1
+                cancelled = self._cancel_queued_locked(
+                    sess,
+                    now,
+                    reason="takeover_handed_back",
+                    selects=lambda wire: not self._is_plan_wire_locked(wire),
+                )
+                sess.current_url = ""
+                sess.reported_url = ""
+            if clean_url:
                 self._pass_locked(sess, self._commands.values())
+                self._set_active_url_locked(sess, clean_url, now)
             sess.takeover_active = False
             sess.takeover_owner = None
             sess.takeover_expires_at = None
@@ -796,7 +1090,7 @@ class BrowserControlBroker:
                 session_id=session_id,
                 principal_id=sess.principal_id,
                 now=now,
-                details={"note": clean_note},
+                details={"note": clean_note, "cancelled_commands": cancelled},
             )
             return {"ok": True, "session": self._public_session(sess, now)}
 
@@ -868,6 +1162,7 @@ class BrowserControlBroker:
                     detail=f"controller session does not advertise capability {action!r}",
                 )
             _validate_step_ssrf(normalized, allow_private_urls=sess.allow_private_urls)
+            prior_url = sess.current_url
             nav_url = str((normalized.get("args") or {}).get("url") or "").strip()
             if action == "navigate" and nav_url:
                 sess.current_url = nav_url[:2000]
@@ -882,6 +1177,8 @@ class BrowserControlBroker:
                 step=normalized,
                 status="queued",
                 created_at=now,
+                takeover_epoch=sess.takeover_epoch,
+                prior_url=prior_url if action == "navigate" else "",
             )
             self._commands[cmd_id] = cmd
             transport = sess.transport
@@ -904,7 +1201,9 @@ class BrowserControlBroker:
                         stored.error = _masked(str(immediate["error"]), self._filled)[:500]
                     live_sess = self._sessions.get(session_id)
                     if live_sess is not None:
-                        self._note_address_locked(live_sess, stored, immediate.get("url"))
+                        self._record_result_page_locked(
+                            live_sess, stored, immediate, stored.completed_at
+                        )
         return self.get_command_status(cmd_id, principal_id=principal_id)
 
     async def vault_fill_credential(
@@ -934,55 +1233,7 @@ class BrowserControlBroker:
 
         with self._lock:
             sess = self._require_session_for_principal_locked(session_id, principal_id, require_live=True)
-            now = time.time()
-            if self._is_takeover_active_locked(sess, now):
-                self._record_audit_locked(
-                    "blocked_during_takeover",
-                    session_id=session_id,
-                    principal_id=sess.principal_id,
-                    now=now,
-                    details={"action": "vault_fill"},
-                )
-                raise BrowserBrokerError(
-                    "human_takeover_active",
-                    status=409,
-                    detail="human_takeover_active",
-                )
-            if sess.plan is not None:
-                raise BrowserBrokerError("browser_busy", status=409, detail="an approved plan has this browser")
-            if "type" not in sess.capabilities:
-                raise BrowserBrokerError(
-                    "capability_not_granted",
-                    status=403,
-                    detail="controller session does not advertise capability 'type'",
-                )
-            norm_expected = _normalize_https_origin(
-                expected_origin,
-                allow_private_urls=sess.allow_private_urls,
-            )
-            if not sess.current_url:
-                raise BrowserBrokerError(
-                    "browser_origin_unknown",
-                    status=409,
-                    detail="browser session has no active URL to verify against expected_origin",
-                )
-            norm_current = _normalize_https_origin(
-                sess.current_url,
-                allow_private_urls=sess.allow_private_urls,
-            )
-            if not hmac.compare_digest(norm_current, norm_expected):
-                self._record_audit_locked(
-                    "vault_fill_origin_mismatch",
-                    session_id=session_id,
-                    principal_id=sess.principal_id,
-                    now=now,
-                    details={"expected_origin": norm_expected, "active_origin": norm_current},
-                )
-                raise BrowserBrokerError(
-                    "origin_mismatch",
-                    status=403,
-                    detail="active browser origin does not match expected HTTPS origin",
-                )
+            norm_expected = self._check_vault_fill_locked(sess, expected_origin, time.time())
             transport = sess.transport
 
         resolver = secret_resolver or self._secret_resolver
@@ -1014,6 +1265,12 @@ class BrowserControlBroker:
         }
         with self._lock:
             now = time.time()
+            # The secret was resolved outside the lock. Check again right before the command
+            # leaves: a takeover or another page since the first check stops the fill here.
+            sess = self._require_session_for_principal_locked(
+                session_id, principal_id, require_live=True
+            )
+            self._check_vault_fill_locked(sess, expected_origin, now)
             if len(self._commands) >= MAX_SESSIONS * MAX_COMMANDS_PER_SESSION:
                 oldest_cmd = min(self._commands, key=lambda k: self._commands[k].created_at)
                 self._commands.pop(oldest_cmd, None)
@@ -1025,6 +1282,7 @@ class BrowserControlBroker:
                 status="queued",
                 created_at=now,
                 read_value=(lambda: resolver(clean_key)) if queued else None,
+                takeover_epoch=sess.takeover_epoch,
             )
             if not queued:
                 self._note_filled_locked(resolved_value)
@@ -1095,20 +1353,50 @@ class BrowserControlBroker:
         }
 
     def poll_commands(
-        self, session_id: str, *, controller_token: str, limit: int = 16
+        self,
+        session_id: str,
+        *,
+        controller_token: str,
+        limit: int = 16,
+        scheme: str = "https",
+        client_host: str = "",
     ) -> dict[str, Any]:
         now = time.time()
+        try:
+            _check_https_transport(
+                scheme, client_host, allow_loopback_http=self._allow_loopback_http
+            )
+            secure_transport = True
+        except BrowserBrokerError:
+            secure_transport = False
+        commands: list[dict[str, Any]] = []
         with self._lock:
             sess = self._require_controller_auth_locked(session_id, controller_token)
             self._renew_locked(sess, now)
             if self._is_takeover_active_locked(sess, now):
                 return {"ok": True, "session_id": session_id, "commands": [], "takeover_active": True}
-            drained = self._default_queue.drain(session_id, limit=limit, hold=self._fill_waits_locked)
-            for command in drained:
-                if (stored := self._commands.get(command["command_id"])) is not None:
-                    stored.handed_at = now
-        commands = [command for command in (self._hand_over(sess, item) for item in drained)
-                    if command is not None]
+            # Drained under the broker lock: a takeover cannot begin between the check above
+            # and the hand-out below.
+            drained = self._default_queue.drain(
+                session_id,
+                limit=limit,
+                hold=lambda item: self._fill_waits_locked(sess, item, now),
+            )
+            for item in drained:
+                stored = self._commands.get(str(item.get("command_id") or ""))
+                blind = _carries_vault_secret(item)
+                if stored is not None and not stored.plan_id and stored.takeover_epoch != sess.takeover_epoch:
+                    self._fail_undelivered_locked(sess, item, "takeover_started", now)
+                elif blind and not secure_transport:
+                    self._fail_undelivered_locked(sess, item, "https_required", now)
+                elif blind and stored is None:
+                    self._fail_undelivered_locked(sess, item, "command_expired", now)
+                else:
+                    handed = self._hand_over_locked(sess, item, stored, now)
+                    if handed is not None:
+                        if stored is not None:
+                            stored.handed_at = now
+                        commands.append(handed)
         return {"ok": True, "session_id": session_id, "commands": commands}
 
     # ── one approved plan in a browser the owner attached (H246) ─────────────
@@ -1257,12 +1545,15 @@ class BrowserControlBroker:
         return not cmd.plan_id or (
             sess.plan is not None and sess.plan.plan_id == cmd.plan_id and not sess.plan.ended[0])
 
-    @staticmethod
-    def _renew_locked(sess: _ControllerSession, now: float) -> None:
+    def _renew_locked(self, sess: _ControllerSession, now: float) -> None:
         """The browser gave a sign of life. One that comes after its lease ran out keeps the
-        browser attached, but the plan it had is over."""
-        if sess.plan is not None and now > sess.expires_at and not sess.plan.ended[0]:
-            sess.plan.ended = ("controller_lease_expired", "")
+        browser attached, but the plan it had is over and any vault fill still queued is cancelled."""
+        if now > sess.expires_at:
+            if sess.plan is not None and not sess.plan.ended[0]:
+                sess.plan.ended = ("controller_lease_expired", "")
+            self._cancel_queued_locked(
+                sess, now, reason="controller_lease_expired", selects=_carries_vault_secret
+            )
         sess.last_heartbeat_at = now
         sess.expires_at = now + sess.lease_ttl_s
 
@@ -1281,15 +1572,21 @@ class BrowserControlBroker:
         before = itertools.takewhile(lambda cmd: cmd is not fill, self._commands.values())
         return [cmd for cmd in before if cmd.session_id == fill.session_id and cmd.status == "queued"]
 
-    def _fill_waits_locked(self, command: dict[str, Any]) -> bool:
+    def _fill_waits_locked(
+        self, sess: _ControllerSession, command: dict[str, Any], now: float
+    ) -> bool:
         """A vault fill stays here until the steps before it are answered: each of them can lead to
         another site, and only then the browser has said where it is. A step whose answer does not come
         holds up what follows for a bounded time."""
-        fill = self._commands.get(command["command_id"])
+        fill = self._commands.get(str(command.get("command_id") or ""))
         if fill is None or fill.read_value is None:
             return False
-        now = time.time()
-        return any(not cmd.handed_at or now - cmd.handed_at < _STEP_ANSWER_S for cmd in self._steps_before_locked(fill))
+        if not fill.plan_id and fill.takeover_epoch != sess.takeover_epoch:
+            return False
+        return any(
+            not cmd.passed and (not cmd.handed_at or now - cmd.handed_at < _STEP_ANSWER_S)
+            for cmd in self._steps_before_locked(fill)
+        )
 
     @staticmethod
     def _pass_locked(sess: _ControllerSession, before: Iterable[_BrokerCommand]) -> None:
@@ -1298,47 +1595,24 @@ class BrowserControlBroker:
             if cmd.session_id == sess.session_id and cmd.handed_at:
                 cmd.passed = True
 
-    def _note_address_locked(self, sess: _ControllerSession, cmd: _BrokerCommand, said: Any) -> None:
-        """*cmd* is over, and the browser said it is at *said*. A navigation that did not work leaves
-        the page where it was."""
-        address = said.strip() if isinstance(said, str) else ""
-        args = cmd.step.get("args") or {}
-        opened = str(args.get("url") or "") if cmd.status == "completed" and cmd.step.get("action") == "navigate" else ""
-        rows = list(self._commands.values())
-        at = next((i for i, other in enumerate(rows) if other is cmd), len(rows))
-        if address or opened:
-            self._pass_locked(sess, rows[:at])
-        if address:
-            sess.reported_url = _page_address(_origin_of(address) if sess.runs_plans else address, self._filled)
-            if not self._is_takeover_active_locked(sess, time.time()):
-                sess.overtaken = set()          # while the owner has it, this was where the page was before
-        elif opened:
-            sess.reported_url = opened[:2000]
-        ahead = [str(other.step["args"]["url"])[:2000] for other in rows[at:]
-                 if other.session_id == sess.session_id and other.status == "queued"
-                 and other.step.get("action") == "navigate" and (other.step.get("args") or {}).get("url")]
-        sess.current_url = ahead[-1] if ahead else sess.reported_url
-
-    def _hand_over(self, sess: _ControllerSession, command: dict[str, Any]) -> dict[str, Any] | None:
+    def _hand_over_locked(
+        self,
+        sess: _ControllerSession,
+        command: dict[str, Any],
+        stored: _BrokerCommand | None,
+        now: float,
+    ) -> dict[str, Any] | None:
         """*command* as the browser gets it. A vault fill gets the value stored now; when there
         is none any more, or the page is not the approved site's any more, it is settled as failed and
         nothing is handed over."""
-        with self._lock:
-            stored = self._commands.get(command["command_id"])
         if stored is None:
             return None                 # dropped for capacity: its result could not be recorded
         if stored.read_value is None:
             return command
         why, value = "vault_secret_not_found", None
-        with self._lock:
-            # A step before it was never answered and nobody named the page after that step, or the owner
-            # has had the browser since it was asked for.
-            unknown = any(not cmd.passed for cmd in self._steps_before_locked(stored)) or stored.command_id in sess.overtaken
-            address = sess.reported_url
-        try:
-            there = _normalize_https_origin(address, allow_private_urls=sess.allow_private_urls)
-        except BrowserBrokerError:
-            there = ""
+        unknown = any(not cmd.passed for cmd in self._steps_before_locked(stored))
+        effective_url = self._effective_url_at_command_locked(sess, stored)
+        there = _https_origin_or_empty(effective_url, allow_private_urls=sess.allow_private_urls)
         if unknown:
             why = "vault_fill_page_unknown"
         elif not hmac.compare_digest(there, str(command["step"]["args"].get("expected_origin") or "")):
@@ -1348,22 +1622,20 @@ class BrowserControlBroker:
                 value = stored.read_value()
             except Exception:
                 value = None            # an unreadable store is no value
-        with self._lock:
-            if isinstance(value, str) and value:
-                self._note_filled_locked(value)
-                step = command["step"]
-                return {**command, "step": {**step, "args": {**step["args"], "text": value}}}
-            now = time.time()
-            stored.status, stored.completed_at, stored.error = "failed", now, why
-            stored.output = {"filled": False, "redacted": True}
-            self._record_audit_locked(
-                "vault_fill_withheld",
-                session_id=sess.session_id,
-                principal_id=sess.principal_id,
-                now=now,
-                details={"vault_key": stored.step["args"]["vault_key"], "reason": stored.error},
-            )
-            return None
+        if isinstance(value, str) and value:
+            self._note_filled_locked(value)
+            step = command["step"]
+            return {**command, "step": {**step, "args": {**step["args"], "text": value}}}
+        stored.status, stored.completed_at, stored.error = "failed", now, why
+        stored.output = {"filled": False, "redacted": True}
+        self._record_audit_locked(
+            "vault_fill_withheld",
+            session_id=sess.session_id,
+            principal_id=sess.principal_id,
+            now=now,
+            details={"vault_key": stored.step["args"]["vault_key"], "reason": stored.error},
+        )
+        return None
 
     def submit_result(
         self,
@@ -1396,10 +1668,10 @@ class BrowserControlBroker:
             safe_output = dict(output or {})
             if cmd.step.get("action") == "vault_fill":
                 safe_output = {"filled": bool(ok), "redacted": True}
-            else:
-                self._note_address_locked(sess, cmd, safe_output.get("url"))
             cmd.output = _masked(safe_output, self._filled)
             cmd.error = _masked(error or "", self._filled)[:500] if cmd.step.get("action") != "vault_fill" else ("vault_fill_failed" if not ok else "")
+            if cmd.step.get("action") != "vault_fill":
+                self._record_result_page_locked(sess, cmd, safe_output, now)
             return {
                 "ok": True,
                 "command_id": cmd.command_id,

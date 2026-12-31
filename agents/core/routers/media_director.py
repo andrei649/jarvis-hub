@@ -271,10 +271,21 @@ def _shown_to_the_caller(session: dict) -> dict:
     if not kept_apart():
         return session
     if session["privacy"] == "private":
-        return {**session, "content": {"type": session["content"]["type"], "value": ""}, "previous": None}
+        return {**session, "content": {"type": session["content"]["type"], "value": ""}, "previous": None,
+                **({"position_seconds": None} if "position_seconds" in session else {})}
     before = session["previous"]
     return session if before is None or before.get("privacy") in ("ambient", "household") else {
         **session, "previous": None}
+
+
+def _session_with_live(session: dict) -> dict:
+    shown = _shown_to_the_caller(session)
+    live = _get_director().live(session["device_id"])
+    if live is None:
+        return shown
+    if kept_apart() and session["privacy"] == "private":
+        live = {k: v for k, v in live.items() if k != "position_seconds"}
+    return {**shown, "live": live}
 
 
 @router.get("/api/media/session", dependencies=[Depends(user_guard)])
@@ -282,8 +293,7 @@ async def media_sessions():
     if not _enabled():
         return nocache_json(_disabled_body())
     return nocache_json({"enabled": True, "sessions": [
-        {**_shown_to_the_caller(session), "live": _get_director().live(session["device_id"])}
-        for session in _get_director().sessions.list()]})
+        _session_with_live(session) for session in _get_director().sessions.list()]})
 
 
 @router.post("/api/media/present", dependencies=[Depends(user_guard)])

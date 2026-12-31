@@ -554,7 +554,12 @@ _WHOLE = 5000
 def _payload_summary(payload: dict) -> list[str]:
     args = payload.get("args")
     if payload.get("tool") == "terminal_run" and isinstance(args, dict) and isinstance(args.get("command"), str):
-        rest = {key: value for key, value in args.items() if key != "command" and value is not None}
+        from agents.core.child_terminal import folder_inside
+
+        inside = folder_inside(payload, args.get("cwd"))
+        rest = {("folder in it" if key == "cwd" and inside is not None else key):
+                (inside if key == "cwd" and inside is not None else value)
+                for key, value in args.items() if key != "command" and value is not None}
         return ["command:", *untrusted_lines(args["command"], width=_WHOLE, max_lines=_WHOLE),
                 *(line for key, value in sorted(rest.items())
                   for line in (f"{card_safe(key)}:", GUTTER + _bounded(card_safe(value), 1100)))]

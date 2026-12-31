@@ -1075,6 +1075,8 @@ async def sign_out(server: str, *, revoke: bool = True, forget: bool = False,
         cancel(server)
         revoked = await _revoke(server, meta, tokens) if revoke else None
         if failed is not None:
+            # FP: logs the server name and exception type only, no token material.
+            # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
             logger.warning("MCP OAuth sign-out: the store refused the delete (server=%s type=%s)",
                            server, type(failed).__name__)
             raise SignOutFailed(revoked) from failed
@@ -1106,6 +1108,8 @@ async def _revoke(server: str, meta: dict, tokens: dict[str, str | None]) -> boo
             status_code, _ = await _post_form(client, endpoint, form)
             ended += status_code == 200
     except Exception as exc:
+        # FP: logs the server name and exception type only, no token material.
+        # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
         logger.warning("MCP OAuth revocation failed (server=%s type=%s)", server, type(exc).__name__)
     finally:
         await client.close()

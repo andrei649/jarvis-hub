@@ -650,8 +650,16 @@ class StreamSpill:
             if not chunk:
                 return
         self._kept += len(chunk)
-        self._pending += chunk
-        self._flush(whole_lines(self._pending))
+        if len(chunk) <= _STEP:
+            self._pending += chunk
+            self._flush(whole_lines(self._pending))
+            return
+        for offset in range(0, len(chunk), _STEP):
+            if self._failed:
+                return
+            self._pending += chunk[offset:offset + _STEP]
+            self._flush(whole_lines(self._pending))
+            time.sleep(0)
 
     def _flush(self, upto: int) -> None:
         if upto <= 0 or self._failed:

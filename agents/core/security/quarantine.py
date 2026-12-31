@@ -85,7 +85,7 @@ _INVISIBLE_TAGS_RE = re.compile("[\U000E0000-\U000E007F]")
 
 def strip_invisible(text: str) -> str:
     """Remove Unicode TAG characters; visible text is unchanged."""
-    if not text:
+    if not text or text.isascii():
         return text
     return _INVISIBLE_TAGS_RE.sub("", text)
 

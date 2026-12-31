@@ -232,11 +232,15 @@ _TASK_VIEW_KEY = secrets.token_bytes(32)
 
 
 def _displayable_model(value):
-    from agents.core import settings_db
+    from agents.core.llm.fallback_settings import displayable_model_id
 
-    return (isinstance(value, str) and 0 < len(value) <= 256 and value.isprintable()
-            and not value.startswith(("/", "~", ".")) and "\\" not in value
-            and ":/" not in value and "${" not in value and not settings_db._looks_like_credential(value))
+    return displayable_model_id(value)
+
+
+def _model_label(value):
+    """The file name of a withheld ID (a server that names its model by path), or None."""
+    name = value.replace("\\", "/").rstrip("/").rpartition("/")[2] if isinstance(value, str) else ""
+    return name if _displayable_model(name) else None
 
 
 def _task_view(identity):
@@ -257,16 +261,22 @@ def _task_view(identity):
         backend = None
     provider = {LMStudioBackend: "lm-studio", OllamaBackend: "ollama"}.get(type(backend))
     origin = public_local_origin(backend.base_url) if provider else None
-    if any(v is not None and not _displayable_model(v) for v in [active, *(r["model"] for r in tasks)]):
-        raise AuxiliaryConfigError("unavailable task model")
     # H261: only a server on this machine may be named for a task. Nothing is contacted.
     servers = {name: public_local_origin(server_url(router_, name)) or None for name in TASK_SERVERS}
     for row in tasks:
         row["origin"] = servers[row["provider"]] if row["provider"] else origin or None
+    # One ID the view may not echo is withheld on its own; the rest stays reviewable and
+    # a withheld override stays clearable (the revision still covers the real values).
+    actual = [active, [row["model"] for row in tasks]]
+    for row in tasks:
+        if row["model"] is not None and not _displayable_model(row["model"]):
+            row.update(model=None, withheld=True, label=_model_label(row["model"]))
     view = {"profile": profile, "scope": scope, "active_model": active, "tasks": tasks,
             "provider": provider, "origin": origin or None,
             "servers": [{"provider": name, "origin": place} for name, place in servers.items()]}
-    payload = json.dumps([str(settings_db.DB_PATH), saved, view], sort_keys=True).encode()
+    if active is not None and not _displayable_model(active):
+        view.update(active_model=None, active_model_withheld=True, active_model_label=_model_label(active))
+    payload = json.dumps([str(settings_db.DB_PATH), saved, view, actual], sort_keys=True).encode()
     view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
     return view, saved
 
@@ -291,12 +301,21 @@ def _edit_task_model(identity, edit):
     else:
         return nocache_json({"error": "invalid_task_model"}, status_code=422)
     values = {"auxiliary_models": saved}
-    if validate_category("llm", values) or route_only_problems("llm", values):
+    if edit.model is None and edit.provider is None:
+        # A removal keeps part of what was read: another older choice that the write rule
+        # refuses must not keep this one from being cleared.
+        from agents.core.llm.auxiliary_text import auxiliary_models_problem
+
+        invalid = auxiliary_models_problem(saved, stored=True)
+    else:
+        invalid = validate_category("llm", values)
+    if invalid or route_only_problems("llm", values):
         return nocache_json({"error": "invalid_task_model"}, status_code=422)
-    refused = _confirm_choices(values, confirm_expensive=False, acknowledge_training=False, surface="task models",
-                               current=lambda key: get_value("llm", key))
-    if refused is not None:
-        return refused
+    if edit.model is not None or edit.provider is not None:
+        refused = _confirm_choices(values, confirm_expensive=False, acknowledge_training=False, surface="task models",
+                                   current=lambda key: get_value("llm", key))
+        if refused is not None:
+            return refused
     if put_category("llm", values) != (1, []):
         return nocache_json({"error": "review_task_models"}, status_code=409)
     return None
@@ -432,7 +451,7 @@ def _auxiliary_view(identity):
                        source="managed setting" if task in pinned else "profile")
         elif own is not None:
             row.update(provider=own["provider"] or local["provider"], model=own["model"], base_url=own["origin"] or "",
-                       auto=own["model"] is None, egress=False, provider_default=False,
+                       auto=own["model"] is None and not own.get("withheld"), egress=False, provider_default=False,
                        source=own["source"])
         else:
             row.update(_vision_row())
@@ -594,9 +613,10 @@ def _fallback_view(identity, task=None):
     # Match the primary used by local_fallback._choices, even if discovery
     # has a different display name. Never include a private endpoint path.
     primary = (getattr(router_, "_local_model", None) if task is None else _task_primary(router_, task)) or None
-    if any(not _displayable_model(row["model"]) for row in rows):
-        raise ValueError("unavailable fallback model")
-    if not _displayable_model(primary):
+    # A saved row the view may not echo is withheld and counted; the next save drops it.
+    saved_rows, rows = rows, [row for row in rows if _displayable_model(row["model"])]
+    hidden_primary = primary if primary is not None and not _displayable_model(primary) else None
+    if hidden_primary is not None:
         primary = None
     manager = getattr(router_, "model_manager", None)
     blocked = None
@@ -613,7 +633,12 @@ def _fallback_view(identity, task=None):
         view.update(_task_fallback_terms(task))
     if blocked != "no_local_route":
         view["primary_row"] = _saved_selectors(view).get(wire_model(provider, primary))
-    payload = json.dumps([str(settings_db.DB_PATH), endpoint, view], sort_keys=True).encode()
+    if hidden_primary is not None:
+        view.update(primary_withheld=True, primary_label=_model_label(hidden_primary))
+    if len(rows) != len(saved_rows):
+        view["withheld_rows"] = len(saved_rows) - len(rows)
+    payload = json.dumps([str(settings_db.DB_PATH), endpoint, view, saved_rows, hidden_primary],
+                         sort_keys=True).encode()
     view["revision"] = hmac.digest(_TASK_VIEW_KEY, payload, "sha256").hex()
     # Below the revision, as in _auxiliary_view: what happened never makes a tab stale.
     from agents.core.llm.auxiliary_routes import last_outcome

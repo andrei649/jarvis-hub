@@ -13,7 +13,8 @@ type CloudRow = { provider: string; model: string; host: string };
 type Row = LocalRow | CloudRow;
 type CloudProvider = { provider: string; name: string; host: string; models: string[] };
 type View = { profile: string; scope: string; provider: 'lm-studio' | 'ollama' | null; origin: string | null;
-  primary: string | null; primary_row?: string | null; managed: boolean; blocked: null | 'no_local_route' | 'residency_manager' | 'pinned_primary';
+  primary: string | null; primary_withheld?: boolean; primary_label?: string | null; withheld_rows?: number;
+  primary_row?: string | null; managed: boolean; blocked: null | 'no_local_route' | 'residency_manager' | 'pinned_primary';
   revision: string; rows: Row[]; resting?: Rest[]; notes?: string[];
   /* H635 — only on the list of a background task. */
   task?: string; local_only_reason?: string; sends?: string; last?: Last | null;
@@ -43,6 +44,8 @@ function validView(value: unknown): value is View {
     && (v.provider === null || v.provider === 'lm-studio' || v.provider === 'ollama')
     && (v.origin === null || typeof v.origin === 'string')
     && (v.primary === null || modelId(v.primary)) && typeof v.managed === 'boolean'
+    && (v.primary_label === undefined || v.primary_label === null || typeof v.primary_label === 'string')
+    && (v.withheld_rows === undefined || (Number.isInteger(v.withheld_rows) && v.withheld_rows > 0 && v.withheld_rows <= 4))
     && (v.blocked === null || ['no_local_route', 'residency_manager', 'pinned_primary'].includes(v.blocked ?? ''))
     && typeof v.revision === 'string' && /^[a-f0-9]{64}$/.test(v.revision)
     && Array.isArray(v.rows) && v.rows.length <= 4 && v.rows.every(validRow)
@@ -229,7 +232,12 @@ export function LocalFallbacks({ task, name }: { task?: string; name?: string } 
     {view && <>
       <p style={{ overflowWrap: 'anywhere' }}><strong>{t('Profile', 'Profil')} {view.profile}</strong> · {view.scope}<br />
         {view.provider ?? t('No local provider', 'Niciun furnizor local')} {view.origin}
-        {view.primary && <> · {t('Primary', 'Principal')}: <span style={mono}>{view.primary}</span></>}</p>
+        {view.primary && <> · {t('Primary', 'Principal')}: <span style={mono}>{view.primary}</span></>}
+        {/* A file name this page cannot show (padded with spaces, too long) is left out; saved rows can still be removed. */}
+        {!view.primary && typeof view.primary_label === 'string' && <> · {t('Primary', 'Principal')}: {modelId(view.primary_label) && <span style={mono}>{view.primary_label}</span>} ({t('full ID hidden', 'ID complet ascuns')})</>}</p>
+      {!!view.withheld_rows && <p role="status">{t(
+        `${view.withheld_rows} saved model ID(s) cannot be shown because they look like a path or a key. Saving a changed list removes them.`,
+        `${view.withheld_rows} ID-uri de model salvate nu pot fi afișate, pentru că arată ca o cale sau o cheie. Salvarea unei liste modificate le elimină.`)}</p>}
       {view.chosen && <p>{t(`${view.chosen.provider}/${view.chosen.model} is asked first, then this list, then the local model.`,
         `${view.chosen.provider}/${view.chosen.model} este întrebat primul, apoi lista, apoi modelul local.`)}</p>}
       {view.last && <p>{t('Last run', 'Ultima rulare')}: {view.last.model

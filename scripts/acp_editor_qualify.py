@@ -13,17 +13,20 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import io
 import os
 import re
 import shutil
 import subprocess  # nosec B404 - fixed argument lists, no shell
 import sys
-import tarfile
+import tempfile
 import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from agents.core import archive_safe  # noqa: E402
+
 TESTS = "tests/test_h542_two_hosts.py"
 NVIM = ("https://github.com/neovim/neovim/releases/download/v0.12.7/nvim-linux-x86_64.tar.gz",
         "bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12")
@@ -64,8 +67,14 @@ def fetch_nvim(cache: Path) -> None:
     if hashlib.sha256(data).hexdigest() != NVIM[1]:
         raise SystemExit("the Neovim download is not the pinned one; nothing was unpacked")
     shutil.rmtree(folder, ignore_errors=True)
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
-        archive.extractall(cache, filter="data")  # nosec B202 - the pinned archive, with the data filter
+    with tempfile.TemporaryDirectory(prefix=".nvim-", dir=cache) as staged:
+        arc = Path(staged) / "nvim-linux-x86_64.tar.gz"
+        arc.write_bytes(data)
+        _, members = archive_safe.tar_listing(arc, compression="gz")
+        archive_safe.extract_tar_path(arc, cache, compression="gz")
+    for name, kind, mode in members:
+        if kind == "file" and (mode & 0o111):
+            cache.joinpath(*archive_safe.normalize_member(name)).chmod(0o755)
     (cache / "nvim-linux-x86_64").rename(folder)
     mark.write_text(NVIM[1], encoding="ascii")
 

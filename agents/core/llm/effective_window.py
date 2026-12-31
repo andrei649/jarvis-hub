@@ -345,6 +345,8 @@ def note_refused_size(provider: str, model: str | None, text: str) -> None:
         while len(_ceilings) > _KEPT:
             _ceilings.pop(next(iter(_ceilings)))
         _asked.clear()       # the server may have loaded the model anew: ask it before the next message
+    # FP: logs the provider, model ID, and integer token budget only, no token material.
+    # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
     logger.info('%s refused a request to %s as too long; older messages are compacted for %d tokens now',
                 provider, model, max(_LEAST_CEILING, tokens))
 

@@ -28,7 +28,7 @@ import threading
 import time
 import uuid
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -373,8 +373,10 @@ class KernelRefused(IntakeRefused):
 
 def broker_refusal(exc: Exception) -> dict:
     """What a broker answers when its card was not queued: ``enqueue_failed``, or the intake's
-    own refusal with its reason (H676, a kernel denial)."""
-    return intake_refusal(exc) if isinstance(exc, IntakeRefused) else {"reason": "enqueue_failed"}
+    own refusal with its reason (H676, a kernel denial, or a broken/unkeyed mediation chain)."""
+    if isinstance(exc, (IntakeRefused, TaskQueueError)):
+        return intake_refusal(exc)
+    return {"reason": "enqueue_failed"}
 
 
 def kernel_refusal(reason: str) -> dict:
@@ -555,6 +557,7 @@ class TaskQueue:
         *,
         mediation_mode: str = "off",
         mediation_signer: DetachedHMACSigner | None = None,
+        mediation_legacy_signers: Iterable[DetachedHMACSigner] = (),
         mediation_head_anchor: MonotonicHeadAnchor | None = None,
         mediation_classifier: Callable[[str], object] | None = None,
         mediation_scope: str = "autonomy.queue",
@@ -585,6 +588,10 @@ class TaskQueue:
             raise ValueError("mediation mode must be off, enforce, or hold")
         self.mediation_mode = mode
         self._mediation_signer = mediation_signer or DetachedHMACSigner(None)
+        self._mediation_legacy_signers = tuple(
+            s for s in mediation_legacy_signers if isinstance(s, DetachedHMACSigner)
+        )
+        self._mediation_key_mismatch = False
         self._owner_once_key = object()
         self._owner_once_claims: dict[int, OwnerOnceClaim] = {}
         self._mediation_head_anchor = mediation_head_anchor or MonotonicHeadAnchor(None, None)
@@ -1044,8 +1051,15 @@ class TaskQueue:
                         and local_head.event_count == 0
                         and self._mediation_head_anchor.advance(None, local_head)
                     )
+                if not anchor_matches and local_head is None and anchored_head is not None:
+                    anchor_matches = self._try_transition_mediation_key_epoch_locked(anchored_head)
                 if not anchor_matches:
-                    self._mark_mediation_integrity_broken_locked()
+                    if self._looks_like_missing_or_changed_audit_key_locked(anchored_head):
+                        # Fail closed for this run without erasing the stored signature on disk,
+                        # so restoring the installation's NERVA_AUDIT_KEY recovers cleanly.
+                        self._mediation_key_mismatch = True
+                    else:
+                        self._mark_mediation_integrity_broken_locked()
         self._conn.commit()
         if self.mediation_mode in {"enforce", "hold"}:
             self.scan_unmediated_tasks()
@@ -1146,7 +1160,10 @@ class TaskQueue:
             return 0, ZERO_HASH, 0
         return int(row["sequence"]), str(row["event_hash"]), int(row["event_count"])
 
-    def _local_mediation_head_locked(self) -> MediationHead | None:
+    def _local_mediation_head_locked(
+        self, signer: DetachedHMACSigner | None = None
+    ) -> MediationHead | None:
+        active_signer = self._mediation_signer if signer is None else signer
         state = self._conn.execute("SELECT * FROM task_mediation_state WHERE id=1").fetchone()
         if state is None or int(state["integrity_broken"]) != 0 or int(state["version"]) != 1:
             return None
@@ -1161,7 +1178,7 @@ class TaskQueue:
             int(state["last_sequence"]) == sequence
             and str(state["last_event_hash"]) == event_hash
             and int(state["event_count"]) == count
-            and self._mediation_signer.verify(canonical_json(payload), state["signature"])
+            and active_signer.verify(canonical_json(payload), state["signature"])
         ):
             return None
         try:
@@ -1174,6 +1191,98 @@ class TaskQueue:
             )
         except ValueError:
             return None
+
+    def _looks_like_missing_or_changed_audit_key_locked(
+        self, anchored_head: MediationHead | None
+    ) -> bool:
+        """True when DB state, head file, and hash linkage agree, and only HMAC verification
+        failed (for example ``NERVA_AUDIT_KEY`` was removed or changed)."""
+        if anchored_head is None:
+            return False
+        state = self._conn.execute("SELECT * FROM task_mediation_state WHERE id=1").fetchone()
+        if state is None or int(state["integrity_broken"]) != 0 or int(state["version"]) != 1:
+            return False
+        sequence, event_hash, count = self._current_mediation_head_locked()
+        if not (
+            int(state["last_sequence"]) == sequence == anchored_head.last_sequence
+            and str(state["last_event_hash"]) == event_hash == anchored_head.last_event_hash
+            and int(state["event_count"]) == count == anchored_head.event_count
+            and str(state["signature"]) == anchored_head.signature
+        ):
+            return False
+        rows = self._conn.execute(
+            "SELECT * FROM task_mediation_events ORDER BY sequence"
+        ).fetchall()
+        fields = MediationEvent.__dataclass_fields__
+        previous = ZERO_HASH
+        for idx, row in enumerate(rows, start=1):
+            try:
+                ev = MediationEvent.from_dict({name: row[name] for name in fields})
+            except ValueError:
+                return False
+            if (
+                ev.sequence != idx
+                or ev.previous_event_hash != previous
+                or canonical_digest(ev.core_dict()) != ev.event_hash
+            ):
+                return False
+            previous = ev.event_hash
+        return previous == event_hash
+
+    def _try_transition_mediation_key_epoch_locked(
+        self, anchored_head: MediationHead
+    ) -> bool:
+        """When ``NERVA_AUDIT_KEY`` is added to an installation whose pre-key chain verifies
+        intact under its persisted file key, append a signed ``key_epoch`` boundary."""
+        if not self._mediation_legacy_signers:
+            return False
+        for legacy in self._mediation_legacy_signers:
+            snapshot = self._validated_mediation_snapshot_locked(signer=legacy)
+            if snapshot is None:
+                continue
+            legacy_head, events = snapshot
+            if legacy_head != anchored_head:
+                continue
+            # Never downgrade a chain that already transitioned to an explicit key epoch.
+            if any(ev["outcome"] == "key_epoch" for ev in events):
+                continue
+            if legacy_head.last_sequence == 0 and not events:
+                payload = self._mediation_state_payload(
+                    last_sequence=0,
+                    last_event_hash=ZERO_HASH,
+                    event_count=0,
+                    integrity_broken=0,
+                )
+                signature = self._mediation_signer.sign(canonical_json(payload))
+                if signature is None:
+                    return False
+                replacement = MediationHead(
+                    version=1,
+                    last_sequence=0,
+                    last_event_hash=ZERO_HASH,
+                    event_count=0,
+                    signature=signature,
+                )
+                updated = self._conn.execute(
+                    """UPDATE task_mediation_state
+                          SET signature=?
+                        WHERE id=1 AND version=1 AND last_sequence=0
+                          AND last_event_hash=? AND event_count=0
+                          AND integrity_broken=0 AND signature=?""",
+                    (signature, ZERO_HASH, legacy_head.signature),
+                )
+                if updated.rowcount != 1:
+                    return False
+                return self._mediation_head_anchor.advance(legacy_head, replacement)
+            self._append_mediation_event_locked(
+                outcome="key_epoch",
+                task_id=0,
+                enqueue_id=str(uuid.uuid4()),
+                receipt=None,
+                verified_state=legacy_head,
+            )
+            return True
+        return False
 
     def _initialize_mediation_state_locked(
         self, *, broken: bool, uninitialized: bool = False
@@ -1205,9 +1314,10 @@ class TaskQueue:
         )
 
     def _validated_mediation_snapshot_locked(
-        self,
+        self, *, signer: DetachedHMACSigner | None = None
     ) -> tuple[MediationHead, list[dict[str, object]]] | None:
         """Authenticate the global head and reconcile all executable evidence."""
+        active_signer = self._mediation_signer if signer is None else signer
 
         rows = self._conn.execute(
             "SELECT * FROM task_mediation_events ORDER BY sequence"
@@ -1216,13 +1326,17 @@ class TaskQueue:
             """SELECT id, mediation_enqueue_id, mediation_execution_id
                  FROM tasks WHERE mediation_enqueue_id IS NOT NULL"""
         ).fetchall()
-        local_head = self._local_mediation_head_locked()
+        local_head = self._local_mediation_head_locked(signer=active_signer)
         if local_head is None or self._mediation_head_anchor.read() != local_head:
             return None
 
         fields = MediationEvent.__dataclass_fields__
         events = [{name: row[name] for name in fields} for row in rows]
-        if events and not verify_event_chain(self._mediation_signer, events):
+        if events and not verify_event_chain(
+            active_signer,
+            events,
+            legacy_signers=self._mediation_legacy_signers if signer is None else (),
+        ):
             return None
 
         task_by_id = {int(row["id"]): row for row in task_rows}
@@ -1331,6 +1445,17 @@ class TaskQueue:
             "enqueue_revision": enqueue_revision,
         }
 
+    def _invalid_mediation_head_error(self) -> TaskQueueError:
+        if self._mediation_key_mismatch:
+            return TaskQueueError(
+                "mediation chain head is invalid — restore the NERVA_AUDIT_KEY this installation "
+                "ran with and restart Nerva (check `nerva doctor`, row task_mediation)"
+            )
+        return TaskQueueError(
+            "mediation chain head is invalid — check `nerva doctor` (row task_mediation) "
+            "and verify NERVA_AUDIT_KEY matches the key that sealed this installation"
+        )
+
     def _append_mediation_event_locked(
         self,
         *,
@@ -1344,7 +1469,7 @@ class TaskQueue:
         if verified_state is None:
             snapshot = self._validated_mediation_snapshot_locked()
             if snapshot is None:
-                raise TaskQueueError("mediation chain head is invalid")
+                raise self._invalid_mediation_head_error()
             verified_state = snapshot[0]
         sequence = verified_state.last_sequence + 1
         previous_hash = verified_state.last_event_hash
@@ -2278,7 +2403,7 @@ class TaskQueue:
                 self._conn.execute("BEGIN IMMEDIATE")
                 snapshot = self._validated_mediation_snapshot_locked()
                 if snapshot is None:
-                    raise TaskQueueError("mediation chain head is invalid")
+                    raise self._invalid_mediation_head_error()
                 verified_state = snapshot[0]
                 duplicate = self._conn.execute(
                     "SELECT 1 FROM tasks WHERE mediation_enqueue_id=?",

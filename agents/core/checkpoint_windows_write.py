@@ -103,6 +103,7 @@ class _WinCheckpointApi:
         self.c, self.w = ctypes, w
         self.k = ctypes.WinDLL("kernel32", use_last_error=True)
         self.n = ctypes.WinDLL("ntdll", use_last_error=True)
+        self.a = ctypes.WinDLL("advapi32", use_last_error=True)
 
         class Unicode(ctypes.Structure):
             _fields_ = [
@@ -219,6 +220,12 @@ class _WinCheckpointApi:
         self.n.NtSetInformationFile.restype = ctypes.c_long
         self.n.RtlNtStatusToDosError.argtypes = (w.ULONG,)
         self.n.RtlNtStatusToDosError.restype = w.ULONG
+        self.a.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = (
+            w.LPCWSTR, w.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.DWORD),
+        )
+        self.a.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = w.BOOL
+        self.k.LocalFree.argtypes = (ctypes.c_void_p,)
+        self.k.LocalFree.restype = ctypes.c_void_p
 
     def close(self, handle: int | None) -> None:
         if handle is not None:
@@ -287,6 +294,7 @@ class _WinCheckpointApi:
         options: int,
         file_attrs: int = _NORMAL_ATTR,
         allow_reparse_open: bool = True,
+        private: bool = False,
     ) -> int:
         if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
             raise OSError(errno.EINVAL, "invalid component")
@@ -296,16 +304,30 @@ class _WinCheckpointApi:
         text = self.c.create_unicode_buffer(name)
         counted = self.Unicode(len(encoded), len(encoded) + 2, self.c.cast(text, self.c.c_void_p))
         obj_flags = 0x40 if allow_reparse_open else self._OBJ_DONT_REPARSE
-        attr = self.ObjAttr(
-            self.c.sizeof(self.ObjAttr), parent, self.c.pointer(counted),
-            obj_flags, None, None,
-        )
-        io, result = self.IoStatus(), self.w.HANDLE()
-        status = self.n.NtCreateFile(
-            self.c.byref(result), access, self.c.byref(attr), self.c.byref(io),
-            None, file_attrs, self._SHARE_ALL, disposition,
-            options | self._SYNC_OPEN_REPARSE, None, 0,
-        )
+        descriptor = self.c.c_void_p()
+        if private:
+            # A created object never inherits the parent's ACL: protected DACL, owner
+            # is this user, full access for this user, SYSTEM and Administrators only.
+            sid = _private_fs().api._current_sid()
+            sddl = f"O:{sid}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})"
+            if not self.a.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl, 1, self.c.byref(descriptor), None
+            ):
+                raise OSError(errno.EACCES, f"private descriptor failed ({self.c.get_last_error()})")
+        try:
+            attr = self.ObjAttr(
+                self.c.sizeof(self.ObjAttr), parent, self.c.pointer(counted),
+                obj_flags, descriptor.value, None,
+            )
+            io, result = self.IoStatus(), self.w.HANDLE()
+            status = self.n.NtCreateFile(
+                self.c.byref(result), access, self.c.byref(attr), self.c.byref(io),
+                None, file_attrs, self._SHARE_ALL, disposition,
+                options | self._SYNC_OPEN_REPARSE, None, 0,
+            )
+        finally:
+            if descriptor.value:
+                self.k.LocalFree(descriptor)
         if status >= 0:
             return int(result.value)
         code = status & 0xFFFFFFFF
@@ -470,6 +492,25 @@ def api() -> _WinCheckpointApi:
     return _WinCheckpointApi()
 
 
+@lru_cache(maxsize=1)
+def _private_fs():
+    from .checkpoint_windows_fs import WindowsHistoryFs
+
+    return WindowsHistoryFs()
+
+
+def verify_private_handle(handle: int) -> None:
+    """Refuse (OSError) unless ``WindowsHistoryFs.verify_private_acl`` accepts the object.
+
+    The handle needs READ_CONTROL. Accepted: owned by this user, protected DACL whose
+    allow-only ACEs name this user, SYSTEM or Administrators; nothing inherited.
+    """
+    from .checkpoint_windows_fs import HeldHandle
+
+    fs = _private_fs()
+    fs.verify_private_acl(HeldHandle(fs.api, handle, fs.api.stamp(handle)))
+
+
 def close_handle(handle: int | None) -> None:
     api().close(handle)
 
@@ -482,17 +523,20 @@ def listdir_handle(handle: int) -> list[str]:
     return api().listdir(handle)
 
 
-def open_dir_child(parent: int, name: str, *, create: bool) -> int | None:
+def open_dir_child(parent: int, name: str, *, create: bool, private: bool = False) -> int | None:
+    """Open (or create) one directory; ``private`` creates it with a protected owner-only
+    ACL and adds READ_CONTROL so the caller can ``verify_private_handle`` it."""
     a = api()
     # Read/traverse only so existing system ancestors (e.g. C:\Users) open under non-admin tokens.
-    dir_access = 0x1 | 0x20 | 0x80 | 0x100000
+    dir_access = 0x1 | 0x20 | 0x80 | 0x100000 | (0x20000 if private else 0)
     try:
         h = a.nt_open(parent, name, access=dir_access, disposition=1, options=0x1)
     except FileNotFoundError:
         if not create:
             return None
         with contextlib.suppress(FileExistsError):
-            created = a.nt_open(parent, name, access=dir_access, disposition=2, options=0x1, file_attrs=0x10)
+            created = a.nt_open(parent, name, access=dir_access, disposition=2, options=0x1,
+                                file_attrs=0x10, private=private)
             a.close(created)
         h = a.nt_open(parent, name, access=dir_access, disposition=1, options=0x1)
     try:
@@ -783,7 +827,8 @@ def win_read_payload_file(
 ) -> tuple[bytes, WinStat] | None:
     a = api()
     try:
-        h = a.nt_open(parent, name, access=0x1 | 0x80 | 0x100000, disposition=1, options=0)
+        # FILE_READ_DATA | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE
+        h = a.nt_open(parent, name, access=0x1 | 0x80 | 0x20000 | 0x100000, disposition=1, options=0)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -792,6 +837,8 @@ def win_read_payload_file(
         before = a.fstat(h)
         if before.is_reparse or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.delete_pending:
             raise refusal_cls("asset_invalid")
+        # Payload assets are owner-private, like the POSIX 0o600 / owner check.
+        verify_private_handle(h)
         if before.st_size > cap or before.st_size < 0:
             raise refusal_cls("asset_too_large")
         data = a.read_up_to(h, before.st_size + 1)
@@ -829,7 +876,7 @@ def win_install_payload_file(
     temporary = ".nerva-payload-" + secrets.token_hex(16)
     access = 0x80000000 | 0x40000000 | 0x10000 | 0x100000
     try:
-        h = a.nt_open(parent, temporary, access=access, disposition=2, options=0x40)
+        h = a.nt_open(parent, temporary, access=access, disposition=2, options=0x40, private=True)
     except OSError as exc:
         raise refusal_cls("asset_write_failed") from exc
     published = False

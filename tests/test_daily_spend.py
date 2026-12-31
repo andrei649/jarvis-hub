@@ -129,3 +129,59 @@ def test_two_processes_accumulate_without_lost_updates(tmp_path):
     report = cost_tracker.daily_report()
     assert report["rows"][0]["calls"] == 24
     assert report["rows"][0]["usage_source_unknown_calls"] == 24
+
+
+def test_many_mixed_model_calls_never_trip_the_consistency_check(monkeypatch):
+    """The day total follows its rows, so ordinary rounding is never a meter failure."""
+    import random
+
+    monkeypatch.setattr(cost_tracker, "_today", lambda: "2026-12-09")
+    # The 9,000 calls stay in memory (the locks are real); the next test reads a store.
+    monkeypatch.setattr(cost_tracker, "_current_unlocked", cost_tracker._load_unlocked)
+    monkeypatch.setattr(cost_tracker, "_save_unlocked", lambda: None)
+    models = (("gpt-4o-mini", "cloud-compatible"), ("gemini-2.5-flash", "cloud-flash"),
+              ("claude-sonnet-4-5", "claude"))
+    final = []
+    for seed in range(30):
+        cost_tracker.reset()
+        rng = random.Random(seed)
+        for call in range(1, 301):
+            model, route = rng.choice(models)
+            cost_tracker.record("writer", rng.randint(500, 9000), rng.randint(50, 1500), model, route)
+            try:
+                report = cost_tracker.daily_report()
+            except cost_tracker.CostMeterUnavailable:
+                pytest.fail(f"seed {seed}: the meter became unavailable after {call} calls")
+        final.append(report)
+    for report in final:
+        assert sum(row["calls"] for row in report["rows"]) == 300
+        assert report["cost_usd"] == report["today_usd"] == round(
+            sum(row["cost_usd"] for row in report["rows"]), 6)
+        assert report["legacy_usd"] == 0
+
+
+def test_a_day_stored_with_rounding_drift_stays_readable(tmp_path, monkeypatch):
+    """A ledger written while the total and the rows were rounded apart still loads."""
+    monkeypatch.setattr(cost_tracker, "_today", lambda: "2026-12-09")
+    row = {"calls": 12, "input_tokens": 60_000, "output_tokens": 6_000, "cost_usd": 0.01217,
+           "unpriced_calls": 0, "usage_source_unknown_calls": 12}
+
+    def store(total):
+        cost_tracker.reset()
+        (tmp_path / "cost_usage.json").write_text(json.dumps({
+            "agents": {}, "sessions": {}, "daily": {"2026-12-09": total},
+            "daily_rows": {"2026-12-09": {
+                json.dumps(["cloud-flash", "gemini-2.5-flash", "cloud"]): row}}}), encoding="utf-8")
+        cost_tracker._state["loaded"] = False
+
+    store(0.012169)
+    report = cost_tracker.daily_report()
+    assert report["cost_usd"] == report["today_usd"] == 0.01217 and report["legacy_usd"] == 0
+    assert cost_tracker.spend_today_usd() == 0.01217
+    cost_tracker.record("writer", 1_000_000, 0, "claude-sonnet", "claude")
+    assert cost_tracker.daily_report()["today_usd"] == 2.01217
+    store(0.01)
+    with pytest.raises(cost_tracker.CostMeterUnavailable):
+        cost_tracker.daily_report()
+    with pytest.raises(cost_tracker.CostMeterUnavailable):
+        cost_tracker.spend_today_usd()

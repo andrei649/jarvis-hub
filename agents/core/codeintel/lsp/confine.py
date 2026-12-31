@@ -107,8 +107,13 @@ def child_env(state_dir: Path, *, extra_path: tuple[Path, ...] = (),
     home = state_dir / "home"
     cache = state_dir / "cache"
     tmp = state_dir / "tmp"
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     for directory in (home, cache, tmp):
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "nt":
+            # Inherit state_dir's 0o700 + AppContainer ACL; mode=0o700 on Windows sets a protected DACL.
+            directory.mkdir(parents=True, exist_ok=True)
+        else:
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     env.update({
         "HOME": str(home), "XDG_CACHE_HOME": str(cache), "XDG_CONFIG_HOME": str(home / ".config"),
         "XDG_DATA_HOME": str(home / ".local" / "share"), "TMPDIR": str(tmp),

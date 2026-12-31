@@ -750,8 +750,9 @@
 }
 @media (max-width: 1099px) {
   .n-composer__means { display: none; }
-  /* Home is one column and the page scrolls: nothing has to give way */
-  .n-talk--home .n-talk__body { flex: 1 1 auto; }
+  /* Home is one column and the page scrolls: nothing in the composer has to give way, while the
+     transcript itself caps its height and scrolls as a region (matching the docket's 80vh cap). */
+  .n-talk--home .n-talk__body { flex: 1 1 auto; max-height: 65vh; }
   .n-composer-wrap--home > .n-composer__above { display: contents; }
   .n-composer-wrap--home .n-composer { flex: none; }
 }

@@ -239,6 +239,8 @@ class SecretBroker:
             except SecretStoreError:
                 if strict:
                     raise
+                # FP: logs the secret key name only, never its value.
+                # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
                 logger.warning("secret %r could not be decrypted — skipping", name)
                 value = None
             if value and not is_reference(value):       # H272: an entry may name another one

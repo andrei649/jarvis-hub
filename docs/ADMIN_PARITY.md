@@ -5,26 +5,26 @@ What only the owner may do, on the web pages and with `nerva` in a terminal, and
 two still lacks. Nerva's tests hold this list against the running program: they fail when an
 action is missing here, when a command named here is gone, and when a page no longer has its side.
 
-The hub takes 578 kinds of request that change something and that it takes from the owner alone.
-332 can be made in both places, 224 only on a page and 16 only in a terminal;
-6 come from another program or are sent by hand. What a guest may ask for too is not listed.
+The hub takes 594 kinds of request that change something and that it takes from the owner alone.
+336 can be made in both places, 229 only on a page and 18 only in a terminal;
+11 come from another program or are sent by hand. What a guest may ask for too is not listed.
 
 | Area | Actions | In both | Only on a page | Only in a terminal |
 |---|---|---|---|---|
 | Emergency stop and hard limits | 4 | 2 | 2 | 0 |
-| Approvals and what Nerva may do alone | 15 | 9 | 6 | 0 |
+| Approvals and what Nerva may do alone | 16 | 9 | 6 | 1 |
 | Settings | 18 | 8 | 10 | 0 |
 | Keys and connected services | 21 | 14 | 7 | 0 |
 | Who may sign in | 6 | 1 | 5 | 0 |
 | Accounts you sign in to | 19 | 15 | 3 | 1 |
 | Models and providers | 41 | 34 | 5 | 1 |
-| Conversations | 27 | 14 | 10 | 3 |
+| Conversations | 33 | 15 | 10 | 3 |
 | Logs, use, cost and the audit record | 7 | 1 | 4 | 1 |
 | Scheduled jobs | 20 | 15 | 5 | 0 |
 | Boards and projects | 42 | 29 | 11 | 2 |
 | Agents | 24 | 8 | 16 | 0 |
 | Skills | 53 | 33 | 18 | 2 |
-| Extensions and packages | 21 | 9 | 11 | 1 |
+| Extensions and packages | 23 | 12 | 10 | 1 |
 | MCP servers | 26 | 24 | 2 | 0 |
 | Webhooks | 9 | 8 | 1 | 0 |
 | Hooks | 5 | 5 | 0 | 0 |
@@ -36,8 +36,8 @@ The hub takes 578 kinds of request that change something and that it takes from 
 | Other hubs and devices | 62 | 39 | 20 | 0 |
 | Code, files and programs | 35 | 8 | 27 | 0 |
 | Browser and desktop control | 16 | 6 | 10 | 0 |
-| Editors and other agent programs | 12 | 3 | 5 | 4 |
-| Workflows, workshop and media | 19 | 0 | 19 | 0 |
+| Editors and other agent programs | 13 | 3 | 5 | 5 |
+| Workflows, workshop and media | 25 | 0 | 25 | 0 |
 | Companions | 9 | 9 | 0 | 0 |
 | Payments and accounts | 5 | 0 | 5 | 0 |
 
@@ -108,6 +108,7 @@ To look, in a terminal: `nerva approvals list`, `nerva approvals mode`, `nerva a
 |---|---|---|---|
 | Answer the card of a tool that waits | `nerva approvals accept` | the hub | yes |
 | Answer a card | `nerva approvals accept` | the hub | yes |
+| Hold the sudo password for one waiting command | `nerva approvals accept` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Allow the same command again, for a time | `nerva approvals consent` | the hub | yes |
 | Ask for a rule about one terminal command | `nerva approvals allow` | the hub | yes |
 | Set how much runs without asking | `nerva approvals mode` | the hub | yes |
@@ -141,7 +142,7 @@ To look, in a terminal: `nerva config list`, `nerva config get`, `nerva config e
 ### Keys and connected services
 
 Pages: `/v2/console/integrations`, `/v2/console/secrets`  
-To look, in a terminal: `nerva secrets list`, `nerva config env --credentials`
+To look, in a terminal: `nerva backends`, `nerva secrets list`, `nerva config env --credentials`
 
 | Action | In a terminal | Asks | On a page |
 |---|---|---|---|
@@ -257,6 +258,7 @@ To look, in a terminal: `nerva sessions history`, `nerva sessions list`, `nerva 
 
 | Action | In a terminal | Asks | On a page |
 |---|---|---|---|
+| End everything a conversation has running and archive it | `nerva sessions close` | the hub | yes |
 | Find messages in retained native, archived and imported conversations | `nerva sessions search` | the hub | yes |
 | Go on from a conversation in a new one | `nerva sessions continue` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Work in a git worktree of the project | `nerva chat --worktree` | the hub | no: the page gets the same result through other requests |
@@ -278,6 +280,8 @@ To look, in a terminal: `nerva sessions history`, `nerva sessions list`, `nerva 
 **No command yet:** mark a reply as read; see which older messages a cloud model would get.
 
 **Sent by the page itself while you use it:** attach a file; attach a picture that a message names; drop the attached files; drop one of them; ready a picture for a cloud model; ask about it; drop the pictures of a chat; drop one of them.
+
+**Neither a page nor a command; another program sends it, or you by hand:** start a long agent run and get its id at once; stop such a run at the next safe point; guide its next step without approving anything; answer or decline a question of that run; decide an approval card that the run asked for.
 
 ### Logs, use, cost and the audit record
 
@@ -443,12 +447,15 @@ To look, in a terminal: `nerva extensions list`, `nerva extensions show`
 | Look for a newer commit of a source | `nerva extensions source refresh` | the hub | yes |
 | Stop offering what a source lists | `nerva extensions source remove` | the hub | yes |
 | Remove an extension with its agreement, its tools and every version of it | `nerva extensions remove` | the hub | yes |
+| Go back to a kept earlier version of an extension | `nerva extensions rollback` | the hub | yes |
+| Allow what an update of Nerva added to a shipped plugin | `nerva plugins review` | the hub | yes |
 | Prove a consented descriptor in the sandbox and expose its tools and commands | `nerva extensions activate` | the hub | yes |
 | Agree to exactly what a descriptor declares, or withdraw it | `nerva extensions consent` | the hub | yes |
 | Verify an author's extension in the sandbox and queue its install card | `nerva extensions install` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Switch a built-in connection on or off | `nerva config set` | this computer | yes |
+| Switch a UI plugin, or one of its permissions, on or off | `nerva plugins off` | the hub | yes |
 
-**No command yet:** read the files of a UI plugin before you install it; ask to install that UI plugin (an approval card); switch a UI plugin, or one of its permissions, on or off; remove a UI plugin; look for a package that fills a gap; approve or refuse a package; make the key that signs packages; withdraw a package; go back to its earlier version; clear old entries of the package record.
+**No command yet:** read the files of a UI plugin before you install it; ask to install that UI plugin (an approval card); remove a UI plugin; look for a package that fills a gap; approve or refuse a package; make the key that signs packages; withdraw a package; go back to its earlier version; clear old entries of the package record.
 
 **Sent by the page itself while you use it:** open the frame of a UI plugin.
 
@@ -711,6 +718,7 @@ To look, in a terminal: `nerva outside list`, `nerva outside show`
 | Open a conversation for an editor | `nerva acp` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Close it | `nerva acp` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Keep it open | `nerva acp` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
+| Set read-only or default mode from the editor | `nerva acp` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Add a server the editor brings | `nerva acp` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Add another agent program | `nerva outside add` | the hub | yes |
 
@@ -723,9 +731,9 @@ To look, in a terminal: `nerva outside list`, `nerva outside show`
 Pages: `/v2/console/workflows`, `/v2/console/workflow-builder`, `/v2/workshop`, `/v2/console/media-director`, `/v2/console/images`, `/v2/console/ambient-watch`, `/v2/console/support-voice`, `/v2/console/integrations`  
 To look, in a terminal: only on the page
 
-**No command yet:** make a workflow; change it; delete it; see what a project hand-over holds; add a screen or a speaker; remove it; stop a picture that waits or is being made; ask once more for a picture that did not come; watch something in the background; change that; stop it; ask for a program that speaks or listens; register a picture, video or search program of your own; choose it for web search or video, after agreeing to what it receives; remove it.
+**No command yet:** make a workflow; change it; delete it; see what a project hand-over holds; add a screen or a speaker; remove it; end a paired screen's key so it goes dark; stop a picture that waits or is being made; ask once more for a picture that did not come; watch something in the background; change that; stop it; ask for a program that speaks or listens; unpair a room satellite and close its connection; download and check a wake word model; delete a wake word model that was set up; register a picture, video or search program of your own; choose it for web search or video, after agreeing to what it receives; remove it.
 
-**Needs the page: a file, a picture or a code to show there:** look into such a file; import it; look into a Blender file; save a model for Blender.
+**Needs the page: a file, a picture or a code to show there:** look into such a file; import it; look into a Blender file; save a model for Blender; add a screen, or get a new code to pair one; pair a room satellite; its key is shown once.
 
 ### Companions
 

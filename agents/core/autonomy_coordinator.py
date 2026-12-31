@@ -2215,7 +2215,17 @@ class AutonomyCoordinator:
 
         processes = getattr(self._orch, "processes", None)
         if processes is None:
-            processes = Processes(estop=is_engaged)
+            def _process_stop(row) -> str:
+                if is_engaged():
+                    return "estop"
+                kill = getattr(self._orch, "kill_switch", None)
+                if kill is not None:
+                    agent = str((row.get("agent") if isinstance(row, dict) else "") or "").strip()
+                    if kill.is_halted(agent or "global"):
+                        return "kill_switch"
+                return ""
+
+            processes = Processes(estop=_process_stop)
             bind_external_orchestrator_attribute(self._orch, "processes", processes)
         processes.on_ready.append(partial(note_server, self._orch))
         processes.on_end.append(partial(note_server, self._orch))

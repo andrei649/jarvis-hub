@@ -60,7 +60,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
         "ca-bundle.pem", "token_vocabulary.tiktoken",
         "verify/evidence.db", "subagents/spawns.jsonl", "environments/target-audit.jsonl", "hooks/run",
         "autonomy/tech_scout.json", "profile_import.json", "activation.json",
-        "soul_versions.json", "learning/skill_usage.json",
+        "soul_versions.json", "learning/skill_usage.json", "plugins/permissions.json",
         *_tables("settings.db", "settings_migrations settings_resets settings_meta provider_choice_epoch "
                                 "skill_switch_revision skill_switch_requests skill_switch_receipts skill_switch_events"),
         *_tables("missions.db", "mission_events"), *_tables("outbound_webhooks.db", "deliveries"),
@@ -69,7 +69,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
         *_tables("autonomy.db",
                  "approval_judgement_revisions approval_judgements capability_outcomes chat_approval_origins "
                  "chat_approval_retention chat_approval_tasks chat_guardian_denial_tallies file_mutation_outcomes "
-                 "h487_consent_decisions h487_consent_state preferences subagent_delegations task_answer_responders "
+                 "h487_consent_decisions h487_consent_state owner_card_events preferences subagent_delegations task_answer_responders "
                  "task_approval_expiry_effects task_approval_expiry_state task_approval_group_state "
                  "task_approval_groups task_approval_promotion_effects task_ask_context task_consent_proofs "
                  "task_consent_sources task_mediation_events task_mediation_state task_owner_once "

@@ -231,9 +231,11 @@ def hold_unreviewed(gate: PermissionGate) -> None:
                        ", ".join(words(item) for item in extra))
 
 
-def record_first_start(gate: PermissionGate) -> None:
+def record_first_start(gate: PermissionGate | None) -> None:
     """When a hub starts its plugins for the first time: what they ask for now is what the owner has. A
     command that only looks at a hub does not come here, nor does safe mode."""
+    if gate is None:
+        return
     path = _path()
     if gate.review_store or path.exists():
         return

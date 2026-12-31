@@ -849,9 +849,24 @@ def said(hub, chat):
     return [turn["content"] for turn in view["turns"] if turn["role"] == "user"]
 
 
-def answer_where(chat):
+def cursor_row(text: str) -> int:
+    if os.name == "nt":
+        text = re.sub(r"\x1b\]0;[^\x07]*\x07|\x1b\[\d*X", "", text)
+        text = re.sub(r"\x1b\[(\d+);(\d+)H",
+                      lambda m: "\x1b[H" + "\n" * (int(m[1]) - 1) + (f"\x1b[{int(m[2]) - 1}C" if int(m[2]) > 1 else ""),
+                      text)
+        text = re.sub(r"\x1b\[(\d*)G",
+                      lambda m: "\r" + (f"\x1b[{int(m[1] or 1) - 1}C" if int(m[1] or 1) > 1 else ""),
+                      text)
+    screen = Screen(160, 40)
+    screen.write(text)
+    return screen.row
+
+
+def answer_where(chat, before: int = 0, col: int = 0):
     """What a terminal says when it is asked where the cursor is; the console of Windows answers itself."""
     if os.name == "nt":
+        until(lambda: f";{col + 1}H" in chat.text[before:], said=lambda: chat.screen)
         return
     until(lambda: L.WHERE in chat.text, said=lambda: chat.screen)
     screen = Screen(160, 40)
@@ -877,10 +892,9 @@ def test_the_keys_and_the_mouse_in_the_program_while_an_answer_is_written(hub, t
         chat.shows("nerva (running)> ")
         chat.type("hello world")
         chat.shows("hello world")
-        row = Screen(160, 40)
-        row.write(chat.text)
-        chat.type(click(row.row, len("nerva (running)> hello")).decode())
-        answer_where(chat)
+        row, col, before = cursor_row(chat.text), len("nerva (running)> hello"), len(chat.text)
+        chat.type(click(row, col).decode())
+        answer_where(chat, before, col)
         chat.type(", dear")
         chat.shows("hello, dear world")
         hub.model.go.set()
@@ -908,7 +922,36 @@ def test_the_program_is_suspended_like_any_other_and_comes_back_with_the_draft(h
 
     hub.model.play(["Here."])
     chat = Chat(hub, tmp_path, from_a_shell=True)
-    chat._argv[2] = ('set -m; echo READY; read _; "$@"; echo "STOPPED"; read _; fg >/dev/null; echo "ENDED $?"; read _')
+    # macOS /bin/sh is Bash 3.2 --posix, where `set -m` inside `-c` is a no-op (`if (interactive_shell)`),
+    # leaving the child in the session leader's orphaned process group so XNU discards SIGTSTP. Drive real
+    # POSIX job control (dedicated pgrp + tcsetpgrp + WUNTRACED + SIGCONT) identically on Linux and macOS.
+    shell = (
+        "import contextlib, os, signal, sys\n"
+        "for s in (signal.SIGTTOU, signal.SIGTTIN, signal.SIGTSTP):\n"
+        "    signal.signal(s, signal.SIG_IGN)\n"
+        "me = os.getpgrp()\n"
+        "print('READY', flush=True); sys.stdin.readline()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    os.setpgid(0, 0)\n"
+        "    os.tcsetpgrp(0, os.getpid())\n"
+        "    for s in (signal.SIGTTOU, signal.SIGTTIN, signal.SIGTSTP):\n"
+        "        signal.signal(s, signal.SIG_DFL)\n"
+        "    os.execvp(sys.argv[1], sys.argv[1:])\n"
+        "with contextlib.suppress(OSError):\n"
+        "    os.setpgid(pid, pid)\n"
+        "_, status = os.waitpid(pid, os.WUNTRACED)\n"
+        "os.tcsetpgrp(0, me)\n"
+        "assert os.WIFSTOPPED(status), status\n"
+        "print('STOPPED', flush=True); sys.stdin.readline()\n"
+        "os.tcsetpgrp(0, pid)\n"
+        "os.killpg(pid, signal.SIGCONT)\n"
+        "_, status = os.waitpid(pid, 0)\n"
+        "os.tcsetpgrp(0, me)\n"
+        "print(f'ENDED {os.waitstatus_to_exitcode(status)}', flush=True)\n"
+        "sys.stdin.readline()\n"
+    )
+    chat._argv = [chat.python, "-c", shell, *chat._argv[4:]]
     with chat:
         before = chat.modes
         chat.type("half a \x1a")
@@ -926,12 +969,14 @@ def test_the_program_is_suspended_like_any_other_and_comes_back_with_the_draft(h
 
 @pseudo_terminal_posix
 def test_a_program_told_to_end_while_it_gives_the_terminal_back_still_gives_it_back(tmp_path):
+    import contextlib
     import pty
     import termios
 
     master, slave = pty.openpty()
+    os.set_blocking(master, False)
     with os.fdopen(slave, encoding="utf-8") as inp:
-        started, told = termios.tcgetattr(slave), []
+        started, told, typed = termios.tcgetattr(slave), [], []
         terminal = L.PosixTerminal(inp, io.StringIO())
 
         class Told:
@@ -941,16 +986,22 @@ def test_a_program_told_to_end_while_it_gives_the_terminal_back_still_gives_it_b
                 return getattr(termios, name)
 
             def tcsetattr(self, fd, when, modes):
+                # Drain any pending slave->master bytes so BSD/macOS TCSADRAIN (`ttywait`) does not block,
+                # and only inject `/keys` once raw mode has turned ECHO off.
+                with contextlib.suppress(BlockingIOError, OSError):
+                    while os.read(master, 4096):
+                        pass
                 if when == termios.TCSADRAIN and not told:
                     told.append(termios.tcgetattr(fd)[3])
                     raise R._Ended(15)
                 termios.tcsetattr(fd, when, modes)
+                if when == termios.TCSANOW and not typed:
+                    typed.append(os.write(master, b"/keys\r"))
 
         terminal._termios = Told()
         out = io.StringIO()
         chat = R.Repl(Context(environ={"XDG_CONFIG_HOME": str(tmp_path)}, inp=inp, out=out, err=out,
                               client_factory=lambda env: FakeHub()), terminal=terminal, history=False)
-        os.write(master, b"/keys\r")
         assert chat.run() == 128 + 15
         assert told and told[0] != started[3]
         assert termios.tcgetattr(slave) == started
@@ -964,7 +1015,9 @@ def test_readline_can_be_chosen_and_a_dumb_terminal_gets_it(hub, tmp_path):
     hub.model.play(["Here."])
     with Chat(hub, tmp_path, NERVA_CHAT_EDITOR="readline") as chat:
         chat.send("/keys")
-        assert "/mouse on" not in chat.shows("history")
+        shown = chat.shows("/quit")
+        assert ("what you typed in this window" if os.name == "nt" else "history") in shown
+        assert "/mouse on" not in shown
         chat.send("anyone?")
         chat.shows("Here.")
         chat.send("/exit")

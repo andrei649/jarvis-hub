@@ -265,7 +265,8 @@ def _session_row(orch, session: str) -> dict:
     return {"id": session, "title": title[:200]}
 
 
-async def _sections(orch, agent_id, agent, posture, wanted, inventory, frame, out, session) -> None:
+async def _sections(orch, agent_id, agent, posture, wanted, inventory, frame, out,
+                    session: str | None = None) -> None:
     for name in wanted:
         if name == "status":
             from agents.core.runtime_commands import effective
@@ -600,7 +601,7 @@ def _offered_by_server(orch, agent_id: str) -> dict[str, list[str]] | None:
     return out
 
 
-def _mcp(orch, agent_id: str, session: str | None) -> dict:
+def _mcp(orch, agent_id: str, session: str | None = None) -> dict:
     manager = getattr(orch, "mcp", None)
     servers = getattr(manager, "servers", None) or {}
     offered = _offered_by_server(orch, agent_id)
@@ -635,7 +636,7 @@ def _cap(text: str, budget: int) -> str:
     return raw[:max(0, budget)].decode("utf-8", "ignore")
 
 
-async def _prompt(orch, agent_id: str, agent, session: str | None) -> dict:
+async def _prompt(orch, agent_id: str, agent, session: str | None = None) -> dict:
     from agents.core.llm.tokenizer import estimate_tokens
     from agents.core.orchestrator import _system_prompt_of
 

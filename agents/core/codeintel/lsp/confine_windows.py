@@ -36,6 +36,162 @@ READ, WRITE = "(OI)(CI)(RX)", "(OI)(CI)(M)"
 MAX_PROCESSES = 32
 #: node looks at every folder above a file to resolve links; a container may not see those of the owner.
 NODE_OPTIONS = ("--preserve-symlinks", "--preserve-symlinks-main")
+#: Loaded with ``--require`` before a Node server runs in an AppContainer:
+#: 1. Windows rewrites ``TEMP``/``TMP`` in the container to ``%LOCALAPPDATA%\Packages\<name>\AC\Temp``;
+#:    restoring them from ``TMPDIR`` points ``os.tmpdir()`` back at ``state_dir\tmp``, which exists and is writable.
+#: 2. Node's JS ``fs.realpath``/``realpathSync`` walks ``lstat('C:\\')`` and fails with ``EPERM``;
+#:    ``realpath*.native`` uses ``GetFinalPathNameByHandleW``, and when a Windows Server or secondary
+#:    volume root denies ``VOLUME_NAME_DOS`` mount resolution inside the container, a verified ``fs.stat``
+#:    on the target falls back to ``path.resolve`` only for paths the container is allowed to read.
+#: 3. ``libuv``'s Windows pipe helper spins forever on ``CreateNamedPipeW("\\\\?\\pipe\\uv\\...")``
+#:    returning ``ERROR_ACCESS_DENIED`` inside an AppContainer (which permits ``\\.\pipe\LOCAL\`` only),
+#:    freezing servers like Pyright when they probe ``python`` with ``execFileSync``. Refusing spawns
+#:    up front with ``EACCES`` lets the server fall back to its bundled stubs immediately.
+PRELOAD_JS = """\
+'use strict';
+const cp = require('child_process');
+const { EventEmitter } = require('events');
+const fs = require('fs');
+const mod = require('module');
+const os = require('os');
+const pathMod = require('path');
+const { PassThrough } = require('stream');
+const { fileURLToPath } = require('url');
+const util = require('util');
+
+if (process.env.TMPDIR) {
+  process.env.TEMP = process.env.TMP = process.env.TMPDIR;
+}
+try { fs.mkdirSync(os.tmpdir(), { recursive: true }); } catch {}
+
+function toPathString(p) {
+  if (Buffer.isBuffer(p)) return p.toString('utf8');
+  if (p && typeof p === 'object' && p.href) return fileURLToPath(p);
+  return String(p);
+}
+
+function encodeRealpath(resolved, options) {
+  const enc = typeof options === 'string' ? options : (options && options.encoding);
+  return enc === 'buffer' ? Buffer.from(resolved, 'utf8') : resolved;
+}
+
+if (typeof fs.realpathSync === 'function' && typeof fs.realpathSync.native === 'function') {
+  const nativeSync = fs.realpathSync.native;
+  const safeRealpathSync = (p, options) => {
+    try {
+      return options === undefined ? nativeSync(p) : nativeSync(p, options);
+    } catch (err) {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        try {
+          fs.statSync(p);
+          return encodeRealpath(pathMod.resolve(toPathString(p)), options);
+        } catch {}
+      }
+      throw err;
+    }
+  };
+  safeRealpathSync.native = safeRealpathSync;
+  fs.realpathSync = safeRealpathSync;
+}
+if (typeof fs.realpath === 'function' && typeof fs.realpath.native === 'function') {
+  const nativeAsync = fs.realpath.native;
+  const safeRealpath = (p, options, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    const opts = typeof options === 'function' ? undefined : options;
+    const done = (err, resolved) => {
+      if (err && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        fs.stat(p, (statErr) => {
+          if (statErr) cb(err);
+          else cb(null, encodeRealpath(pathMod.resolve(toPathString(p)), opts));
+        });
+        return;
+      }
+      cb(err, resolved);
+    };
+    if (opts === undefined) nativeAsync(p, done);
+    else nativeAsync(p, opts, done);
+  };
+  safeRealpath.native = safeRealpath;
+  fs.realpath = safeRealpath;
+  if (fs.promises) {
+    fs.promises.realpath = (p, options) => new Promise((resolve, reject) => {
+      safeRealpath(p, options, (err, resolved) => (err ? reject(err) : resolve(resolved)));
+    });
+  }
+}
+
+function denied(syscall, file, args) {
+  const err = new Error(`${syscall} ${file} EACCES`);
+  err.errno = -4092;
+  err.code = 'EACCES';
+  err.syscall = `${syscall} ${file}`;
+  err.path = String(file);
+  err.spawnargs = Array.isArray(args) ? args.map(String) : [];
+  return err;
+}
+
+function refusedChild(syscall, file, args, callback) {
+  const child = Object.setPrototypeOf(new EventEmitter(), cp.ChildProcess.prototype);
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.stdio = [child.stdin, child.stdout, child.stderr, null, null];
+  child.pid = undefined;
+  child.connected = false;
+  child.killed = false;
+  child.exitCode = null;
+  child.signalCode = null;
+  child.spawnfile = String(file);
+  child.spawnargs = [String(file), ...(Array.isArray(args) ? args.map(String) : [])];
+  child.kill = () => false;
+  child.send = () => false;
+  child.disconnect = () => {};
+  child.ref = () => child;
+  child.unref = () => child;
+  const err = denied(syscall, file, args);
+  process.nextTick(() => {
+    child.stdout.end();
+    child.stderr.end();
+    if (typeof callback === 'function') {
+      callback(err, '', '');
+      if (child.listenerCount('error') > 0) child.emit('error', err);
+    } else {
+      child.emit('error', err);
+    }
+  });
+  return child;
+}
+
+cp.spawn = (file, args) => refusedChild('spawn', file, Array.isArray(args) ? args : []);
+cp.fork = (modulePath, args) => refusedChild('spawn', process.execPath, [modulePath, ...(Array.isArray(args) ? args : [])]);
+cp.execFile = (file, args, options, callback) => {
+  const cb = typeof callback === 'function' ? callback
+    : typeof options === 'function' ? options
+    : typeof args === 'function' ? args : null;
+  return refusedChild('spawn', file, Array.isArray(args) ? args : [], cb);
+};
+cp.execFile[util.promisify.custom] = (file, args) => Promise.reject(denied('spawn', file, Array.isArray(args) ? args : []));
+cp.exec = (command, options, callback) => {
+  const cb = typeof options === 'function' ? options : typeof callback === 'function' ? callback : null;
+  return refusedChild('spawn', command, [], cb);
+};
+cp.exec[util.promisify.custom] = (command) => Promise.reject(denied('spawn', command, []));
+cp.spawnSync = (file, args) => {
+  const list = Array.isArray(args) ? args : [];
+  return { pid: 0, output: [null, null, null], stdout: null, stderr: null, status: null, signal: null,
+           error: denied('spawnSync', file, list) };
+};
+cp.execFileSync = (file, args) => {
+  const res = cp.spawnSync(file, args);
+  throw Object.assign(res.error, res);
+};
+cp.execSync = (command) => {
+  const res = cp.spawnSync(command, []);
+  throw Object.assign(res.error, res);
+};
+
+if (typeof mod.syncBuiltinExports === 'function') mod.syncBuiltinExports();
+"""
 
 
 class NotBoxable(RuntimeError):
@@ -135,21 +291,31 @@ def _box(asked: dict) -> list[str]:
     return [sys.executable, "-I", str(Path(__file__).with_name("windows_box.py")), text]
 
 
+def _preload(tools: Path) -> Path:
+    target = tools / "runtime" / "appcontainer.cjs"
+    if not target.is_file() or target.read_text(encoding="utf-8") != PRELOAD_JS:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(PRELOAD_JS, encoding="utf-8", newline="\n")
+    return target
+
+
 def command(argv: list[str], *, root: Path, state_dir: Path, tools: Path, memory: int) -> list[str]:
     """The argv that starts a server Nerva installed inside *root*'s container."""
     from . import windows_box
 
     script = _script(Path(argv[0]))
     node = _node(tools)
+    preload = _preload(tools)
     name = container_name(root)
     sid = windows_box.sid_text(name)
     _give(tools, "all", ALL_CONTAINERS, tools / "node", READ)
-    if tools in node.parents:
+    _give(tools, "all", ALL_CONTAINERS, preload.parent, READ)
+    if tools in node.parents and node.parent != preload.parent:
         _give(tools, "all", ALL_CONTAINERS, node.parent, READ)
     _give(tools, name, sid, state_dir, WRITE)
     _give(tools, name, sid, root, READ)
-    return _box({"container": name, "argv": [str(node), *NODE_OPTIONS, str(script), *argv[1:]], "cwd": str(state_dir),
-                 "memory": memory, "processes": MAX_PROCESSES})
+    return _box({"container": name, "argv": [str(node), *NODE_OPTIONS, "--require", str(preload), str(script), *argv[1:]],
+                 "cwd": str(state_dir), "memory": memory, "processes": MAX_PROCESSES})
 
 
 @functools.lru_cache(maxsize=1)

@@ -356,7 +356,7 @@ def kept_apart() -> bool:
     """Whether the request in flight comes from somebody the owner's words are kept from: a
     person on the user token, an MCP client that is not the owner, or whoever knocked on a
     public door."""
-    return guest_turn() or _mcp_guest() is not None or bool(_outside.get())
+    return guest_turn() or _mcp_guest() is not None or bool(_outside.get()) or _speaker() == GUEST
 
 
 def without_words(row: Any, *words: str) -> Any:

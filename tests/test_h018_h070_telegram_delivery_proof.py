@@ -52,9 +52,7 @@ class _Handler(telegram_setup._Handler):
             return
         sink = self.server.sink
         with sink.changed:
-            sink.sent.append((method, body, files))
             answer = sink.script.get(method, []).pop(0) if sink.script.get(method) else None
-            sink.changed.notify_all()
         if answer == "lost":                        # it has the message, and its answer never comes back
             self.close_connection = True
         elif isinstance(answer, tuple):
@@ -63,6 +61,9 @@ class _Handler(telegram_setup._Handler):
             chat = answer if type(answer) is int else int(body["chat_id"])
             self._answer(200, {"ok": True, "result": {"message_id": body.get("message_id") or sink.next_number(),
                                                        "chat": {"id": chat}}})
+        with sink.changed:
+            sink.sent.append((method, body, files))
+            sink.changed.notify_all()
 
 
 class BotApi(telegram_setup.BotApi):
@@ -93,15 +94,23 @@ def world(tmp_path_factory):
     from fastapi.testclient import TestClient
 
     from agents import web
-    from agents.core import channel_config, integration_keys, settings_db
+    from agents.core import channel_config, estop, integration_keys, safe_mode, settings_db
+    from agents.core.channels import send_rate_limit
     from tests.golden_harness import FAKE_MODEL, FakeBackend
 
     folder = tmp_path_factory.mktemp("h018")
     patch, model = pytest.MonkeyPatch(), FakeBackend()
     for name in ("TELEGRAM_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy",
-                 "all_proxy", "no_proxy", "SSL_CERT_FILE", "AUTONOMY_OWNER_CHAT_ID", "JARVIS_ACTION_KERNEL"):
+                 "all_proxy", "no_proxy", "SSL_CERT_FILE", "AUTONOMY_OWNER_CHAT_ID", "JARVIS_ACTION_KERNEL",
+                 "NERVA_ACTION_KERNEL", "JARVIS_SAFE_MODE", "NERVA_SAFE_MODE", "JARVIS_PROFILE", "NERVA_PROFILE",
+                 "JARVIS_USER_HOME", "NERVA_USER_HOME", "JARVIS_MEMORY_DIR", "JARVIS_PROXY", "NERVA_PROXY",
+                 "JARVIS_NO_PROXY", "NERVA_NO_PROXY", "JARVIS_CA_BUNDLE", "NERVA_CA_BUNDLE",
+                 "JARVIS_MEDIA_DELIVERY_DIRS", "JARVIS_MEDIA_DELIVERY_MAX_BYTES",
+                 "JARVIS_CHANNEL_SEND_RATE", "JARVIS_CHANNEL_SEND_RATES"):
         patch.setenv(name, "")
         patch.delenv(name)
+    safe_mode.reset()
+    send_rate_limit.reset()
     patch.setattr(integration_keys, "_store_path", lambda: folder / "security" / "secrets.enc")
     patch.setattr(settings_db, "DB_PATH", folder / "settings.db")
     patch.setattr(settings_db, "_initialized", False)
@@ -117,6 +126,7 @@ def world(tmp_path_factory):
             patch.setenv(name, value)
         settings_db.put_category("autonomy", {"owner_chat_id": str(OWNER)})
         settings_db.put_category("channels", {"rate_limit": 600})
+        estop.disengage()
         delivery_ledger.set_store(delivery_ledger.ReliabilityStore(folder / "channel_reliability.db"))
         try:
             with TestClient(web.app) as client:
@@ -140,9 +150,13 @@ def world(tmp_path_factory):
 
 @pytest.fixture
 def hub(world):
+    if world.adapter._lanes is not None:
+        world.client.portal.call(world.adapter._lanes.settle)
     world.api.sent.clear()
     world.api.script.clear()
     yield world
+    if world.adapter._lanes is not None:
+        world.client.portal.call(world.adapter._lanes.settle)
     world.api.script.clear()
 
 

@@ -1361,9 +1361,16 @@ class Orchestrator:
         from .autonomy.consent_head_store import make_consent_head_anchor
         from .autonomy.terminal_consent_categories import terminal_consent_catalog
 
+        _intent_log_obj = getattr(self, "intent_log", None)
         _task_mediation_signer = DetachedHMACSigner(
-            getattr(getattr(self, "intent_log", None), "sign_detached", None)
+            getattr(_intent_log_obj, "sign_detached", None)
         )
+        _legacy_file_fns = (
+            _intent_log_obj.previous_file_signers()
+            if callable(getattr(_intent_log_obj, "previous_file_signers", None))
+            else ()
+        )
+        _task_mediation_legacy = tuple(DetachedHMACSigner(fn) for fn in _legacy_file_fns)
         # B7 evidence, shipped dark: JARVIS_TASK_MEDIATION is unset by default →
         # mode "off" → classification short-circuits and behaviour is unchanged.
         # The durable head anchor is wired regardless, because enforce/hold fail
@@ -1372,6 +1379,7 @@ class Orchestrator:
         self.autonomy_queue = TaskQueue(
             mediation_mode=resolve_task_mediation_mode(),
             mediation_signer=_task_mediation_signer,
+            mediation_legacy_signers=_task_mediation_legacy,
             mediation_head_anchor=make_task_mediation_anchor(),
             mediation_scope="*",
             mediation_policy_revision="nerva.action.v1",
@@ -2053,7 +2061,8 @@ class Orchestrator:
             return
         if not self._runtime_settings:      # the ``plugins.*`` settings are read while they are built
             self.load_runtime_settings()
-        plugin_permissions.record_first_start(self.permission_gate)      # H610
+        if (gate := getattr(self, "permission_gate", None)) is not None:
+            plugin_permissions.record_first_start(gate)      # H610
         self.plugin_manager.build(self)
 
     def _build_background_reviewer(self):
@@ -3020,6 +3029,11 @@ class Orchestrator:
                 channel, kwargs.get("client_id" if channel == "web" else "chat_id") or "default",
                 sender=kwargs.get("sender"), topic=kwargs.get("message_thread_id")))
             pending_scope.enter_context(through_channel(channel))      # H676
+            if not principal.admin and channel != "voice":
+                from .kernel.budget import one_caller
+
+                caller_id = str(principal.sender or kwargs.get("chat_id") or kwargs.get("client_id") or "guest")
+                pending_scope.enter_context(one_caller(f"{channel}:{caller_id}"))
             pending_scope.enter_context(own_message(
                 text if kwargs.get("pending_input_eligible", True) is True and not observe_only else None))
             if (not observe_only and channel == "telegram" and text == "/restart"
@@ -4748,14 +4762,57 @@ class Orchestrator:
         runs = [*maps.pop("_last_model_calls", {}).items(), *maps.pop("_committee_calls", {}).items()]
         if merged := maps.pop("_last_merge_calls", None):
             runs.append(("jarvis", merged))
+        def _has_observed_tokens(usage) -> bool:
+            return usage is not None and bool(
+                usage.reported
+                or usage.input_tokens
+                or usage.output_tokens
+                or usage.cache_read
+                or usage.cache_write
+            )
+
         bill: dict[str, list[dict]] = {}
         try:
             for agent_id, rows in runs:
-                paid = [row for row in rows if not route_bills_nothing(row.route)
-                        and (row.answered or (row.usage is not None and row.usage.reported))]
+                paid = [
+                    row
+                    for row in rows
+                    if not route_bills_nothing(row.route)
+                    and (
+                        row.answered
+                        or getattr(row, "api_calls", 0) > 0
+                        or _has_observed_tokens(row.usage)
+                    )
+                ]
                 if paid:
                     bill.setdefault(agent_id, []).extend(Orchestrator._model_call_rows(
                         self, agent_id, paid, estimate_tokens(text), 0, purpose))
+                if purpose == "moa":
+                    local_rows = [
+                        row
+                        for row in rows
+                        if route_bills_nothing(row.route) and getattr(row, "api_calls", 0) > 0
+                    ]
+                    measured_local = [
+                        row for row in local_rows if _billable_from_usage(row.usage) is not None
+                    ]
+                    if measured_local:
+                        bill.setdefault(agent_id, []).extend(Orchestrator._model_call_rows(
+                            self, agent_id, measured_local, estimate_tokens(text), 0, purpose))
+                    unmeasured_calls = sum(
+                        int(getattr(row, "api_calls", 0) or 0)
+                        for row in local_rows
+                        if _billable_from_usage(row.usage) is None
+                    )
+                    if unmeasured_calls > 0:
+                        bill.setdefault(agent_id, []).append({
+                            "agent_name": agent_id,
+                            "model": "",
+                            "purpose": purpose,
+                            "session_id": "",
+                            "unanswered": unmeasured_calls,
+                            "held": False,
+                        })
         except Exception:
             logger.warning("cost record of an unrecorded turn skipped", exc_info=True)
         return bill
@@ -4780,7 +4837,9 @@ class Orchestrator:
             finally:
                 cost_tracker.arrived(ticket)
 
-        return after_turn.bills_of(self).submit(self.session_id, [("cost", lambda: asyncio.to_thread(write))])
+        return after_turn.bills_of(self).submit(
+            getattr(self, "session_id", None), [("cost", lambda: asyncio.to_thread(write))]
+        )
 
     @asynccontextmanager
     async def _own_bill(self, text: str, purpose: str):

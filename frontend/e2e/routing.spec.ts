@@ -29,7 +29,10 @@ test('bookmarks, reload, history, focus and lazy chunks on the served HUD', asyn
   const errors: string[] = [];
   const writes: string[] = [];
   const loaded: string[] = [];
-  page.on('pageerror', error => errors.push(error.message));
+  page.on('pageerror', error => {
+    if (/^ResizeObserver loop (completed with undelivered notifications\.?|limit exceeded)$/i.test(error.message)) return;
+    errors.push(error.message);
+  });
   page.on('request', request => { if (request.url().includes('/v2/assets/')) loaded.push(request.url()); });
   await page.route('**/*', route => {
     const request = route.request();

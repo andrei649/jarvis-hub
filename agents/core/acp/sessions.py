@@ -40,6 +40,8 @@ one (which loaded it) can no longer renew, close or add servers to it.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import hmac
 import json
 import logging
@@ -75,6 +77,8 @@ class AcpSession:
     created: float
     seen: float
     mcp: list[str] = field(default_factory=list)
+    #: Background initial connects still running after the bounded discovery join (H545).
+    connect_tasks: dict[str, asyncio.Task] = field(default_factory=dict, repr=False)
     #: The binding's holder token (only the editor that bound it renews or closes it).
     holder: str = field(default_factory=lambda: secrets.token_urlsafe(24))
 
@@ -175,6 +179,28 @@ def add_server(session_id: str, name: str) -> None:
         record.mcp.append(name)
 
 
+def track_connect(session_id: str, name: str, task: asyncio.Task) -> None:
+    """Keep *task* attached to *session_id* while a slow MCP server finishes its initial
+    connect off the request path (H545), so closing the session cancels it before removal."""
+    with _LOCK:
+        record = _SESSIONS.get(session_id)
+        if record is None:
+            task.cancel()
+            return
+        record.connect_tasks[name] = task
+
+    def _cleanup(done: asyncio.Task) -> None:
+        with _LOCK:
+            current = _SESSIONS.get(session_id)
+            if current is not None and current.connect_tasks.get(name) is done:
+                current.connect_tasks.pop(name, None)
+        if not done.cancelled():
+            with contextlib.suppress(BaseException):
+                done.exception()
+
+    task.add_done_callback(_cleanup)
+
+
 def pop(session_id: str) -> AcpSession | None:
     with _LOCK:
         return _SESSIONS.pop(session_id, None)
@@ -204,6 +230,13 @@ async def close(session_id: str, manager) -> list[str]:
     record = pop(session_id)
     if record is None:
         return []
+    pending = [task for task in record.connect_tasks.values() if not task.done()]
+    for task in pending:
+        task.cancel()
+    for task in pending:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+    record.connect_tasks.clear()
     removed = []
     for name in record.mcp:
         server = getattr(manager, "servers", {}).get(name) if manager is not None else None
@@ -359,4 +392,4 @@ def _reset_for_tests() -> None:
 
 __all__ = ["AcpSession", "LEASE_SECONDS", "PAGE_SIZE", "PREFIX", "REAP_INTERVAL_SECONDS", "add_server", "close",
            "count", "cwd_for", "expired", "forget", "get", "holds", "index_path", "is_editor_conversation", "known", "listing",
-           "new_session_id", "pop", "register", "remember", "renew", "server_name"]
+           "new_session_id", "pop", "register", "remember", "renew", "server_name", "track_connect"]

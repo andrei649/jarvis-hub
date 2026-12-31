@@ -25,11 +25,11 @@ queues an action prints no answer and exits 1, and the action waits for `nerva a
 
 `acp`, `approvals`, `auth`, `backup`, `browser`, `chat`, `checkpoints`, `completion`, `config`, `curator`, `desktop`,
 `doctor`, `hooks`, `import`, `insights`, `journey`, `kanban`, `learning`, `logs`, `lsp`, `mcp`, `memory`,
-`memory-graph`, `moa`, `model`, `monitoring`, `pairing`, `pets`, `portal`, `profile`, `project`, `prompt-size`, `secrets`,
+`memory-graph`, `moa`, `model`, `monitoring`, `pairing`, `pets`, `plugins`, `portal`, `profile`, `project`, `prompt-size`, `secrets`,
 `security`, `send`, `sessions`, `setup`, `skills`, `skin`, `status`, `sync`, `tools`, `uninstall`, `update`, `webhook`
 
 A shared name does not promise every action below it. `nerva FAMILY --help` lists what is there, and the
-[capability list](HERMES_CAPABILITIES.md#area-cli) records what is still missing. Six of these names do
+[capability list](HERMES_CAPABILITIES.md#area-cli) records what is still missing. Seven of these names do
 another job:
 
 | Family | In Hermes | In Nerva | For the Hermes job |
@@ -38,6 +38,7 @@ another job:
 | `desktop` | builds and opens the desktop app | opens the installed desktop app; with an action behind it, goes through the permissions for controlling this desktop | build the app yourself: [desktop host](../desktop/README.md) |
 | `import` | restores a backup archive | brings skills, persona, memory and tokens from another agent | `nerva backup restore BACKUP` |
 | `monitoring` | shows an export of health data to a collector | shows whether the hub's own measurements are being kept, on this computer | nothing: Nerva exports none |
+| `plugins` | loads third-party plugin code into the agent's own process | lists what every shipped plugin, extension and UI plugin may do, reviews what an update added, and switches shipped or UI plugins on or off | `nerva extensions show` for extensions (installed and run in a sandbox, never in the host process) |
 | `portal` | signs in to the provider and sends tools through its hosted gateway | lets your account there answer chats, where you chose it and after you agreed | nothing: no tool goes through a hosted gateway |
 | `tools` | switches tool groups per platform | shows what the tool loop just did | `nerva inspect jarvis --section tools` shows what an agent is offered; the setting `llm.platform_toolsets` chooses the tool groups of scheduled jobs |
 
@@ -63,7 +64,6 @@ another job:
 | `migrate` | The commands sit under settings. | `nerva config migrate` |
 | `pause` | Another name. | `nerva estop engage` |
 | `peer` | Another name. The owner of the other hub decides about each task. | `nerva peers ask home "…"`; `nerva rooms status` for rooms shared by two hubs |
-| `plugins` | Another name, and other rules: the host never runs code of an extension in its own process. | `nerva plugins list`, `on`, `off`, `review` for all of them; `nerva extensions install`, `show`, `update`, `remove` for what others wrote |
 | `proxy` | Nerva does not lend the owner's provider accounts to other programs. | Other programs can talk to Nerva: [OPENAI_COMPATIBLE_API.md](OPENAI_COMPATIBLE_API.md) |
 | `resume` | Another name. | `nerva estop resume` |
 | `serve` | The hub is started by its own script. | `python serve.py`, or `nerva profile start demo --port 8081` for a named profile |
@@ -82,6 +82,7 @@ Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `h
 |---|---|
 | `accounts` | connects a Google or Spotify account, tests it, and ends the sign-in |
 | `agents` | lists, creates, renames and retires agents |
+| `backends` | shows who does each kind of work (search memory, web search, pictures, videos, speech, browser, long conversations) and what else could |
 | `channels` | connects the Telegram bot and tests it |
 | `company` | reads the work runs and lets a parked one go |
 | `estop` | engages and lifts the emergency stop |

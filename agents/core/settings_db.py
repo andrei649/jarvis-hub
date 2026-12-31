@@ -2376,7 +2376,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
     Only keys known in DEFAULTS for *cat* are checked (unknown keys are ignored on
     write). Values must be JSON-serializable so they can be stored. A ``${…}`` reference
     to a variable the setting may not name is refused (H255 review); *references* False
-    leaves that out, for a value that is already an expansion.
+    leaves that out, for a value that is already an expansion. Such a value is already
+    saved or pinned (a managed file, a pin, a ladder step), so it also skips the display
+    rule that only a new task or fallback model choice must pass.
     """
     errors: list[str] = []
     for key, value in data.items():
@@ -2500,16 +2502,16 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             err = vision_capability_declarations_problem(value)
         if err is None and (cat, key) == ("llm", "auxiliary_models"):
             from .llm.auxiliary_text import auxiliary_models_problem
-            err = auxiliary_models_problem(value)
+            err = auxiliary_models_problem(value, stored=not references)
         if err is None and (cat, key) == ("llm", "auxiliary_routes"):
             from .llm.auxiliary_routes import routes_problem
             err = routes_problem(value)
         if err is None and (cat, key) == ("llm", "local_fallbacks"):
             from .llm.fallback_settings import fallback_problem
-            err = fallback_problem(value)
+            err = fallback_problem(value, stored=not references)
         if err is None and (cat, key) == ("llm", "auxiliary_fallbacks"):
             from .llm.fallback_settings import auxiliary_fallbacks_problem
-            err = auxiliary_fallbacks_problem(value)
+            err = auxiliary_fallbacks_problem(value, stored=not references)
         if err is None and (cat, key) in (("llm", "custom_toolsets"), ("llm", "channel_tools"), ("llm", "editor_tools")):
             from .tool_profiles import settings_problem as _toolset_problem
             err = _toolset_problem(key, value)          # H301: shape, bounds, include cycles
